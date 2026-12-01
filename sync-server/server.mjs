@@ -1,0 +1,756 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createServer, request as httpRequest } from 'node:http';
+import { connect as tcpConnect } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { decodeSnapshot, SNAPSHOT_LIMITS } from '../app/sync/snapshot-format.cjs';
+import { createSyncSourceAdapter } from '../app/sync/source-adapter.cjs';
+import { sameToken, SyncStore } from './store.mjs';
+import { verifyPassword } from './auth.mjs';
+import { createExtensionRepository } from './extensions.mjs';
+
+const JSON_LIMIT = 16 * 1024;
+const CHANGE_LIMIT = 1024 * 1024;
+const CONTENT_TYPE = 'application/vnd.coopanion.snapshot+gzip';
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
+const DEVICE_ID = /^[0-9a-f-]{36}$/i;
+const SESSION_MS = 8 * 60 * 60 * 1000;
+const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url));
+const PUBLIC_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+const CONSOLE_TYPES = { ...PUBLIC_TYPES, '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json; charset=utf-8' };
+
+function respond(res, status, body, headers = {}) {
+  res.writeHead(status, { 'cache-control': 'no-store', ...headers,
+    ...(body === undefined ? {} : { 'content-type': 'application/json; charset=utf-8' }) });
+  res.end(body === undefined ? undefined : JSON.stringify(body));
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > limit) { tooLarge = true; chunks.length = 0; }
+      else if (!tooLarge) chunks.push(chunk);
+    });
+    req.on('end', () => tooLarge ? reject(Object.assign(new Error(), { status: 413 })) : resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function bearer(req) {
+  const match = /^Bearer ([A-Za-z0-9._~-]{16,256})$/u.exec(String(req.headers.authorization ?? ''));
+  return match?.[1] ?? null;
+}
+
+function jsonContent(req) {
+  return String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase() === 'application/json';
+}
+
+function validConflictPayload(objectId, objectType, payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  if (objectType === 'memory') {
+    const path = objectId.slice('memory/'.length);
+    if (!/^memory\/p(?:[0-9a-f]{2})+(?:\/p(?:[0-9a-f]{2})+)*$/u.test(objectId)) return false;
+    if (payload.kind === 'deleted') return Object.keys(payload).length === 1;
+    return payload.kind === 'file' && payload.path === path && typeof payload.contentBase64 === 'string'
+      && payload.contentBase64.length <= 1024 * 1024
+      && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(payload.contentBase64)
+      && Buffer.from(payload.contentBase64, 'base64').toString('base64') === payload.contentBase64;
+  }
+  if (objectType === 'conversation') {
+    const match = /^conversation\/(r-[A-Za-z0-9-]{1,100})\/([a-f0-9]{64})$/u.exec(objectId);
+    if (!match || payload.kind !== 'transcript-record' || !payload.record || typeof payload.record !== 'object') return false;
+    const record = payload.record;
+    return record.run === match[1] && ['item', 'boundary'].includes(record.kind)
+      && createHash('sha256').update(JSON.stringify(record)).digest('hex') === match[2];
+  }
+  if (objectType === 'shared-config' && objectId === 'shared-config') {
+    return Object.keys(payload).every(key => ['displayName', 'companion'].includes(key))
+      && (!Object.hasOwn(payload, 'displayName') || typeof payload.displayName === 'string' && payload.displayName.length <= 120)
+      && (!Object.hasOwn(payload, 'companion') || payload.companion && typeof payload.companion === 'object'
+        && !Array.isArray(payload.companion) && Object.keys(payload.companion).every(key => ['language', 'contextRing'].includes(key))
+        && (!Object.hasOwn(payload.companion, 'language') || typeof payload.companion.language === 'string')
+        && (!Object.hasOwn(payload.companion, 'contextRing') || typeof payload.companion.contextRing === 'boolean'));
+  }
+  return false;
+}
+
+async function jsonBody(req) {
+  if (!jsonContent(req)) throw Object.assign(new Error(), { status: 415 });
+  let value;
+  try { value = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+  catch (error) { if (error.status) throw error; throw Object.assign(new Error(), { status: 400 }); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Object.assign(new Error(), { status: 400 });
+  return value;
+}
+
+export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, ownerEmail, ownerPasswordHash, maxArchiveBytes = SNAPSHOT_LIMITS.maxArchiveBytes, mailer = null, consoleDir = null, downloadsDir = null, coreOrigin = null, coreDataDir = null, coreSyncIntervalMs = 30_000 }) {
+  if ((ownerEmail && !ownerPasswordHash) || (!ownerEmail && ownerPasswordHash)) throw new Error('owner email and password hash must be configured together');
+  if (!ownerEmail && !bootstrapToken) throw new Error('owner account is not configured');
+  if (bootstrapToken && (typeof bootstrapToken !== 'string' || bootstrapToken.length < 24)) throw new Error('invalid bootstrap token');
+  if (!Buffer.isBuffer(encryptionKey) || encryptionKey.length !== 32) throw new Error('invalid encryption key');
+  if (!Number.isSafeInteger(maxArchiveBytes) || maxArchiveBytes < 1 || maxArchiveBytes > SNAPSHOT_LIMITS.maxArchiveBytes) {
+    throw new Error('invalid archive limit');
+  }
+  const expectedBootstrap = bootstrapToken ? createHash('sha256').update(bootstrapToken).digest() : null;
+  const consoleRoot = consoleDir ? resolve(consoleDir) : null;
+  const downloadsRoot = downloadsDir ? resolve(downloadsDir) : null;
+  const core = coreOrigin ? new URL(coreOrigin) : null;
+  if (core && !['http:', 'https:'].includes(core.protocol)) throw new Error('invalid Core origin');
+  const store = new SyncStore({ dataDir, encryptionKey, ownerEmail, ownerPasswordHash });
+  const extensions = createExtensionRepository({ store });
+  const coreSources = coreDataDir ? createSyncSourceAdapter({ homeDir: resolve(coreDataDir, 'home') }) : null;
+  const coreAccount = ownerEmail ? store.ownerAccount(ownerEmail) : null;
+  const coreDevice = coreAccount && coreSources ? store.createCoreDevice(coreAccount.id) : null;
+  let coreSyncActive = false;
+  const syncCoreChanges = () => {
+    if (!coreSources || !coreAccount || !coreDevice || coreSyncActive) return;
+    coreSyncActive = true;
+    try {
+      for (const source of coreSources.scan()) {
+        const payloadDigest = createHash('sha256').update(JSON.stringify(source.payload)).digest('hex');
+        const head = store.accountObjectHead(coreAccount.id, source.objectId);
+        if (head) {
+          const latest = store.listAccountChanges({ device: { accountId: coreAccount.id, id: coreDevice.id }, after: head.sequence - 1, limit: 1 }).changes[0];
+          if (latest?.payloadDigest === payloadDigest) continue;
+        }
+        const operationId = createHash('sha256').update(`${source.objectId}:${head?.version ?? 0}:${payloadDigest}`).digest('hex');
+        store.appendChange({ device: { ...coreDevice, accountId: coreAccount.id }, operationId, objectId: source.objectId,
+          objectType: source.objectType, baseVersion: head?.version ?? null, payload: source.payload, payloadDigest });
+      }
+    } catch (error) { console.error('sync Core changes failed', error?.code ?? 'core_sync_failed'); }
+    finally { coreSyncActive = false; }
+  };
+  if (coreSyncIntervalMs !== 0 && (!Number.isSafeInteger(coreSyncIntervalMs) || coreSyncIntervalMs < 10)) throw new Error('invalid Core sync interval');
+  const sendingNotifications = new Set();
+  const sendDueNotifications = async () => {
+    if (!mailer) return;
+    for (const item of store.dueNotifications()) {
+      if (sendingNotifications.has(item.conflictId)) continue;
+      const conflict = store.notificationConflict(item.conflictId);
+      if (!conflict || conflict.resolvedAt) continue;
+      sendingNotifications.add(item.conflictId);
+      try {
+        await mailer({ notificationId: item.conflictId, conflict });
+        store.markNotificationSent(item.conflictId);
+      } catch (error) {
+        store.markNotificationFailed(item.conflictId, item.attempts + 1, error);
+        console.error('sync notification failed', error?.code ?? 'smtp_failure');
+      } finally { sendingNotifications.delete(item.conflictId); }
+    }
+  };
+  const sendDueChangeConflictNotifications = async () => {
+    if (!mailer) return;
+    for (const item of store.dueChangeConflictNotifications()) {
+      if (sendingNotifications.has(`change:${item.conflictId}`)) continue;
+      const conflict = store.changeConflictNotification(item.conflictId);
+      if (!conflict) continue;
+      sendingNotifications.add(`change:${item.conflictId}`);
+      try {
+        await mailer({ notificationId: item.conflictId, conflict });
+        store.markChangeConflictNotificationSent(item.conflictId);
+      } catch (error) {
+        store.markChangeConflictNotificationFailed(item.conflictId, item.attempts + 1, error);
+        console.error('sync change notification failed', error?.code ?? 'smtp_failure');
+      } finally { sendingNotifications.delete(`change:${item.conflictId}`); }
+    }
+  };
+  const notificationTimer = setInterval(() => { void sendDueNotifications(); void sendDueChangeConflictNotifications(); }, 15_000);
+  notificationTimer.unref();
+  const sessions = new Map();
+  const loginAttempts = new Map();
+  const pairingAttempts = new Map();
+  const parseCookies = req => Object.fromEntries(String(req.headers.cookie ?? '').split(';').map(part => {
+    const split = part.trim().indexOf('=');
+    return split < 0 ? ['', ''] : [part.trim().slice(0, split), part.trim().slice(split + 1)];
+  }).filter(([name]) => name));
+  const sessionFor = req => {
+    const id = parseCookies(req).coopanion_sync_session;
+    const saved = id && store.session(id);
+    if (saved) return { id, ...saved, csrfToken: parseCookies(req).coopanion_sync_csrf };
+    const session = id && sessions.get(id);
+    if (session && session.expiresAt > Date.now()) return { id, ...session };
+    if (id) sessions.delete(id);
+    return null;
+  };
+  const validCsrf = (req, session) => {
+    const provided = Buffer.from(String(req.headers['x-csrf-token'] ?? ''));
+    if (provided.length < 32) return false;
+    if (session.csrfHash) {
+      const actual = createHash('sha256').update(provided).digest();
+      const expectedHash = Buffer.from(session.csrfHash, 'hex');
+      return actual.length === expectedHash.length && timingSafeEqual(actual, expectedHash);
+    }
+    const expected = Buffer.from(session.csrfToken);
+    return provided.length === expected.length && timingSafeEqual(provided, expected);
+  };
+  const admin = (req, res, mutate = false) => {
+    const session = sessionFor(req);
+    if (!session) { respond(res, 401, { error: 'unauthorized' }); return null; }
+    if (mutate && !validCsrf(req, session)) { respond(res, 403, { error: 'csrf_required' }); return null; }
+    return session;
+  };
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://sync.local');
+      const path = url.pathname;
+      if (req.method === 'GET' && path === '/healthz') return respond(res, 200, { ok: true });
+      if (req.method === 'GET' && path === '/favicon.ico') return respond(res, 204);
+      if (req.method === 'GET' && path === '/api/v1/downloads/windows-x64') {
+        if (!admin(req, res)) return;
+        if (!downloadsRoot) return respond(res, 200, { available: false });
+        try {
+          const manifest = JSON.parse(readFileSync(join(downloadsRoot, 'manifest.json'), 'utf8'));
+          const version = typeof manifest.version === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(manifest.version) ? manifest.version : null;
+          const expectedName = version ? `Coopanion-Setup-${version}.exe` : null;
+          if (!expectedName || manifest.fileName !== expectedName || !/^[a-f0-9]{64}$/u.test(manifest.sha256)
+            || !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 1) return respond(res, 200, { available: false });
+          const file = join(downloadsRoot, expectedName);
+          if (statSync(file).size !== manifest.bytes) return respond(res, 200, { available: false });
+          return respond(res, 200, { available: true, version, bytes: manifest.bytes, sha256: manifest.sha256,
+            url: '/downloads/windows-x64' });
+        } catch { return respond(res, 200, { available: false }); }
+      }
+      if (['GET', 'HEAD'].includes(req.method ?? '') && path === '/downloads/windows-x64') {
+        if (!admin(req, res)) return;
+        if (!downloadsRoot) return respond(res, 404, { error: 'download_not_found' });
+        try {
+          const manifest = JSON.parse(readFileSync(join(downloadsRoot, 'manifest.json'), 'utf8'));
+          const version = typeof manifest.version === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(manifest.version) ? manifest.version : null;
+          const expectedName = version ? `Coopanion-Setup-${version}.exe` : null;
+          if (!expectedName || manifest.fileName !== expectedName || !/^[a-f0-9]{64}$/u.test(manifest.sha256)
+            || !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 1) return respond(res, 404, { error: 'download_not_found' });
+          const file = join(downloadsRoot, expectedName);
+          const stat = statSync(file);
+          if (!stat.isFile() || stat.size !== manifest.bytes) return respond(res, 404, { error: 'download_not_found' });
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/vnd.microsoft.portable-executable',
+            'content-length': String(stat.size), 'content-disposition': `attachment; filename="${expectedName}"`,
+            'x-content-type-options': 'nosniff', 'x-coopanion-sha256': manifest.sha256 });
+          if (req.method === 'HEAD') return res.end();
+          const stream = createReadStream(file);
+          stream.on('error', () => res.destroy());
+          return stream.pipe(res);
+        } catch { return respond(res, 404, { error: 'download_not_found' }); }
+      }
+      if (path === '/api/v1/extensions' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        return respond(res, 200, { extensions: extensions.list(session.accountId) });
+      }
+      if (path === '/api/v1/extensions/packages' && req.method === 'POST') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        const contentType = String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+        if (contentType !== 'application/zip' && contentType !== 'application/octet-stream') return respond(res, 415, { error: 'unsupported_media_type' });
+        const name = String(req.headers['x-extension-name'] ?? '');
+        const version = String(req.headers['x-extension-version'] ?? '');
+        const source = String(req.headers['x-extension-source'] ?? 'upload');
+        const idempotencyKey = String(req.headers['idempotency-key'] ?? '');
+        if (!/^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u.test(name)
+          || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(version)
+          || !['upload', 'market', 'import'].includes(source) || !/^[A-Za-z0-9._:-]{8,128}$/u.test(idempotencyKey)) return respond(res, 400, { error: 'invalid_extension_metadata' });
+        const archive = await readBody(req, 256 * 1024 * 1024);
+        try {
+          const result = extensions.publish({ accountId: session.accountId, name, version, source, archive, idempotencyKey });
+          return respond(res, result.duplicate ? 200 : 201, result);
+        } catch (error) {
+          if (error?.code === 'invalid_extension_package' || error?.code === 'extension_identity_mismatch') return respond(res, 400, { error: error.code });
+          if (error?.code === 'extension_version_conflict') return respond(res, 409, { error: error.code });
+          throw error;
+        }
+      }
+      const extensionVersion = /^\/api\/v1\/extensions\/((?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127})\/([^/]+)$/u.exec(path);
+      if (extensionVersion && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const packageFile = extensions.readPackage(device.accountId, extensionVersion[1], extensionVersion[2]);
+        if (!packageFile) return respond(res, 404, { error: 'extension_not_found' });
+        res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/zip', 'content-length': String(packageFile.bytes),
+          'content-disposition': `attachment; filename="${extensionVersion[1].replace(/[^A-Za-z0-9._-]/gu, '_')}-${extensionVersion[2]}.zip"`,
+          'x-extension-sha256': packageFile.sha256, 'x-content-type-options': 'nosniff' });
+        return res.end(packageFile.archive);
+      }
+      const extensionPolicy = /^\/api\/v1\/extensions\/((?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127})\/devices\/([0-9a-f-]{36})$/iu.exec(path);
+      if (extensionPolicy && req.method === 'PUT') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        const body = await jsonBody(req);
+        if (typeof body.enabled !== 'boolean' || !(body.lockedVersion === null || typeof body.lockedVersion === 'string')) return respond(res, 400, { error: 'invalid_extension_policy' });
+        const policy = extensions.setDevicePolicy({ accountId: session.accountId, deviceId: extensionPolicy[2], name: extensionPolicy[1], enabled: body.enabled, lockedVersion: body.lockedVersion });
+        return policy ? respond(res, 200, policy) : respond(res, 404, { error: 'device_not_found' });
+      }
+      const extensionWithdraw = /^\/api\/v1\/extensions\/((?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127})\/([^/]+)\/withdraw$/u.exec(path);
+      if (extensionWithdraw && req.method === 'POST') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        return extensions.withdraw(session.accountId, extensionWithdraw[1], extensionWithdraw[2])
+          ? respond(res, 200, { withdrawn: true }) : respond(res, 404, { error: 'extension_not_found' });
+      }
+      if (req.method === 'GET' && path === '/') {
+        const session = sessionFor(req);
+        if (consoleRoot && session) {
+          try {
+            const content = readFileSync(join(consoleRoot, 'index.html'));
+            res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8',
+              'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+              'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
+            return res.end(content);
+          } catch { return respond(res, 503, { error: 'console_unavailable' }); }
+        }
+        try {
+          const content = readFileSync(join(PUBLIC_DIR, 'index.html'));
+          res.writeHead(200, { 'cache-control': 'no-cache', 'content-type': PUBLIC_TYPES['.html'],
+            'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+          return res.end(content);
+        } catch { return respond(res, 404, { error: 'not_found' }); }
+      }
+      if (req.method === 'GET' && path.startsWith('/assets/')) {
+        const asset = path === '/' ? 'index.html' : path.slice('/assets/'.length);
+        if (!/^[a-z0-9.-]+$/iu.test(asset)) return respond(res, 404, { error: 'not_found' });
+        try {
+          const content = readFileSync(join(PUBLIC_DIR, asset));
+          res.writeHead(200, { 'cache-control': 'no-cache', 'content-type': PUBLIC_TYPES[extname(asset)] ?? 'application/octet-stream',
+            'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+          return res.end(content);
+        } catch { return respond(res, 404, { error: 'not_found' }); }
+      }
+
+      if (path === '/api/v1/auth/session' && req.method === 'POST') {
+        const address = req.socket.remoteAddress ?? 'unknown';
+        const now = Date.now();
+        if (loginAttempts.size > 4096) {
+          for (const [ip, times] of loginAttempts) if (times.every(time => time <= now - 15 * 60_000)) loginAttempts.delete(ip);
+        }
+        const attempts = loginAttempts.get(address) ?? [];
+        const recent = attempts.filter(time => time > now - 15 * 60_000);
+        if (recent.length >= 8) return respond(res, 429, { error: 'login_rate_limited' }, { 'retry-after': '900' });
+        recent.push(now);
+        loginAttempts.set(address, recent);
+        const body = await jsonBody(req);
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) return respond(res, 401, { error: 'invalid_credentials' });
+        const account = store.ownerAccount(email);
+        const valid = account && await verifyPassword(password, account.passwordHash);
+        if (!valid) return respond(res, 401, { error: 'invalid_credentials' });
+        loginAttempts.delete(address);
+        const token = randomBytes(32).toString('base64url');
+        const csrfToken = randomBytes(32).toString('base64url');
+        const expiresAt = Date.now() + SESSION_MS;
+        store.createSession(account.id, token, csrfToken, new Date(expiresAt).toISOString());
+        const secure = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+        res.setHeader('set-cookie', [
+          `coopanion_sync_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secure}`,
+          `coopanion_sync_csrf=${csrfToken}; Path=/; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secure}`,
+        ]);
+        return respond(res, 200, { csrfToken, expiresAt: new Date(expiresAt).toISOString() });
+      }
+      if (path === '/api/v1/auth/session' && req.method === 'GET') {
+        const session = sessionFor(req);
+        return session ? respond(res, 200, { authenticated: true, email: session.email, csrfToken: session.csrfToken, expiresAt: session.expiresAt })
+          : respond(res, 200, { authenticated: false });
+      }
+      if (path === '/api/v1/auth/session' && req.method === 'DELETE') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        store.deleteSession(session.id);
+        sessions.delete(session.id);
+        res.setHeader('set-cookie', [
+          'coopanion_sync_session=; Path=/api/v1; HttpOnly; SameSite=Strict; Max-Age=0',
+          'coopanion_sync_csrf=; Path=/api/v1; SameSite=Strict; Max-Age=0',
+        ]);
+        return respond(res, 204);
+      }
+      if (path === '/api/v1/auth/pairing-codes' && req.method === 'POST') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        const code = randomBytes(6).toString('hex').toUpperCase();
+        const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+        store.createPairingCode(session.accountId, code, expiresAt);
+        return respond(res, 201, { code, expiresAt });
+      }
+      if (path === '/api/v1/devices/pair' && req.method === 'POST') {
+        const ip = req.socket.remoteAddress ?? 'unknown';
+        if (pairingAttempts.size > 4096) {
+          const cutoff = Date.now() - 60_000;
+          for (const [address, times] of pairingAttempts) if (times.every(time => time <= cutoff)) pairingAttempts.delete(address);
+        }
+        const attempts = pairingAttempts.get(ip) ?? [];
+        const recent = attempts.filter(time => time > Date.now() - 60_000);
+        if (recent.length >= 30) return respond(res, 429, { error: 'pairing_rate_limited' }, { 'retry-after': '60' });
+        recent.push(Date.now());
+        pairingAttempts.set(ip, recent);
+        const body = await jsonBody(req);
+        const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+        const label = typeof body.label === 'string' ? body.label.trim() : '';
+        if (!/^[A-F0-9]{12}$/u.test(code) || !label || Buffer.byteLength(label) > 160 || /[\x00-\x1f\x7f]/u.test(label)) {
+          return respond(res, 400, { error: 'invalid_pairing_request' });
+        }
+        const enrolled = store.consumePairingCode(code, label);
+        return enrolled ? respond(res, 201, enrolled) : respond(res, 401, { error: 'invalid_pairing_code' });
+      }
+      if (path === '/api/v1/auth/devices' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        return respond(res, 200, { devices: store.listAccountDevices(session.accountId) });
+      }
+      if (path === '/api/v1/auth/change-conflicts' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        return respond(res, 200, { conflicts: store.listChangeConflicts(session.accountId) });
+      }
+      const accountChangeConflict = /^\/api\/v1\/auth\/change-conflicts\/([0-9a-f-]{36})$/iu.exec(path);
+      if (accountChangeConflict && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        const conflict = store.readAccountChangeConflict(session.accountId, accountChangeConflict[1]);
+        return conflict ? respond(res, 200, { conflict }) : respond(res, 404, { error: 'change_conflict_not_found' });
+      }
+      if (accountChangeConflict && req.method === 'POST') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        let body;
+        try { body = JSON.parse((await readBody(req, CHANGE_LIMIT)).toString('utf8')); }
+        catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_request' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.hasOwn(body, 'expectedVersion')
+          || !(body.expectedVersion === null || Number.isSafeInteger(body.expectedVersion) && body.expectedVersion >= 1)
+          || typeof body.operationId !== 'string' || !IDEMPOTENCY_KEY.test(body.operationId)) return respond(res, 400, { error: 'invalid_change_resolution' });
+        const conflict = store.readAccountChangeConflict(session.accountId, accountChangeConflict[1]);
+        if (conflict && !validConflictPayload(conflict.objectId, conflict.objectType, body.payload)) return respond(res, 400, { error: 'invalid_change_resolution' });
+        const payloadDigest = createHash('sha256').update(JSON.stringify(body.payload)).digest('hex');
+        const result = store.resolveAccountChangeConflict({ accountId: session.accountId, conflictId: accountChangeConflict[1],
+          expectedVersion: body.expectedVersion, operationId: body.operationId, payload: body.payload, payloadDigest });
+        if (result.kind === 'version-conflict') return respond(res, 409, { error: 'change_conflict_stale', currentVersion: result.currentVersion });
+        if (result.kind === 'conflict-not-found') return respond(res, 404, { error: 'change_conflict_not_found' });
+        if (result.kind === 'conflict-closed') return respond(res, 409, { error: 'change_conflict_resolved' });
+        return respond(res, result.duplicate ? 200 : 201, { version: result.version, sequence: result.sequence, duplicate: result.duplicate });
+      }
+      const accountDevice = /^\/api\/v1\/auth\/devices\/([0-9a-f-]{36})$/iu.exec(path);
+      if (accountDevice && req.method === 'DELETE') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        return respond(res, store.revokeDevice(accountDevice[1], session.accountId) ? 204 : 404);
+      }
+
+      if (req.method === 'GET' && path === '/manage') {
+        const session = admin(req, res);
+        if (!session) return;
+        const content = readFileSync(join(PUBLIC_DIR, 'index.html'));
+        res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8' });
+        return res.end(content);
+      }
+      if (consoleRoot && (!path.startsWith('/api/') && !path.startsWith('/ws/') && !path.startsWith('/assets/'))) {
+        const session = admin(req, res);
+        if (!session) return;
+        const relative = path === '/' ? 'index.html' : decodeURIComponent(path.slice(1));
+        const file = resolve(consoleRoot, relative);
+        if (!file.startsWith(consoleRoot + sep)) return respond(res, 404, { error: 'not_found' });
+        try {
+          if (!statSync(file).isFile()) return respond(res, 404, { error: 'not_found' });
+          const content = readFileSync(file);
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': CONSOLE_TYPES[extname(file)] ?? 'application/octet-stream',
+            'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
+          return res.end(req.method === 'HEAD' ? undefined : content);
+        } catch { return respond(res, 404, { error: 'not_found' }); }
+      }
+
+      if (core && (path.startsWith('/api/') || path.startsWith('/ws/'))) {
+        const session = sessionFor(req);
+        if (!session) return respond(res, 401, { error: 'unauthorized' }, { 'x-cortico-auth': 'required' });
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method ?? 'GET') && !validCsrf(req, session)) {
+          return respond(res, 403, { error: 'csrf_required' });
+        }
+        const target = new URL(req.url ?? '/', core);
+        if (target.origin !== core.origin) return respond(res, 400, { error: 'invalid_request' });
+        const headers = new Headers();
+        for (const name of ['accept', 'accept-language', 'content-type', 'if-match', 'if-none-match', 'range', 'x-cortico-language']) {
+          const value = req.headers[name];
+          if (typeof value === 'string') headers.set(name, value);
+        }
+        headers.set('origin', core.origin);
+        try {
+          const upstream = await fetch(target, {
+            method: req.method,
+            headers,
+            ...(['GET', 'HEAD'].includes(req.method ?? 'GET') ? {} : { body: req, duplex: 'half' }),
+          });
+          const responseHeaders = Object.fromEntries(upstream.headers);
+          for (const name of ['connection', 'keep-alive', 'transfer-encoding', 'upgrade']) delete responseHeaders[name];
+          if (path === '/api/capabilities' && req.method === 'GET' && upstream.ok) {
+            const payload = await upstream.json();
+            const body = Buffer.from(JSON.stringify({ ...payload, capabilities: { ...payload.capabilities, 'sync-account': true } }));
+            return res.writeHead(upstream.status, { ...responseHeaders, 'content-length': String(body.length), 'cache-control': 'no-store' }).end(body);
+          }
+          res.writeHead(upstream.status, responseHeaders);
+          if (upstream.body) return Readable.fromWeb(upstream.body).pipe(res);
+          return res.end();
+        } catch { return respond(res, 502, { error: 'core_unavailable' }); }
+      }
+
+      if (path === '/api/v1/admin/session' && req.method === 'POST') {
+        for (const [id, session] of sessions) if (session.expiresAt <= Date.now()) sessions.delete(id);
+        const body = await jsonBody(req);
+        if (!expectedBootstrap || typeof body.token !== 'string' || !sameToken(body.token, expectedBootstrap)) return respond(res, 401, { error: 'unauthorized' });
+        const id = randomBytes(32).toString('base64url');
+        const csrfToken = randomBytes(32).toString('base64url');
+        sessions.set(id, { csrfToken, expiresAt: Date.now() + SESSION_MS });
+        const secure = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+        res.setHeader('set-cookie', `coopanion_sync_session=${id}; Path=/api/v1/admin; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secure}`);
+        return respond(res, 200, { csrfToken, expiresAt: new Date(Date.now() + SESSION_MS).toISOString() });
+      }
+      if (path === '/api/v1/admin/session' && req.method === 'GET' && !sessionFor(req)) return respond(res, 200, { authenticated: false });
+      if (path === '/api/v1/admin/session' && req.method === 'DELETE') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        sessions.delete(session.id);
+        res.setHeader('set-cookie', 'coopanion_sync_session=; Path=/api/v1/admin; HttpOnly; SameSite=Strict; Max-Age=0');
+        return respond(res, 204);
+      }
+      if (path.startsWith('/api/v1/admin/')) {
+        const session = admin(req, res, req.method !== 'GET' && req.method !== 'HEAD');
+        if (!session) return;
+        if (path === '/api/v1/admin/session' && req.method === 'GET') return respond(res, 200, { authenticated: true, csrfToken: session.csrfToken, expiresAt: new Date(session.expiresAt).toISOString() });
+        if (path === '/api/v1/admin/devices' && req.method === 'GET') return respond(res, 200, { devices: store.listDevices() });
+        if (path === '/api/v1/admin/conflicts' && req.method === 'GET') return respond(res, 200, { conflicts: store.listConflicts() });
+        if (path === '/api/v1/admin/notifications' && req.method === 'GET') return respond(res, 200, {
+          enabled: !!mailer, notifications: [...store.listNotifications(), ...store.listChangeConflictNotifications()],
+        });
+        if (path === '/api/v1/admin/notifications/retry' && req.method === 'POST') {
+          if (!mailer) return respond(res, 503, { error: 'smtp_not_configured' });
+          const body = await jsonBody(req);
+          if (typeof body.conflictId !== 'string' || !DEVICE_ID.test(body.conflictId)
+            || !(store.retryNotification(body.conflictId) || store.retryChangeConflictNotification(body.conflictId))) {
+            return respond(res, 404, { error: 'notification_not_retryable' });
+          }
+          void sendDueNotifications();
+          void sendDueChangeConflictNotifications();
+          return respond(res, 202, { queued: true });
+        }
+        const adminDevice = /^\/api\/v1\/admin\/devices\/([0-9a-f-]{36})$/iu.exec(path);
+        if (adminDevice && req.method === 'DELETE') return respond(res, store.revokeDevice(adminDevice[1]) ? 204 : 404);
+        if (path === '/api/v1/admin/snapshots' && req.method === 'GET') return respond(res, 200, { latestRevision: store.latestRevision(), snapshots: store.listRevisions() });
+        const branchPath = /^\/api\/v1\/admin\/conflicts\/([0-9a-f-]{36})\/branches\/([0-9a-f-]{36})$/iu.exec(path);
+        if (branchPath && req.method === 'GET') {
+          const saved = store.readConflictBranch(branchPath[1], branchPath[2]);
+          if (!saved) return respond(res, 404, { error: 'conflict_branch_not_found' });
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': CONTENT_TYPE,
+            'content-length': String(saved.archive.length), 'x-snapshot-sha256': saved.sha256 });
+          return res.end(saved.archive);
+        }
+        const basePath = /^\/api\/v1\/admin\/conflicts\/([0-9a-f-]{36})\/base$/iu.exec(path);
+        if (basePath && req.method === 'GET') {
+          const conflict = store.conflict(basePath[1]);
+          if (!conflict) return respond(res, 404, { error: 'conflict_not_found' });
+          if (!conflict.baseRevision) return respond(res, 404, { error: 'conflict_has_no_base' });
+          const saved = store.readRevision(conflict.baseRevision);
+          if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': CONTENT_TYPE,
+            'content-length': String(saved.archive.length), 'x-snapshot-sha256': saved.revision.sha256 });
+          return res.end(saved.archive);
+        }
+        const adminSnapshotPath = /^\/api\/v1\/admin\/snapshots\/([0-9a-f-]{36})\/archive$/iu.exec(path);
+        if (adminSnapshotPath && req.method === 'GET') {
+          const saved = store.readRevision(adminSnapshotPath[1]);
+          if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': CONTENT_TYPE,
+            'content-length': String(saved.archive.length), 'x-snapshot-sha256': saved.revision.sha256 });
+          return res.end(saved.archive);
+        }
+        const resolvePath = /^\/api\/v1\/admin\/conflicts\/([0-9a-f-]{36})\/resolve$/iu.exec(path);
+        if (resolvePath && req.method === 'POST') {
+          if (String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase() !== CONTENT_TYPE) return respond(res, 415, { error: 'unsupported_media_type' });
+          const baseRevision = String(req.headers['if-match'] ?? '');
+          const idempotencyKey = String(req.headers['idempotency-key'] ?? '');
+          if (!(baseRevision === 'none' || DEVICE_ID.test(baseRevision)) || !IDEMPOTENCY_KEY.test(idempotencyKey)) return respond(res, 400, { error: 'invalid_revision_headers' });
+          const archive = await readBody(req, maxArchiveBytes);
+          let manifest;
+          try { manifest = decodeSnapshot(archive); }
+          catch (error) { return respond(res, 400, { error: error.code ?? 'invalid_snapshot' }); }
+          const result = store.resolveConflict({ conflictId: resolvePath[1], archive, baseRevision, idempotencyKey, formatVersion: manifest.version });
+          if (result.kind === 'conflict-not-found') return respond(res, 404, { error: 'conflict_not_found' });
+          if (result.kind === 'revision-conflict') return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision,
+            ...(result.conflict?.id ? { conflictId: result.conflict.id, branchId: result.branchId, duplicate: result.duplicate } : {}) });
+          if (result.kind === 'idempotency-conflict') return respond(res, 409, { error: 'idempotency_key_reused' });
+          return respond(res, result.duplicate ? 200 : 201, { snapshot: result.revision, conflict: result.conflict, duplicate: result.duplicate });
+        }
+        return respond(res, 404, { error: 'not_found' });
+      }
+
+      if (path === '/api/v1/devices') {
+        const token = bearer(req);
+        if (!expectedBootstrap || !token || !sameToken(token, expectedBootstrap)) return respond(res, 401, { error: 'unauthorized' });
+        if (req.method === 'GET') return respond(res, 200, { devices: store.listDevices() });
+        if (req.method === 'POST') {
+          const body = await jsonBody(req);
+          const label = typeof body.label === 'string' ? body.label.trim() : '';
+          if (!label || Buffer.byteLength(label) > 160 || /[\x00-\x1f\x7f]/u.test(label)) return respond(res, 400, { error: 'invalid_device_label' });
+          return respond(res, 201, store.createDevice(label));
+        }
+        return respond(res, 405, { error: 'method_not_allowed' }, { allow: 'GET, POST' });
+      }
+
+      const devicePath = /^\/api\/v1\/devices\/([0-9a-f-]{36})$/iu.exec(path);
+      if (devicePath && req.method === 'DELETE') {
+        const token = bearer(req);
+        if (!expectedBootstrap || !token || !sameToken(token, expectedBootstrap)) return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, store.revokeDevice(devicePath[1]) ? 204 : 404);
+      }
+
+      if (path === '/api/v1/changes' && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const after = Number(url.searchParams.get('after') ?? 0);
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
+          return respond(res, 400, { error: 'invalid_change_cursor' });
+        }
+        return respond(res, 200, store.listAccountChanges({ device, after, limit }));
+      }
+
+      if (path === '/api/v1/changes' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        let body;
+        try { body = JSON.parse((await readBody(req, CHANGE_LIMIT)).toString('utf8')); }
+        catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_request' }); }
+        const operationId = String(req.headers['idempotency-key'] ?? '');
+        if (!body || typeof body !== 'object' || Array.isArray(body)
+          || !IDEMPOTENCY_KEY.test(operationId) || body.operationId !== operationId
+          || typeof body.objectId !== 'string' || body.objectId.length > 240
+          || !/^[A-Za-z0-9._/-]+$/u.test(body.objectId) || body.objectId.split('/').some(part => !part || part === '.' || part === '..')
+          || !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config'].includes(body.objectType)
+          || !(body.baseVersion === null || Number.isSafeInteger(body.baseVersion) && body.baseVersion >= 1)
+          || typeof body.payloadDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(body.payloadDigest)
+          || !Object.hasOwn(body, 'payload')) return respond(res, 400, { error: 'invalid_change' });
+        const owner = /^device\/([0-9a-f-]{36})\//iu.exec(body.objectId)?.[1];
+        if (body.objectType === 'device-config' && !owner) return respond(res, 400, { error: 'invalid_device_object' });
+        if (owner && body.objectType !== 'device-config') return respond(res, 400, { error: 'device_object_type_required' });
+        if (owner && owner !== device.id) return respond(res, 403, { error: 'device_object_forbidden' });
+        const result = store.appendChange({ device, operationId, objectId: body.objectId, objectType: body.objectType,
+          baseVersion: body.baseVersion, payload: body.payload, payloadDigest: body.payloadDigest });
+        if (result.kind === 'invalid-digest') return respond(res, 400, { error: 'change_digest_mismatch' });
+        if (result.kind === 'idempotency-conflict') return respond(res, 409, { error: 'idempotency_key_reused' });
+        if (result.change.conflict) return respond(res, 409, { error: 'change_conflict', change: result.change, duplicate: result.duplicate });
+        if (coreSources && ['memory', 'conversation', 'shared-config'].includes(result.change.objectType)) {
+          try { coreSources.apply(result.change); }
+          catch { return respond(res, 503, { error: 'core_data_apply_failed' }); }
+        }
+        return respond(res, result.duplicate ? 200 : 201, { ...result.change, duplicate: result.duplicate });
+      }
+
+      if (path === '/api/v1/changes/ack' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const body = await jsonBody(req);
+        if (!Number.isSafeInteger(body.cursor) || body.cursor < 0) return respond(res, 400, { error: 'invalid_change_cursor' });
+        return store.acknowledgeChanges(device, body.cursor)
+          ? respond(res, 200, { cursor: body.cursor })
+          : respond(res, 409, { error: 'invalid_change_acknowledgement' });
+      }
+
+      if (path === '/api/v1/snapshots/latest' && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device) return respond(res, 401, { error: 'unauthorized' });
+        const revision = store.latestRevision();
+        return revision ? respond(res, 200, { snapshot: store.revision(revision) }) : respond(res, 404, { error: 'snapshot_not_found' });
+      }
+
+      if (path === '/api/v1/snapshots' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device) return respond(res, 401, { error: 'unauthorized' });
+        if (String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase() !== CONTENT_TYPE) {
+          return respond(res, 415, { error: 'unsupported_media_type' });
+        }
+        const baseRevision = String(req.headers['if-match'] ?? '');
+        const idempotencyKey = String(req.headers['idempotency-key'] ?? '');
+        if (!(baseRevision === 'none' || DEVICE_ID.test(baseRevision)) || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+          return respond(res, 400, { error: 'invalid_revision_headers' });
+        }
+        const archive = await readBody(req, maxArchiveBytes);
+        let manifest;
+        try { manifest = decodeSnapshot(archive); }
+        catch (error) { return respond(res, 400, { error: error.code ?? 'invalid_snapshot' }); }
+        const result = store.publish({ deviceId: device.id, idempotencyKey, baseRevision,
+          archive, formatVersion: manifest.version });
+        if (result.kind === 'revision-conflict') return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision,
+          ...(result.conflict?.id ? { conflictId: result.conflict.id, branchId: result.branchId, duplicate: result.duplicate } : {}) });
+        if (result.kind === 'idempotency-conflict') return respond(res, 409, { error: 'idempotency_key_reused' });
+        return respond(res, result.duplicate ? 200 : 201, { snapshot: result.revision, duplicate: result.duplicate });
+      }
+
+      const snapshotPath = /^\/api\/v1\/snapshots\/([0-9a-f-]{36})$/iu.exec(path);
+      if (snapshotPath && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device) return respond(res, 401, { error: 'unauthorized' });
+        const saved = store.readRevision(snapshotPath[1]);
+        if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
+        res.writeHead(200, {
+          'cache-control': 'no-store',
+          'content-type': CONTENT_TYPE,
+          'content-length': String(saved.archive.length),
+          etag: saved.revision.revision,
+          'x-snapshot-sha256': saved.revision.sha256,
+        });
+        return res.end(saved.archive);
+      }
+      return respond(res, 404, { error: 'not_found' });
+    } catch (error) {
+      if (error?.status === 413) return respond(res, 413, { error: 'request_too_large' });
+      if (error?.status === 415) return respond(res, 415, { error: 'unsupported_media_type' });
+      if (error?.status === 400) return respond(res, 400, { error: 'invalid_request' });
+      console.error('sync server request failed', error?.code ?? 'internal');
+      if (!res.headersSent) respond(res, 500, { error: 'internal' });
+      else res.destroy();
+    }
+  });
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '/', 'http://sync.local');
+    if (!core || !url.pathname.startsWith('/ws/') || !sessionFor(req)) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    try {
+      if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        return;
+      }
+    } catch {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    const connect = core.protocol === 'https:' ? tlsConnect : tcpConnect;
+    const options = core.protocol === 'https:'
+      ? { host: core.hostname, port: Number(core.port || 443), servername: core.hostname }
+      : { host: core.hostname, port: Number(core.port || 80) };
+    const upstream = connect(options);
+    const ready = core.protocol === 'https:' ? 'secureConnect' : 'connect';
+    upstream.once(ready, () => {
+      const forwarded = Object.entries(req.headers).filter(([name, value]) => name !== 'host' && name !== 'cookie' && name !== 'origin' && value !== undefined)
+        .map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(', ') : value}`);
+      forwarded.push(`host: ${core.host}`, `origin: ${core.origin}`);
+      upstream.write(`${req.method} ${req.url} HTTP/1.1\r\n${forwarded.join('\r\n')}\r\n\r\n`);
+      upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    upstream.on('error', () => socket.destroy());
+    socket.on('error', () => upstream.destroy());
+  });
+  server.on('close', () => { clearInterval(notificationTimer); store.close(); });
+  if (coreSources && coreSyncIntervalMs) {
+    const coreSyncTimer = setInterval(syncCoreChanges, coreSyncIntervalMs);
+    coreSyncTimer.unref();
+    server.once('close', () => clearInterval(coreSyncTimer));
+    queueMicrotask(syncCoreChanges);
+  }
+  return server;
+}
