@@ -83,8 +83,12 @@ describe('system proxy in the Core runtime', () => {
       const { SystemProxy, askAppProcess, installSystemProxy } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), 'core', 'system-proxy.ts')).href)});
       await installSystemProxy(new SystemProxy(askAppProcess(), () => {}, 200), 200);
       const http = await import('node:http');
-      const viaFetch = async () => { try { return await (await fetch('http://model.test:${targetPort}/model')).text(); } catch (e) { return 'failed ' + (e.cause?.code ?? e.message); } };
-      const viaHttp = () => new Promise((ok) => http.get('http://download.test:${targetPort}/archive', (r) => { let s = ''; r.on('data', (d) => s += d); r.on('end', () => ok(s)); }).on('error', (e) => ok('failed ' + e.code)));
+      const viaFetch = async () => { try { return await (await fetch('http://model.test:${targetPort}/model', { signal: AbortSignal.timeout(2000) })).text(); } catch (e) { return 'failed ' + (e.cause?.code ?? e.name); } };
+      const viaHttp = () => new Promise((ok) => {
+        const request = http.get('http://download.test:${targetPort}/archive', (r) => { let s = ''; r.on('data', (d) => s += d); r.on('end', () => { clearTimeout(timer); ok(s); }); });
+        const timer = setTimeout(() => { request.destroy(); ok('failed timeout'); }, 2000);
+        request.on('error', (e) => { clearTimeout(timer); ok('failed ' + e.code); });
+      });
       process.on('message', async (m) => {
         if (m?.type !== 'probe') return;
         process.send({ type: 'result', fetch: await viaFetch(), http: await viaHttp(), env: process.env.HTTPS_PROXY ?? null });
