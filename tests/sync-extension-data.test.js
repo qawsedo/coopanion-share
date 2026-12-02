@@ -1,0 +1,46 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+
+const require = createRequire(import.meta.url);
+const { createSyncSourceAdapter } = require('../app/sync/source-adapter.cjs');
+const { classifyExtensionPath, sharedExtensionObjectId } = require('../app/sync/extension-policy.cjs');
+const roots = [];
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+function extension(root, name, sharedData) {
+  const directory = join(root, 'extensions', ...name.split('/'));
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, version: '1.0.0', coopanion: { sharedData } }));
+  return directory;
+}
+
+describe('shared extension data', () => {
+  it('scans only declared shared paths and rejects private declarations', () => {
+    const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-data-')); roots.push(root);
+    const directory = extension(root, 'fixture-tools', ['data']);
+    mkdirSync(join(directory, 'data'), { recursive: true });
+    writeFileSync(join(directory, 'data', 'templates.json'), '{"shared":true}');
+    mkdirSync(join(directory, 'auth'), { recursive: true });
+    writeFileSync(join(directory, 'auth', 'token.json'), '{"secret":true}');
+    const source = createSyncSourceAdapter({ homeDir: root, extensionsDir: join(root, 'extensions') });
+    expect(source.scan()).toEqual([expect.objectContaining({ objectId: 'extension/fixture-tools/data/templates.json', objectType: 'extension-data' })]);
+    expect(classifyExtensionPath('fixture-tools/auth/token.json')).toBe('private');
+    expect(() => sharedExtensionObjectId('fixture-tools', 'auth/token.json')).toThrow(/private/iu);
+  });
+
+  it('applies shared changes while preserving private files', () => {
+    const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-data-')); roots.push(root);
+    const directory = extension(root, '@fixture/tools', ['data']);
+    mkdirSync(join(directory, 'auth'), { recursive: true });
+    writeFileSync(join(directory, 'auth', 'token.json'), 'keep-local');
+    const source = createSyncSourceAdapter({ homeDir: root, extensionsDir: join(root, 'extensions') });
+    const objectId = 'extension/@fixture/tools/data/settings.json';
+    source.apply({ objectId, objectType: 'extension-data', payload: { kind: 'file', path: 'data/settings.json', contentBase64: Buffer.from('shared').toString('base64') } });
+    expect(readFileSync(join(directory, 'data', 'settings.json'), 'utf8')).toBe('shared');
+    source.apply({ objectId, objectType: 'extension-data', payload: { kind: 'deleted', path: 'data/settings.json' } });
+    expect(() => readFileSync(join(directory, 'data', 'settings.json'))).toThrow();
+    expect(readFileSync(join(directory, 'auth', 'token.json'), 'utf8')).toBe('keep-local');
+  });
+});

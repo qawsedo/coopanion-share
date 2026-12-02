@@ -1,4 +1,4 @@
-<!-- Owner: app/main.cjs, core/companion.ts, console/index.ts. -->
+<!-- Owner: app/main.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, sync-server/server.mjs, core/companion.ts, console/index.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -18,10 +18,6 @@
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-1f6feb">
   <img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-1f6feb">
   <a href="LICENSE"><img alt="AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-8b8b8f"></a>
-</p>
-
-<p align="center">
-  <a href="https://trendshift.io/repositories/271755?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271755" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/271755/daily?language=TypeScript" alt="Pal-AI-Lab%2FCoopanion | Trendshift" width="250" height="55"/></a>
 </p>
 
 <p align="center">
@@ -49,7 +45,7 @@ Coopanion 是一只住在屏幕底边的桌宠，名叫 Coo。它在底边走来
 - Coo 会记住你。它对你的了解写在 `PARTNER.md`，更长的记忆按主题和日期整理。电脑上有 Git 时，Coo 改过的文字都留有历史版本；Windows 版自带 Git，macOS 和 Linux 用系统里装的 Git。
 - 你允许后，Coo 可以看屏幕、点击、打字、切换窗口。这个功能默认关着，什么时候问你可以自己定；你一动鼠标或键盘它就先停手，按说话键开口能直接打断它。
 - Coo 在想事情、看文件、搜索、写东西或操作电脑时，头顶会冒出对应的小图标。
-- 形象可以选 Coo，或者 **DeepSeek 大肥鱼**（会动的鲸鱼娘，八套厂商配色，三套衣服）；别的形象包在「装扮」页导入，见[形象包兼容承诺](packages/cortico-world-desktop-pet/README.md#形象包兼容承诺)。
+- 形象可以选 Coo，或者 **DeepSeek 大肥鱼**（会动的鲸鱼娘，八套厂商配色，三套衣服），或者**小哈基米**（会动的猫娘，五套配色）；别的形象包在「装扮」页导入，见[形象包兼容承诺](packages/cortico-world-desktop-pet/README.md#形象包兼容承诺)。
 - Coo 有奶Coo、灯、杯、铸、心、冬等配色，头顶可以戴帽子、兽耳或光环，耳侧可以挂耳机、耳环或蝴蝶结，还有眼镜和颈饰。桌宠、气泡和字的大小分开调。
 - 跟 Coo 说几点或者几分钟后提醒你，它会定好闹钟。
 - 在「World 扩展 → 扩展市场」装 World，比如 QQ 机器人、画室和小游戏。
@@ -272,6 +268,30 @@ Mac 版、deb 和 Windows 便携版不会自动更新。有新版本时，设置
 
 在 Windows 上重装到新目录后，第一次启动会问你：接着用之前的数据，还是新建一只。
 
+### 从源码目录导出离线快照
+
+安装 Node.js 22 或更新版本后，在源码目录运行以下命令。导出前停止 Coopanion 和所有会写入所选数据目录的进程；`--stopped` 表示你已确认停止。目录中存在 `instance.lock` 时会拒绝导出，并保留该锁文件。
+
+```powershell
+node app/sync-snapshot.cjs export --source "C:\path\to\Coopanion\data" --archive "D:\backups\coo.coo.gz" --stopped
+node app/sync-snapshot.cjs verify --archive "D:\backups\coo.coo.gz"
+node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D:\restored\Coopanion-data"
+```
+
+归档保留文件字节和空目录，包含 Memory 及其 Git 历史、附件、对话记录、配置、凭据、扩展数据和形象文件。排除顶层 `Cache`、`Code Cache`、`GPUCache`、`ShaderCache`、`GrShaderCache`、`DawnGraphiteCache`、`DawnWebGPUCache`、`tmp`、`pnpm`、`.pnpm-store`，以及 `extensions/node_modules`；Memory 内名为 `Cache` 的子目录会保留。符号链接、Git 目录指针和外部 Git 对象库会被拒绝；配置的 Memory 或数据路径指向数据根之外或被排除的目录时，也会拒绝导出和恢复。
+
+上限为单文件 16 MiB、文件字节合计 64 MiB、50,000 个条目、压缩归档 96 MiB、清单 JSON 128 MiB。已下载的语音模型可能超限。导出不会覆盖已有归档，也不会在源目录内写入归档。恢复写入前会检查路径、字节数和 SHA-256；通过校验后，在目标旁的暂存目录写入文件，再发布到新目标目录。父目录必须已存在，目标目录不能存在；恢复不会启用数据，文件权限和时间戳不会保留。
+
+`verify` 报告包含 `inventoryAvailable`、`complete` 和 `coverage`。覆盖项按 Memory、配置、扩展、扩展数据、外观、日志、运行数据和未分类路径统计文件数、目录数、字节数及恢复级别。`byte-copy` 表示文件字节可恢复；`reinstall-required` 表示恢复后需要重新安装扩展；`unverified` 表示没有验证过扩展数据的运行恢复能力；`rebuildable` 表示本机可重建的运行文件。只有所有持久条目均已分类且有可验证的恢复级别时，`complete` 才为 `true`。格式 v1 归档仍可校验和恢复，但 `inventoryAvailable` 为 `false`，`complete` 为 `false`。
+
+本地归档**未加密且含有凭据**，请按原始数据的保护级别保管。设备专属设置（包括扩展启用状态）会一并备份，尚未拆分供跨设备启用。扩展需要重新安装，`link:` 和 `file:` 依赖还需要本地源码目录；文件恢复不代表扩展或其数据库已通过跨电脑运行验证。
+
+### 个人同步服务器
+
+[`sync-server/`](sync-server/README_zh.md) 中的 Docker 服务用于保存加密快照、共享变更日志和不可变扩展包。桌面端连接后会自动同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据；扩展是否启用仍由每台电脑本地决定。网页端提供设备、扩展、备份和远程请求管理。每日加密备份默认在 Asia/Shanghai 03:00 执行并保留 30 天，也可上传到兼容 S3 的对象存储。服务器会记录远程操作请求和授权；桌面实际执行仍需接入 Cortico CUA 接口。
+
+登录网页后，「开始」页会在服务器提供 Windows x64 安装包时显示下载按钮。构建完成后运行 `pnpm run publish:sync-download`，再将 `sync-server/downloads/` 上传到服务器；服务从只读目录提供安装包和版本信息。已连接桌面端安装扩展市场中的扩展后，会按清单把允许共享的数据路径同步到服务器，其他设备自动拉取包并自行决定是否启用。
+
 ## 常见问题
 
 <details>
@@ -371,4 +391,4 @@ Coopanion 用 [Cortico](https://github.com/Pal-AI-Lab/Cortico) 组装：Cortico 
 
 [AGPL-3.0-or-later](LICENSE)，按第 7 条附加许可：允许与 Steam 版加载的 Steamworks API 库链接。0.1.10 及之前发布的版本是 MIT。框架 Cortico 是 MIT，以子模块随附。提 PR 前请看 [CONTRIBUTING.md](CONTRIBUTING.md)，第一次提交需要签[贡献者许可协议](CLA.md)。
 
-DeepSeek 大肥鱼形象（`packages/cortico-world-desktop-pet/web/whale/` 下的贴图）不在 AGPL 授权范围内，来源和各家标志的说明见[桌宠 World 的第三方声明](packages/cortico-world-desktop-pet/THIRD_PARTY_NOTICES.md)。随附或运行时下载的第三方组件：Electron（MIT）、Cortico（MIT）、sherpa-onnx（Apache-2.0）、FunASR 的 SenseVoiceSmall 模型（[FunASR 模型开源协议](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)，用到时下载）、OpenAI 的 Whisper small 模型（MIT，用到时下载）、koffi（MIT）、jpeg-js（BSD-3-Clause）、pnpm（MIT），Windows 版还带有 Git for Windows 的 MinGit（GPL-2.0）；各家模型服务的标志取自 [lobe-icons](https://github.com/lobehub/lobe-icons)（MIT，标志归各自公司所有，只用来标明是哪家服务）。
+DeepSeek 大肥鱼形象和小哈基米形象（`packages/cortico-world-desktop-pet/web/whale/`、`web/little-gemini/` 下的贴图）不在 AGPL 授权范围内，来源和各家标志的说明见[桌宠 World 的第三方声明](packages/cortico-world-desktop-pet/THIRD_PARTY_NOTICES.md)。随附或运行时下载的第三方组件：Electron（MIT）、Cortico（MIT）、sherpa-onnx（Apache-2.0）、FunASR 的 SenseVoiceSmall 模型（[FunASR 模型开源协议](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)，用到时下载）、OpenAI 的 Whisper small 模型（MIT，用到时下载）、koffi（MIT）、jpeg-js（BSD-3-Clause）、pnpm（MIT），Windows 版还带有 Git for Windows 的 MinGit（GPL-2.0）；各家模型服务的标志取自 [lobe-icons](https://github.com/lobehub/lobe-icons)（MIT，标志归各自公司所有，只用来标明是哪家服务）。

@@ -2,6 +2,7 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   nav: '시작',
+  downloadWindows: 'Windows용 다운로드',
   modelTitle: '모델 연결',
   modelNeed: (first: string) => `모델 서비스를 고르고 API Key를 입력하세요. 잘 모르겠으면 ${first}을(를) 고르세요.`,
   more: '더 보기',
@@ -23,6 +24,7 @@ export const S: Partial<typeof en> = {
   petTitle: '내 데스크톱 펫',
   petShown: '바탕 화면에 표시됨',
   petHidden: '숨김',
+  remotePetUnavailable: '이 브라우저에 연결된 데스크톱이 없습니다',
   showPet: '바탕화면에 표시',
   dress: '꾸미기',
   guide: '사용 안내',

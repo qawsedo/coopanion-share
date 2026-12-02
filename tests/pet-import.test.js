@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +23,8 @@ async function page(installed = true) {
   const root = mkdtempSync(join(tmpdir(), 'pet-import-'));
   const old = join(root, 'old-name');
   if (installed) {
-    cpSync(FIXTURE, old, { recursive: true });
+    mkdirSync(old);
+    for (const name of readdirSync(FIXTURE)) copyFileSync(join(FIXTURE, name), join(old, name));
     writeFileSync(join(old, 'kept.txt'), 'original');
   }
   const importer = new PackImporter({ packDir: () => root, packs: () => figurePacks([root]).packs });

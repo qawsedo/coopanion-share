@@ -36,3 +36,14 @@ if (ipcRenderer.sendSync('settings:update').auto) {
     },
   });
 }
+
+contextBridge.exposeInMainWorld('coopanionSync', {
+  status: () => ipcRenderer.invoke('settings:sync:status'),
+  connect: (connection) => ipcRenderer.invoke('settings:sync:connect', connection),
+  syncNow: () => ipcRenderer.invoke('settings:sync:sync-now'),
+  checkRemote: () => ipcRenderer.invoke('settings:sync:check-remote'),
+  publish: () => ipcRenderer.invoke('settings:sync:publish'),
+  restore: () => ipcRenderer.invoke('settings:sync:restore'),
+  disconnect: () => ipcRenderer.invoke('settings:sync:disconnect'),
+  publishExtension: (name) => ipcRenderer.invoke('settings:sync:publish-extension', name),
+});

@@ -1714,6 +1714,11 @@ function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionC
         const checked = await post<{ name: string; version: string; kind: string }>('/api/extensions/check', { target, kind: owner }, { signal });
         ({ name, version, kind: resultKind } = checked);
         await post('/api/extensions/install', 'path' in target ? target : { name: checked.name, version: checked.version }, { signal });
+        const sync = window.coopanionSync;
+        if (sync?.publishExtension && !('path' in target)) {
+          try { await sync.publishExtension(name); }
+          catch (error) { onFeedback?.(`${S.completed(actionLabel, name)} ${S.restartNeeded}\n${error instanceof Error ? error.message : String(error)}`); }
+        }
       } else {
         await post('/api/extensions/uninstall', { name: identity }, { signal });
       }

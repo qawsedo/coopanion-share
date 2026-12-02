@@ -11,6 +11,7 @@ export default defineConfig({
   test: {
     setupFiles: ['tests/setup/jsdom-storage.ts'],
     include: ['tests/**/*.test.{ts,js}', 'packages/cortico-provider-coo/tests/**/*.test.ts'],
+    server: { deps: { inline: ['@exodus/bytes'] } },
     env: { CORTICO_LANGUAGE: 'zh' },
     testTimeout: 20000,
     // a busy Windows runner takes longer than the 1 s default to reach what a poll waits for

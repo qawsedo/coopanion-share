@@ -1,0 +1,279 @@
+const { createHash } = require('node:crypto');
+const { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { join, resolve, sep } = require('node:path');
+const { classifyExtensionPath, sharedExtensionObjectId } = require('./extension-policy.cjs');
+
+const SHARED_COMPANION_KEYS = ['language', 'contextRing'];
+const RUN_ID = /^r-[A-Za-z0-9-]{1,100}$/u;
+
+function memoryObjectPath(relative) {
+  return relative.split(/[\\/]/u).map(part => `p${Buffer.from(part).toString('hex')}`).join('/');
+}
+
+function assertRegularTree(root, path) {
+  const relative = path.slice(root.length + 1);
+  let current = root;
+  for (const part of relative.split(sep)) {
+    current = join(current, part);
+    if (!existsSync(current)) continue;
+    const stat = lstatSync(current);
+    if (stat.isSymbolicLink()) throw new Error('invalid_sync_memory_path');
+  }
+}
+
+function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extensionsDir = null }) {
+  const deploymentDir = resolve(homeDir, deploymentName);
+  const workspaceDir = join(deploymentDir, 'workspace');
+  const runsDir = join(deploymentDir, 'data', 'runs');
+  const configFile = join(deploymentDir, 'config.json');
+
+  function normalizedRelative(value) {
+    if (typeof value !== 'string' || !value || value.includes('\\') || value.startsWith('/') || /^[A-Za-z]:/u.test(value)) throw new Error('invalid_extension_data_path');
+    const parts = value.split('/');
+    if (parts.some(part => !part || part === '.' || part === '..' || /[\0]/u.test(part))) throw new Error('invalid_extension_data_path');
+    return parts.join('/');
+  }
+
+  function extensionName(name) {
+    if (typeof name !== 'string' || !/^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u.test(name)) throw new Error('invalid_extension_name');
+    return name;
+  }
+
+  function declaredPaths(name, directory) {
+    const manifestFile = join(directory, 'package.json');
+    if (!existsSync(manifestFile) || lstatSync(manifestFile).isSymbolicLink()) return [];
+    let manifest;
+    try { manifest = JSON.parse(readFileSync(manifestFile, 'utf8')); } catch { throw new Error('invalid_extension_manifest'); }
+    if (manifest?.name !== name) throw new Error('extension_identity_mismatch');
+    const values = manifest?.coopanion?.sharedData ?? manifest?.coopanion?.sharedPaths ?? [];
+    if (!Array.isArray(values)) throw new Error('invalid_extension_shared_data');
+    return values.map(value => {
+      const path = normalizedRelative(value);
+      if (classifyExtensionPath(`${name}/${path}`) !== 'shared') throw new Error('private_extension_path_cannot_be_shared');
+      return path;
+    });
+  }
+
+  function extensionDirectories(root = extensionsDir, prefix = '') {
+    if (!root || !existsSync(root)) return [];
+    const packageRoot = !prefix && existsSync(join(root, 'node_modules')) ? join(root, 'node_modules') : root;
+    const result = [];
+    for (const entry of readdirSync(packageRoot).sort()) {
+      const file = join(packageRoot, entry);
+      const stat = lstatSync(file);
+      if (stat.isSymbolicLink()) continue;
+      const relative = prefix ? `${prefix}/${entry}` : entry;
+      if (stat.isDirectory()) {
+        if (existsSync(join(file, 'package.json'))) result.push({ name: relative, directory: file });
+        else if (entry.startsWith('@')) result.push(...extensionDirectories(file, relative));
+      }
+    }
+    return result;
+  }
+
+  function scanExtensionData() {
+    const result = [];
+    for (const { name: rawName, directory } of extensionDirectories()) {
+      const name = extensionName(rawName);
+      const paths = declaredPaths(name, directory);
+      for (const declared of paths) {
+        const root = join(directory, ...declared.split('/'));
+        if (!existsSync(root)) continue;
+        const walk = (file, relative) => {
+          const stat = lstatSync(file);
+          if (stat.isSymbolicLink()) throw new Error('invalid_extension_data_path');
+          if (stat.isDirectory()) {
+            for (const entry of readdirSync(file).sort()) walk(join(file, entry), `${relative}/${entry}`);
+          } else if (stat.isFile()) {
+            const path = normalizedRelative(relative);
+            const objectId = sharedExtensionObjectId(name, path);
+            result.push({ objectId, objectType: 'extension-data', payload: {
+              kind: 'file', path, contentBase64: readFileSync(file).toString('base64'),
+            } });
+          }
+        };
+        walk(root, declared);
+      }
+    }
+    return result;
+  }
+
+  function parseExtensionObject(objectId) {
+    if (typeof objectId !== 'string' || !objectId.startsWith('extension/')) throw new Error('invalid_extension_data_object');
+    const parts = objectId.slice('extension/'.length).split('/');
+    const nameParts = parts[0]?.startsWith('@') ? 2 : 1;
+    if (parts.length <= nameParts) throw new Error('invalid_extension_data_object');
+    const name = extensionName(parts.slice(0, nameParts).join('/'));
+    const path = normalizedRelative(parts.slice(nameParts).join('/'));
+    const nodeModuleDirectory = join(extensionsDir, 'node_modules', ...name.split('/'));
+    const flatDirectory = join(extensionsDir, ...name.split('/'));
+    return { name, path, directory: existsSync(nodeModuleDirectory) ? nodeModuleDirectory : flatDirectory };
+  }
+
+  function isDeclared(name, directory, path) {
+    return declaredPaths(name, directory).some(prefix => path === prefix || path.startsWith(`${prefix}/`));
+  }
+
+  function scanMemory(dir = workspaceDir, prefix = '') {
+    if (!existsSync(dir)) return [];
+    const result = [];
+    for (const name of readdirSync(dir).sort()) {
+      if (!prefix && name === '.git') continue;
+      const file = join(dir, name);
+      const stat = lstatSync(file);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) result.push(...scanMemory(file, prefix ? `${prefix}/${name}` : name));
+      else if (stat.isFile()) {
+        const relative = prefix ? `${prefix}/${name}` : name;
+        const encoded = memoryObjectPath(relative);
+        if (`memory/${encoded}`.length > 240) throw new Error('sync_memory_path_too_long');
+        result.push({ objectId: `memory/${encoded}`, objectType: 'memory', payload: {
+          kind: 'file', path: encoded, contentBase64: readFileSync(file).toString('base64'),
+        } });
+      }
+    }
+    return result;
+  }
+
+  function scanTranscripts() {
+    if (!existsSync(runsDir)) return [];
+    const result = [];
+    for (const run of readdirSync(runsDir).sort()) {
+      if (!RUN_ID.test(run)) continue;
+      const file = join(runsDir, run, 'transcript.jsonl');
+      if (!existsSync(file) || lstatSync(file).isSymbolicLink()) continue;
+      const content = readFileSync(file, 'utf8');
+      for (const line of content.split(/\r?\n/u).filter(Boolean)) {
+        let record;
+        try { record = JSON.parse(line); } catch { throw new Error(`invalid_sync_transcript:${run}`); }
+        if (record.run !== run || !['item', 'boundary'].includes(record.kind)) throw new Error(`invalid_sync_transcript:${run}`);
+        const digest = createHash('sha256').update(JSON.stringify(record)).digest('hex');
+        result.push({ objectId: `conversation/${run}/${digest}`, objectType: 'conversation', payload: { kind: 'transcript-record', record } });
+      }
+    }
+    return result;
+  }
+
+  function sharedConfig() {
+    if (!existsSync(configFile) || lstatSync(configFile).isSymbolicLink()) return null;
+    const config = JSON.parse(readFileSync(configFile, 'utf8'));
+    const companion = Object.fromEntries(SHARED_COMPANION_KEYS
+      .filter(key => Object.hasOwn(config.companion ?? {}, key))
+      .map(key => [key, config.companion[key]]));
+    const shared = {
+      ...(typeof config.displayName === 'string' ? { displayName: config.displayName } : {}),
+      ...(Object.keys(companion).length ? { companion } : {}),
+    };
+    return Object.keys(shared).length ? { objectId: 'shared-config', objectType: 'shared-config', payload: shared } : null;
+  }
+
+  function scan() {
+    return [...scanMemory(), ...scanTranscripts(), sharedConfig(), ...scanExtensionData()].filter(Boolean);
+  }
+
+  function apply(change) {
+    if (change.objectType === 'memory' && change.objectId.startsWith('memory/')) {
+      const encoded = change.objectId.slice('memory/'.length);
+      const parts = encoded.split('/');
+      if (!parts.length || parts.some(part => !/^p(?:[0-9a-f]{2})+$/u.test(part))) throw new Error('invalid_sync_memory_path');
+      const relative = parts.map(part => Buffer.from(part.slice(1), 'hex').toString('utf8'));
+      if (relative.some(part => !part || part === '.' || part === '..' || /[\\/\0]/u.test(part))) throw new Error('invalid_sync_memory_path');
+      const target = resolve(workspaceDir, ...relative);
+      if (!target.startsWith(workspaceDir + sep)) throw new Error('invalid_sync_memory_path');
+      mkdirSync(workspaceDir, { recursive: true });
+      assertRegularTree(workspaceDir, target);
+      const payload = change.payload;
+      if (payload?.kind === 'deleted') {
+        if (existsSync(target)) unlinkSync(target);
+        return true;
+      }
+      if (!payload || payload.kind !== 'file' || payload.path !== encoded || typeof payload.contentBase64 !== 'string'
+        || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(payload.contentBase64)) {
+        throw new Error('invalid_sync_memory_payload');
+      }
+      mkdirSync(resolve(target, '..'), { recursive: true });
+      const temporary = `${target}.${process.pid}.sync-tmp`;
+      try {
+        writeFileSync(temporary, Buffer.from(payload.contentBase64, 'base64'), { flag: 'wx', mode: 0o600 });
+        renameSync(temporary, target);
+      } catch (error) {
+        rmSync(temporary, { force: true });
+        throw error;
+      }
+      return true;
+    }
+
+    if (change.objectType === 'shared-config' && change.objectId === 'shared-config') {
+      const payload = change.payload;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+        || Object.keys(payload).some(key => !['displayName', 'companion'].includes(key))
+        || Object.hasOwn(payload, 'displayName') && (typeof payload.displayName !== 'string' || payload.displayName.length > 120)
+        || Object.hasOwn(payload, 'companion') && (!payload.companion || typeof payload.companion !== 'object' || Array.isArray(payload.companion)
+          || Object.keys(payload.companion).some(key => !SHARED_COMPANION_KEYS.includes(key))
+          || Object.hasOwn(payload.companion, 'language') && typeof payload.companion.language !== 'string'
+          || Object.hasOwn(payload.companion, 'contextRing') && typeof payload.companion.contextRing !== 'boolean')) {
+        throw new Error('invalid_sync_shared_config');
+      }
+      const current = existsSync(configFile) ? JSON.parse(readFileSync(configFile, 'utf8')) : {};
+      const next = { ...current };
+      if (Object.hasOwn(payload, 'displayName')) next.displayName = payload.displayName;
+      if (payload.companion) next.companion = { ...current.companion, ...payload.companion };
+      const temporary = `${configFile}.${process.pid}.sync-tmp`;
+      try {
+        writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+        renameSync(temporary, configFile);
+      } catch (error) {
+        rmSync(temporary, { force: true });
+        throw error;
+      }
+      return 'restart-required';
+    }
+
+    if (change.objectType === 'conversation' && change.payload?.kind === 'transcript-record') {
+      const record = change.payload.record;
+      const match = /^conversation\/(r-[A-Za-z0-9-]{1,100})\/([a-f0-9]{64})$/u.exec(change.objectId);
+      if (!match || record?.run !== match[1] || !['item', 'boundary'].includes(record.kind)
+        || createHash('sha256').update(JSON.stringify(record)).digest('hex') !== match[2]) throw new Error('invalid_sync_transcript_record');
+      const runDir = join(runsDir, match[1]);
+      const file = join(runDir, 'transcript.jsonl');
+      mkdirSync(runDir, { recursive: true });
+      const line = JSON.stringify(record);
+      if (existsSync(file) && readFileSync(file, 'utf8').split(/\r?\n/u).includes(line)) return false;
+      appendFileSync(file, `${line}\n`, { flag: 'a', mode: 0o600 });
+      return true;
+    }
+
+    if (change.objectType === 'extension-data') {
+      const { name, path, directory } = parseExtensionObject(change.objectId);
+      if (!isDeclared(name, directory, path) || classifyExtensionPath(`${name}/${path}`) !== 'shared') throw new Error('private_extension_path_cannot_be_shared');
+      const payload = change.payload;
+      if (payload?.kind === 'deleted') {
+        if (payload.path !== path || Object.keys(payload).some(key => !['kind', 'path'].includes(key))) throw new Error('invalid_extension_data_payload');
+        const target = resolve(directory, ...path.split('/'));
+        if (!target.startsWith(resolve(directory) + sep)) throw new Error('invalid_extension_data_path');
+        assertRegularTree(directory, target);
+        if (existsSync(target)) unlinkSync(target);
+        return true;
+      }
+      if (!payload || payload.kind !== 'file' || payload.path !== path || typeof payload.contentBase64 !== 'string'
+        || payload.contentBase64.length > 1024 * 1024 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(payload.contentBase64)
+        || Buffer.from(payload.contentBase64, 'base64').toString('base64') !== payload.contentBase64) throw new Error('invalid_extension_data_payload');
+      const target = resolve(directory, ...path.split('/'));
+      if (!target.startsWith(resolve(directory) + sep)) throw new Error('invalid_extension_data_path');
+      mkdirSync(directory, { recursive: true });
+      assertRegularTree(directory, target);
+      const temporary = `${target}.${process.pid}.sync-tmp`;
+      try {
+        mkdirSync(resolve(target, '..'), { recursive: true });
+        writeFileSync(temporary, Buffer.from(payload.contentBase64, 'base64'), { flag: 'wx', mode: 0o600 });
+        renameSync(temporary, target);
+      } catch (error) { rmSync(temporary, { force: true }); throw error; }
+      return true;
+    }
+    throw new Error('sync_source_not_applicable');
+  }
+
+  return Object.freeze({ scan, apply });
+}
+
+module.exports = { createSyncSourceAdapter };

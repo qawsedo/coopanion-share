@@ -40,12 +40,18 @@ import { providersFeature } from './advanced/features/providers/index.ts';
 import { traceFeature } from './advanced/features/trace.ts';
 import { worldsFeature } from './advanced/features/worlds/index.ts';
 import { chatPage } from './features/chat/index.ts';
+import { accountPage } from './features/account.ts';
 import { usagePage } from './features/cost/index.ts';
 import { dressPage } from './features/dress/index.ts';
 import { homePage } from './features/home/index.ts';
 import { onModeRequest, readMode, writeMode, type ConsoleMode } from './features/mode.ts';
 import { petPage } from './features/pet/index.ts';
 import { voicePage } from './features/voice/index.ts';
+import { syncPage } from './features/sync.ts';
+import { backupsPage } from './features/backups.ts';
+import './features/backups.css';
+import { remotePage } from './features/remote.ts';
+import './features/remote.css';
 import { createRail, type NavGroup, type NavItem } from './rail/index.ts';
 import { S as R } from './rail/strings.ts';
 import { L } from './strings.ts';
@@ -74,7 +80,10 @@ const fromFeature = (feature: FrameworkFeature, group: Entry['group'], basic = f
 
 /** The rail's entries in order. */
 export const ENTRIES: readonly Entry[] = [
-  fromPage(homePage), fromPage(petPage), fromPage(dressPage), fromPage(voicePage),
+  fromPage(homePage), fromPage(petPage), fromPage(dressPage), fromPage(voicePage), fromPage(syncPage),
+  { ...fromPage(accountPage), needsAny: ['sync-account'] },
+  { ...fromPage(backupsPage), needsAny: ['sync-account'] },
+  { ...fromPage(remotePage), needsAny: ['sync-account'] },
   fromFeature(promptsFeature, 'primary', true), fromPage(usagePage), fromPage(chatPage),
   // 模型供应商 keeps the providers page's own name
   fromFeature(providersFeature, 'integrations'),

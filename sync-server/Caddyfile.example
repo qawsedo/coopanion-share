@@ -1,0 +1,21 @@
+{
+  auto_https disable_redirects
+}
+
+http://desk-share.axxdww.top {
+  redir https://{host}{uri} permanent
+}
+
+desk-share.axxdww.top {
+  encode gzip
+  request_body {
+    max_size 100MB
+  }
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "no-referrer"
+  }
+  reverse_proxy 127.0.0.1:8791
+}

@@ -66,7 +66,7 @@ const WORKSPACE = ['cortico-world-desktop-pet', 'cortico-provider-coo'];
  * (app/updater.cjs, not in the portable build) or for Steam steamworks.js (app/steam.cjs), and the workspace packages' own.
  */
 const DEPS: Record<string, string> = {
-  express: '^4.22.3', ws: '^8.21.3', undici: '7.29.1', tsx: '^4.23.15', pnpm: '11.28.6',
+  express: '^4.22.3', fflate: '0.8.3', ws: '^8.21.3', undici: '7.29.1', tsx: '^4.23.15', pnpm: '11.28.6',
   ...STEAM ? { 'steamworks.js': '0.4.0' } : PORTABLE ? {} : { 'electron-updater': '^6.8.9' },
 };
 for (const name of WORKSPACE) {
@@ -125,8 +125,8 @@ const skip = (base: string) => (src: string) => {
   const rel = relative(base, src).split(sep);
   // the top-level extensions/ of the staged Cortico is a junction to the developer's own data
   if (rel[0] === 'extensions') return false;
-  // the Steam build's whale comes from the Workshop
-  if (STEAM && rel[1] === 'whale' && (rel[0] === 'web' || rel[0] === 'examples')) return false;
+  // the Steam build's whale comes from the Workshop, and Little Gemini is left out of it as the whale is
+  if (STEAM && (rel[1] === 'whale' || rel[1] === 'little-gemini') && (rel[0] === 'web' || rel[0] === 'examples')) return false;
   return !rel.some((p) => ['node_modules', '.git', 'tests', 'scratch'].includes(p));
 };
 

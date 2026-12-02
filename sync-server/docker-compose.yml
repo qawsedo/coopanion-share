@@ -1,0 +1,107 @@
+services:
+  core-data-init:
+    image: node:24-alpine
+    user: "0:0"
+    network_mode: none
+    command: ["sh", "-c", "mkdir -p /data/home /data/extensions && chown -R 1000:1000 /data"]
+    volumes:
+      - ./core-data:/data
+    restart: "no"
+
+  core:
+    build:
+      context: ..
+      dockerfile: sync-server/Dockerfile.core
+    depends_on:
+      core-data-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment:
+      CORTICO_HOME: /data/home
+      CORTICO_EXTENSIONS_DIR: /data/extensions
+      CORTICO_COMPANION_ROOT: /opt/coopanion/build/cortico
+      COOPANION_WEB_HOST: 0.0.0.0
+      CORTICO_DESKTOP_PET_HOST: '["node","-e",""]'
+      COOPANION_TELEMETRY_URL: http://127.0.0.1:1/
+      COOPANION_SYSTEM_LANGUAGE: zh
+      CORTICO_LANGUAGE: zh
+      DISPLAY: ""
+    volumes:
+      - ./core-data:/data
+    mem_limit: 1g
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+
+  sync:
+    build:
+      context: ..
+      dockerfile: sync-server/Dockerfile
+      args:
+        SYNC_IMAGE_VERSION: ${SYNC_IMAGE_VERSION:-dev}
+        SYNC_IMAGE_COMMIT: ${SYNC_IMAGE_COMMIT:-unknown}
+    depends_on:
+      core:
+        condition: service_healthy
+    networks:
+      default:
+        aliases:
+          - ${SYNC_DOCKER_SERVICE_ALIAS:-coopanion-sync-domain}
+    restart: unless-stopped
+    labels:
+      org.opencontainers.image.title: Coopanion Sync
+      org.opencontainers.image.version: ${SYNC_IMAGE_VERSION:-dev}
+      org.opencontainers.image.revision: ${SYNC_IMAGE_COMMIT:-unknown}
+    environment:
+      PORT: 8791
+      SYNC_DATA_DIR: /data
+      SYNC_CONSOLE_DIR: /app/console
+      SYNC_DOWNLOADS_DIR: /downloads
+      SYNC_EXTENSIONS_DIR: /extensions
+      SYNC_BACKUP_DIR: /backups
+      SYNC_CORE_ORIGIN: http://core:17788
+      SYNC_CORE_DATA_DIR: /core-data
+      SYNC_OWNER_EMAIL: ${SYNC_OWNER_EMAIL:?set SYNC_OWNER_EMAIL in .env}
+      SYNC_OWNER_PASSWORD_HASH: ${SYNC_OWNER_PASSWORD_HASH:?set SYNC_OWNER_PASSWORD_HASH in .env}
+      SYNC_ENCRYPTION_KEY: ${SYNC_ENCRYPTION_KEY:?set SYNC_ENCRYPTION_KEY in .env}
+      SYNC_SMTP_URL: ${SYNC_SMTP_URL:-}
+      SYNC_SMTP_FROM: ${SYNC_SMTP_FROM:-}
+      SYNC_NOTIFY_EMAIL: ${SYNC_NOTIFY_EMAIL:-}
+      SYNC_BACKUP_S3_ENDPOINT: ${SYNC_BACKUP_S3_ENDPOINT:-}
+      SYNC_BACKUP_S3_BUCKET: ${SYNC_BACKUP_S3_BUCKET:-}
+      SYNC_BACKUP_S3_PREFIX: ${SYNC_BACKUP_S3_PREFIX:-}
+      SYNC_BACKUP_S3_REGION: ${SYNC_BACKUP_S3_REGION:-us-east-1}
+      SYNC_BACKUP_S3_ACCESS_KEY: ${SYNC_BACKUP_S3_ACCESS_KEY:-}
+      SYNC_BACKUP_S3_SECRET_KEY: ${SYNC_BACKUP_S3_SECRET_KEY:-}
+    volumes:
+      - ./data:/data
+      - ./core-data:/core-data
+      - ./downloads:/downloads:ro
+      - ./extensions:/extensions
+      - ./backups:/backups
+    ports:
+      - "127.0.0.1:${SYNC_PORT:-8791}:8791"
+    mem_limit: 512m
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  default:
+    name: ${SYNC_DOCKER_NETWORK:-${COMPOSE_PROJECT_NAME:-sync-server}_default}
+    external: ${SYNC_DOCKER_NETWORK_EXTERNAL:-false}

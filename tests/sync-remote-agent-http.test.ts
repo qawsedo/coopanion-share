@@ -1,0 +1,44 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import type { Server } from 'node:http';
+
+const require = createRequire(import.meta.url);
+const { createSyncServer } = require('../sync-server/server.mjs') as { createSyncServer(options: Record<string, unknown>): Server };
+const { hashPassword } = require('../sync-server/auth.mjs') as { hashPassword(password: string): Promise<string> };
+const roots: string[] = [];
+const servers: Server[] = [];
+afterEach(async () => { await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve())))); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+it('relays a browser request to a paired device and exposes revocation', async () => {
+  const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-remote-http-')); roots.push(root);
+  const email = 'owner@example.test';
+  const server = createSyncServer({ dataDir: root, encryptionKey: Buffer.alloc(32, 77), ownerEmail: email, ownerPasswordHash: await hashPassword('fixture-password') });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); if (!address || typeof address === 'string') throw new Error('server did not bind');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const login = await fetch(`${baseUrl}/api/v1/auth/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password: 'fixture-password' }) });
+  const cookie = login.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+  const { csrfToken } = await login.json() as { csrfToken: string };
+  const pairing = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
+  const { code } = await pairing.json() as { code: string };
+  const enrolled = await fetch(`${baseUrl}/api/v1/devices/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, label: 'remote fixture' }) });
+  const device = await enrolled.json() as { device: { id: string }; token: string };
+  const request = await fetch(`${baseUrl}/api/v1/remote/requests`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ targetDeviceId: device.device.id, request: { requestId: 'http-12345678', capability: 'input', summary: '移动鼠标', payload: { x: 1, y: 2 } } }) });
+  expect(request.status).toBe(201);
+  const pending = await fetch(`${baseUrl}/api/v1/remote/device/requests`, { headers: { authorization: `Bearer ${device.token}` } });
+  expect(await pending.json()).toMatchObject({ requests: [{ requestId: 'http-12345678', payload: { x: 1, y: 2 } }] });
+  const devices = await fetch(`${baseUrl}/api/v1/remote/devices`, { headers: { cookie } });
+  expect(await devices.json()).toMatchObject({ devices: [{ id: device.device.id, online: true }] });
+  const audit = await fetch(`${baseUrl}/api/v1/remote/audit`, { headers: { cookie } });
+  expect(await audit.json()).toMatchObject({ events: [{ action: 'requested', requestId: 'http-12345678' }] });
+  const response = await fetch(`${baseUrl}/api/v1/remote/requests/http-12345678`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ decision: { mode: 'timed', minutes: 10 } }) });
+  expect(response.status).toBe(200);
+  const grants = await fetch(`${baseUrl}/api/v1/remote/grants`, { headers: { cookie } });
+  const grantBody = await grants.json() as { grants: Array<{ id: string; capability: string }> };
+  expect(grantBody.grants).toMatchObject([{ capability: 'input' }]);
+  const revoked = await fetch(`${baseUrl}/api/v1/remote/grants/${grantBody.grants[0].id}`, { method: 'DELETE', headers: { cookie, 'x-csrf-token': csrfToken } });
+  expect(revoked.status).toBe(200);
+});

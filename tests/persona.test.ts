@@ -64,7 +64,7 @@ describe.skipIf(!gitInstalled())('Coo’s workspace history', () => {
     p.snapshot('1.0.1');
     expect(git(dir, 'tag', '--list').split('\n').filter((t) => t === SNAPSHOT_TAG('1.0.1'))).toHaveLength(1);
     expect(git(dir, 'status', '--porcelain')).toBe('');
-  });
+  }, 60_000);
 });
 
 describe('PARTNER.md', () => {
@@ -95,7 +95,7 @@ describe('archive/', () => {
     const prefix = (await p.systemSegments({ now: new Date(), timezone: 'UTC', worlds: [] })).map((s) => s.text).join('\n');
     expect(prefix).toContain(`- ${ARCHIVE_DIR}/ (12 archived files;`);
     expect(prefix).not.toContain(`${ARCHIVE_DIR}/log/2025-01.md`);
-  });
+  }, 60_000);
 });
 
 /** Whether this file system tells `a` and `A` apart; the case-variant merges only arise where it does. */

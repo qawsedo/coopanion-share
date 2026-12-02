@@ -570,6 +570,7 @@ export async function main(): Promise<void> {
   const definition = withWorlds(definitionBase, [...bundled, ...extensions.worlds]);
 
   const loaded = loadDeployment(definition, deployDir, repoRoot(), join(repoRoot(), 'bots', 'cormini'), providersRoot());
+  if (process.env.COOPANION_WEB_HOST) loaded.config.web.host = process.env.COOPANION_WEB_HOST;
   config = loaded.config;
   watchAutoUpdate(loaded.config, (enabled) => process.send?.({ type: 'companion:auto-update', enabled }));
   Object.assign(settingsGroup, companionGroup(language()));

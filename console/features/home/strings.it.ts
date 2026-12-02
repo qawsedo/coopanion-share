@@ -2,6 +2,7 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   nav: 'Inizio',
+  downloadWindows: 'Scarica per Windows',
   modelTitle: 'Collega un modello',
   modelNeed: (first: string) => `Scegli un servizio di modelli e inserisci la sua API Key. Nel dubbio, ${first}.`,
   more: 'Altro',
@@ -23,6 +24,7 @@ export const S: Partial<typeof en> = {
   petTitle: 'Il mio animaletto da desktop',
   petShown: 'Sul desktop',
   petHidden: 'Nascosto',
+  remotePetUnavailable: 'Nessun desktop è collegato a questo browser',
   showPet: 'Mostra sul desktop',
   dress: 'Guardaroba',
   guide: 'Guida',

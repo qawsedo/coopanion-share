@@ -38,7 +38,7 @@
  * system's, handed to the Core as `COOPANION_SYSTEM_LANGUAGE`. The settings window's preload keeps the
  * console in the app language (`settings-preload.cjs`).
  */
-const { app, crashReporter, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, screen, session, shell } = require('electron');
+const { app, crashReporter, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, safeStorage, screen, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const http = require('node:http');
 const { Readable } = require('node:stream');
@@ -307,6 +307,88 @@ const core = new CoreHost({
     COOPANION_SELF_UPDATE: SELF_UPDATE ? '1' : '0',
   },
 });
+const { createDeviceStore } = require('./sync/device-store.cjs');
+const { createChangeQueue } = require('./sync/change-queue.cjs');
+const { createDesktopSyncManager } = require('./sync/desktop-manager.cjs');
+const { createSyncSourceAdapter } = require('./sync/source-adapter.cjs');
+const { createSyncSourceState, createSyncCoordinator } = require('./sync/source-coordinator.cjs');
+const { createSyncRunner } = require('./sync/runner.cjs');
+const { createExtensionPublisher } = require('./sync/extension-publisher.cjs');
+const { createExtensionAgent } = require('./sync/extension-agent.cjs');
+const { createSyncClient } = require('./sync/client.cjs');
+const changeQueue = createChangeQueue({ filePath: join(DATA, 'sync-local', 'changes.bin'), safeStorage });
+const syncDeviceStore = createDeviceStore({ filePath: join(DATA, 'sync-local', 'connection.bin'), safeStorage });
+const syncManager = createDesktopSyncManager({
+  dataDir: DATA,
+  store: syncDeviceStore,
+  changeQueue,
+  withCoreStopped: async (run) => {
+    const resume = ['running', 'starting', 'restarting'].includes(core.state);
+    try {
+      if (resume) await core.stop();
+      return await run();
+    } finally {
+      if (resume) {
+        core.stopping = false;
+        await core.start();
+      }
+    }
+  },
+});
+const extensionPublisher = createExtensionPublisher({
+  extensionsDir: join(DATA, 'extensions'),
+  connection: async () => syncManager.status(),
+  publish: async ({ name, version, source, archive, idempotencyKey }) => {
+    const current = syncDeviceStore.read();
+    if (!current) throw new Error('sync_device_not_connected');
+    return createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token }).publishExtension({ name, version, source, archive, idempotencyKey });
+  },
+});
+const extensionAgent = createExtensionAgent({
+  extensionsDir: join(DATA, 'extensions'),
+  stateFile: join(DATA, 'home', 'companion', 'sync', 'extensions.json'),
+  installer: async ({ directory }) => {
+    const origin = coreOrigin();
+    if (!origin) throw new Error('core_not_ready');
+    const response = await fetch(`${origin}/api/extensions/install`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: directory }),
+    });
+    if (!response.ok) {
+      let body = {};
+      try { body = await response.json(); } catch { /* Core may return an empty 503 response while stopping. */ }
+      throw new Error(body.error ?? `extension_install_${response.status}`);
+    }
+  },
+});
+const syncCoordinator = createSyncCoordinator({
+  source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions') }),
+  state: createSyncSourceState({ filePath: join(DATA, 'sync-local', 'sources.bin'), safeStorage }),
+  queue: changeQueue,
+  manager: syncManager,
+});
+const syncRunner = createSyncRunner({
+  syncOnce: async () => {
+    const result = await runSyncOperation(() => syncCoordinator.syncOnce());
+    const connection = syncDeviceStore.read();
+    if (connection) {
+      try { await extensionAgent.syncFromServer({ serverUrl: connection.serverUrl, deviceToken: connection.token }); }
+      catch (error) { console.warn('[sync] extension synchronization failed', error?.code ?? error?.message ?? error); }
+    }
+    return result;
+  },
+  onResult: ({ result }) => {
+    if (result?.restartRequired && core.state === 'running') return core.restart();
+  },
+});
+core.on('ready', () => { void syncRunner.coreReady(); });
+app.on('before-quit', () => syncRunner.stop());
+let syncOperation = false;
+async function runSyncOperation(operation) {
+  if (syncOperation) throw Object.assign(new Error('sync_operation_in_progress'), { code: 'sync_operation_in_progress' });
+  syncOperation = true;
+  try { return await operation(); }
+  finally { syncOperation = false; }
+}
 
 let settings = null;
 /** True while a same-port Core restart reload should leave unsaved edits intact. */
@@ -791,6 +873,46 @@ ipcMain.on('settings:login-item', (e, on) => {
   e.returnValue = loginItem.get();
 });
 ipcMain.on('settings:update', (e) => { e.returnValue = { auto: SELF_UPDATE, step: updateLine() }; });
+
+function isSettingsFrame(event) {
+  return event.sender === settings?.webContents && event.senderFrame === event.sender.mainFrame;
+}
+ipcMain.handle('settings:sync:status', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return syncManager.status();
+});
+ipcMain.handle('settings:sync:connect', (event, input) => {
+  if (!isSettingsFrame(event) || !input || typeof input !== 'object' || Array.isArray(input)) throw new Error('sync_ipc_denied');
+  return (async () => {
+    const connected = await runSyncOperation(() => syncManager.connect(input));
+    await syncRunner.connected();
+    return connected;
+  })();
+});
+ipcMain.handle('settings:sync:sync-now', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return syncRunner.syncNow();
+});
+ipcMain.handle('settings:sync:check-remote', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return runSyncOperation(() => syncManager.checkRemote());
+});
+ipcMain.handle('settings:sync:publish', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return runSyncOperation(() => syncManager.publish());
+});
+ipcMain.handle('settings:sync:restore', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return runSyncOperation(() => syncManager.restore());
+});
+ipcMain.handle('settings:sync:disconnect', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return runSyncOperation(() => syncManager.disconnect());
+});
+ipcMain.handle('settings:sync:publish-extension', (event, name) => {
+  if (!isSettingsFrame(event) || typeof name !== 'string') throw new Error('sync_ipc_denied');
+  return extensionPublisher.publishInstalled(name);
+});
 
 app.whenReady().then(() => {
   const settingsSession = session.fromPartition(SETTINGS_PARTITION);

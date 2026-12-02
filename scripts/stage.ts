@@ -14,7 +14,7 @@
  *
  * Run: `pnpm run build:cortico`. Idempotent; the previous output is replaced.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -44,13 +44,18 @@ const DROP = new Set([
 const t0 = Date.now();
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
-cpSync(VENDOR, OUT, {
-  recursive: true,
-  filter: (src) => {
-    const rel = relative(VENDOR, src).split(sep).join('/');
-    return rel === '' || !DROP.has(rel);
-  },
-});
+function copyTree(source: string, target: string) {
+  const rel = relative(VENDOR, source).split(sep).join('/');
+  if (rel !== '' && DROP.has(rel)) return;
+  const info = lstatSync(source);
+  if (info.isSymbolicLink()) {
+    symlinkSync(readlinkSync(source), target, statSync(source).isDirectory() ? 'dir' : 'file');
+  } else if (info.isDirectory()) {
+    mkdirSync(target, { recursive: true });
+    for (const name of readdirSync(source)) copyTree(join(source, name), join(target, name));
+  } else if (info.isFile()) copyFileSync(source, target);
+}
+for (const name of readdirSync(VENDOR)) copyTree(join(VENDOR, name), join(OUT, name));
 // the staged tree is its own package: ESM, and the runtime dependencies resolve from the app root
 writeFileSync(join(OUT, 'package.json'), JSON.stringify({ name: 'cortico', private: true, type: 'module' }, null, 2));
 console.log(`staged Cortico ${Date.now() - t0} ms`);
@@ -115,7 +120,7 @@ await esbuild.build({
   },
   logLevel: 'warning',
 });
-cpSync(join(WINDOW, 'index.html'), join(WINDOW_OUT, 'index.html'));
+copyFileSync(join(WINDOW, 'index.html'), join(WINDOW_OUT, 'index.html'));
 const slash = (path: string) => relative(WINDOW_OUT, path).split(sep).join('/');
 const windowEntry = join(WINDOW_OUT, 'tailwind.entry.css');
 writeFileSync(windowEntry, [

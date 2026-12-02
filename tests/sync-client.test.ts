@@ -1,0 +1,121 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Server } from 'node:http';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { createSyncServer } = require('../sync-server/server.mjs') as {
+  createSyncServer(options: { dataDir: string; encryptionKey: Buffer; ownerEmail: string; ownerPasswordHash: string }): Server;
+};
+const { hashPassword } = require('../sync-server/auth.mjs') as { hashPassword(password: string): Promise<string> };
+const { createSyncClient, enrollSyncDevice } = require('../app/sync/client.cjs') as {
+  enrollSyncDevice(options: { baseUrl: string; pairingCode: string; label: string }): Promise<{
+    device: { id: string; label: string }; token: string;
+  }>;
+  createSyncClient(options: { baseUrl: string; deviceToken: string }): {
+    latest(): Promise<{ snapshot: { revision: string } } | null>;
+    download(revision: string): Promise<{ snapshot: { sha256: string }; archive: Buffer }>;
+    publish(options: { archive: Buffer; baseRevision: string; idempotencyKey: string }): Promise<{
+      snapshot: { revision: string; sha256: string }; duplicate: boolean;
+    }>;
+    appendChange(change: { objectId: string; objectType: string; baseVersion: number | null; operationId: string; payload: unknown }): Promise<Record<string, unknown>>;
+    listChanges(options?: { after?: number; limit?: number }): Promise<{ changes: Array<Record<string, unknown>>; cursor: number; hasMore: boolean }>;
+    acknowledgeChanges(cursor: number): Promise<{ cursor: number }>;
+  };
+};
+const { writeOfflineSnapshot } = require('../app/sync/offline-snapshot.cjs') as {
+  writeOfflineSnapshot(options: { sourceDir: string; archiveFile: string; stopped: boolean }): unknown;
+};
+
+const roots: string[] = [];
+const servers: Server[] = [];
+const ownerEmail = 'owner@example.test';
+const ownerPassword = 'correct horse battery staple';
+const ownerPasswordHash = await hashPassword(ownerPassword);
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+async function setup() {
+  const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-sync-client-'));
+  roots.push(root);
+  const server = createSyncServer({ dataDir: join(root, 'server-data'),
+    ownerEmail, ownerPasswordHash, encryptionKey: Buffer.alloc(32, 31) });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('sync server did not bind a TCP port');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const enrolled = await fetch(`${baseUrl}/api/v1/devices/pair`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: await makePairingCode(baseUrl), label: 'fixture desktop' }),
+  });
+  expect(enrolled.status).toBe(201);
+  const { token } = await enrolled.json() as { token: string };
+  const client = createSyncClient({ baseUrl, deviceToken: token });
+  const sourceDir = join(root, 'source');
+  const archiveFile = join(root, 'fixture.coo.gz');
+  const memoryFile = join(sourceDir, 'deployments', 'fixture', 'workspace', 'PARTNER.md');
+  mkdirSync(join(memoryFile, '..'), { recursive: true });
+  const marker = `client fixture ${randomUUID()}`;
+  writeFileSync(join(sourceDir, 'deployments', 'fixture', 'deployment.json'), '{}\n');
+  writeFileSync(join(sourceDir, 'deployments', 'fixture', 'config.json'), '{}\n');
+  writeFileSync(memoryFile, marker);
+  writeOfflineSnapshot({ sourceDir, archiveFile, stopped: true });
+  return { client, baseUrl, archive: readFileSync(archiveFile), marker };
+}
+
+async function makePairingCode(baseUrl: string) {
+  const login = await fetch(`${baseUrl}/api/v1/auth/session`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: ownerEmail, password: ownerPassword }) });
+  const cookie = login.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+  const { csrfToken } = await login.json() as { csrfToken: string };
+  const response = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
+  return (await response.json() as { code: string }).code;
+}
+
+describe('desktop sync client', () => {
+  it('enrolls a separately named device with a one-time pairing code', async () => {
+    const { baseUrl } = await setup();
+    const enrolled = await enrollSyncDevice({ baseUrl, pairingCode: await makePairingCode(baseUrl), label: 'fixture laptop' });
+    expect(enrolled.device).toMatchObject({ label: 'fixture laptop' });
+    expect(enrolled.device.id).toMatch(/^[0-9a-f-]{36}$/iu);
+    expect(enrolled.token.length).toBeGreaterThan(20);
+  });
+
+  it('publishes a snapshot, retries it idempotently, and verifies downloaded bytes', async () => {
+    const { client, archive } = await setup();
+    expect(await client.latest()).toBeNull();
+    const idempotencyKey = `fixture-${randomUUID()}`;
+    const first = await client.publish({ archive, baseRevision: 'none', idempotencyKey });
+    expect(first.duplicate).toBe(false);
+    expect(first.snapshot.sha256).toBe(createHash('sha256').update(archive).digest('hex'));
+    expect((await client.latest())?.snapshot.revision).toBe(first.snapshot.revision);
+    const retry = await client.publish({ archive, baseRevision: 'none', idempotencyKey });
+    expect(retry).toMatchObject({ duplicate: true, snapshot: { revision: first.snapshot.revision } });
+    const downloaded = await client.download(first.snapshot.revision);
+    expect(downloaded.snapshot.sha256).toBe(first.snapshot.sha256);
+    expect(downloaded.archive).toEqual(archive);
+  });
+
+  it('returns the server conflict when a snapshot is based on an expired revision', async () => {
+    const { client, archive } = await setup();
+    await client.publish({ archive, baseRevision: 'none', idempotencyKey: `first-${randomUUID()}` });
+    await expect(client.publish({ archive, baseRevision: 'none', idempotencyKey: `stale-${randomUUID()}` }))
+      .rejects.toMatchObject({ status: 409, code: 'revision_conflict', details: { conflictId: expect.stringMatching(/^[0-9a-f-]{36}$/iu), branchId: expect.stringMatching(/^[0-9a-f-]{36}$/iu) } });
+  });
+
+  it('exchanges append-only changes and acknowledges only after reading the page', async () => {
+    const { client } = await setup();
+    const first = await client.appendChange({ objectId: 'memory/partner', objectType: 'memory', baseVersion: null,
+      operationId: `fixture-${randomUUID()}`, payload: { text: 'first' } });
+    expect(first).toMatchObject({ version: 1, conflict: false });
+    const page = await client.listChanges({ after: 0, limit: 20 });
+    expect(page.changes).toHaveLength(1);
+    expect(page.changes[0]).toMatchObject({ objectId: 'memory/partner', payload: { text: 'first' } });
+    expect(await client.acknowledgeChanges(page.cursor)).toEqual({ cursor: page.cursor });
+  });
+});

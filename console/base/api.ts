@@ -31,9 +31,13 @@ function normalizeError(err: unknown, status: number): never {
 
 async function send(path: string, init: RequestInit, opts?: RequestOptions): Promise<Response> {
   try {
+    const method = (init.method ?? 'GET').toUpperCase();
+    const csrf = method === 'GET' || method === 'HEAD' || method === 'OPTIONS'
+      ? undefined
+      : document.cookie.split('; ').find((part) => part.startsWith('coopanion_sync_csrf='))?.slice('coopanion_sync_csrf='.length);
     const res = await fetch(path, {
       ...init,
-      headers: { ...languageHeaders(), ...(init.headers as Record<string, string> | undefined) },
+      headers: { ...languageHeaders(), ...(csrf ? { 'x-csrf-token': decodeURIComponent(csrf) } : {}), ...(init.headers as Record<string, string> | undefined) },
       ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(opts?.keepalive ? { keepalive: true } : {}),
     });
@@ -96,6 +100,18 @@ export async function post<T>(path: string, body?: unknown, opts?: RequestOption
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body ?? {}),
   }, opts));
+}
+
+export async function put<T>(path: string, body: unknown, opts?: RequestOptions): Promise<T> {
+  return readJson<T>(await send(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }, opts));
+}
+
+export async function del<T>(path: string, opts?: RequestOptions): Promise<T> {
+  return readJson<T>(await send(path, { method: 'DELETE' }, opts));
 }
 
 /** Uploads a binary body. */

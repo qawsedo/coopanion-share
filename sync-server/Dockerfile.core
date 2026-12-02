@@ -1,0 +1,22 @@
+FROM node:24-alpine
+WORKDIR /opt/coopanion
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY core ./core
+COPY packages/cortico-provider-coo ./packages/cortico-provider-coo
+COPY packages/cortico-world-desktop-pet ./packages/cortico-world-desktop-pet
+COPY vendor/cortico ./vendor/cortico
+COPY build/cortico ./build/cortico
+COPY build/panels/coopanion ./build/panels/coopanion
+COPY build/console ./build/console
+COPY docs/releases ./docs/releases
+RUN corepack enable && pnpm install --filter coopanion... --frozen-lockfile --prod
+ENV CORTICO_HOME=/data/home \
+    CORTICO_EXTENSIONS_DIR=/data/extensions \
+    CORTICO_COMPANION_ROOT=/opt/coopanion/build/cortico \
+    COOPANION_TELEMETRY_URL=http://127.0.0.1:1/ \
+    CORTICO_LANGUAGE=zh
+USER node
+EXPOSE 17788
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:17788/api/capabilities').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "--import", "tsx", "core/boot.ts"]

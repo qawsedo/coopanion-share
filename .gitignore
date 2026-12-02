@@ -3,5 +3,8 @@ build/
 dist/
 scratch/
 *.log
+sync-server/data/
+sync-server/core-data/
+sync-server/downloads/
 promo/assets/bgm.mp3
 packages/cortico-world-desktop-pet/scripts/speech-bank/.cache/

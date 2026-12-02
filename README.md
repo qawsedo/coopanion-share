@@ -1,4 +1,4 @@
-<!-- Owner: app/main.cjs, core/companion.ts, console/index.ts. -->
+<!-- Owner: app/main.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, sync-server/server.mjs, core/companion.ts, console/index.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -18,10 +18,6 @@
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-1f6feb">
   <img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-1f6feb">
   <a href="LICENSE"><img alt="AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-8b8b8f"></a>
-</p>
-
-<p align="center">
-  <a href="https://trendshift.io/repositories/271755?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-271755" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/271755/daily?language=TypeScript" alt="Pal-AI-Lab%2FCoopanion | Trendshift" width="250" height="55"/></a>
 </p>
 
 <p align="center">
@@ -49,7 +45,7 @@ The interface comes in 11 languages: 简体中文, 繁體中文, English, 日本
 - Coo remembers you. What it knows about you is written to `PARTNER.md`, and longer memories are organized by topic and date. When Git is available, every change Coo makes to its text keeps a history; Windows ships with Git, macOS and Linux use the one installed on the system.
 - With your permission, Coo can look at the screen, click, type and switch windows. This is off by default and you decide when it asks first. It pauses as soon as you touch the mouse or keyboard, and talking with the talk key interrupts it.
 - An icon over Coo's head shows when it is thinking, reading files, searching, writing or using the computer.
-- Pick Coo or **DeepSeek Chan**, an animated whale girl with eight vendor color schemes and three outfits. Other figure packs are imported on the Dress up page; see the [figure pack compatibility promise](packages/cortico-world-desktop-pet/README.md#形象包兼容承诺).
+- Pick Coo, **DeepSeek Chan**, an animated whale girl with eight vendor color schemes and three outfits, or **Little Gemini**, an animated cat girl with five color schemes. Other figure packs are imported on the Dress up page; see the [figure pack compatibility promise](packages/cortico-world-desktop-pet/README.md#形象包兼容承诺).
 - Coo comes in several colors, including Nai Coo and five Cultist Simulator principles, and can wear a hat, animal ears or a halo, headphones, an earring or a bow, glasses and neckwear. The size of the pet, its bubbles and the text can each be adjusted.
 - Ask Coo to remind you at a time of day or in a few minutes, and it sets an alarm.
 - Install Worlds such as a QQ bot, a drawing room and small games from **World extensions → Extension market**.
@@ -272,6 +268,30 @@ Uninstalling the installed version keeps your data. The portable version keeps `
 
 On Windows, after reinstalling into a new folder, the first start asks whether to keep using your earlier data or start a new Coo.
 
+### Offline snapshots from a source checkout
+
+With Node.js 22 or later, run these commands from the source checkout. Stop Coopanion and every process writing to the selected data directory before exporting; `--stopped` confirms this. An `instance.lock` file blocks export and is left in place.
+
+```powershell
+node app/sync-snapshot.cjs export --source "C:\path\to\Coopanion\data" --archive "D:\backups\coo.coo.gz" --stopped
+node app/sync-snapshot.cjs verify --archive "D:\backups\coo.coo.gz"
+node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D:\restored\Coopanion-data"
+```
+
+The archive retains file bytes and empty directories, including Memory and its Git history, attachments, conversation records, configuration, credentials, extension data and figure files. Top-level `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `GrShaderCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `tmp`, `pnpm` and `.pnpm-store`, plus `extensions/node_modules`, are excluded. A Memory subdirectory named `Cache` is retained. Symbolic links, Git directory pointers and external Git object stores are refused, as are configured Memory or data paths outside the data root or inside excluded directories.
+
+Limits are 16 MiB per file, 64 MiB of file bytes, 50,000 entries, 96 MiB compressed and 128 MiB of manifest JSON. A downloaded speech model may exceed these limits. Export refuses an existing archive or an archive inside the source. Verification checks paths, byte lengths and SHA-256 values before restore writes begin. Restore stages files beside a new target directory; the parent must already exist. It refuses an existing target and does not activate the restored data. File permissions and timestamps are not preserved.
+
+The `verify` report includes `inventoryAvailable`, `complete` and `coverage`. Coverage groups Memory, configuration, extensions, extension data, appearance, logs, runtime data and unclassified paths with file counts, directory counts, bytes and a recovery level. `byte-copy` means file bytes can be restored; `reinstall-required` means an extension must be installed again; `unverified` means extension runtime recovery has not been verified; `rebuildable` means the local runtime files can be recreated. `complete` is true only when every persistent entry is classified and has a verified recovery level. Version-1 archives remain verifiable and restorable with `inventoryAvailable: false` and `complete: false`.
+
+Local archives are **unencrypted and contain credentials**; protect them as you would the original data. Device-specific settings, including extension enablement, are backed up together and have not been separated for cross-device activation. Extensions require reinstallation; `link:` and `file:` dependencies also need their local source directories. Restoring files does not verify that an extension or its database will run on another computer. Automatic synchronization, conflict merging and email notifications are not connected to this CLI.
+
+### Personal sync server
+
+The Docker service in [`sync-server/`](sync-server/README.md) stores encrypted snapshots, shared changes and immutable extension packages. Connected desktops automatically sync Memory, transcripts, allowlisted shared settings and declared extension data; extension enablement remains local. The browser console includes device, extension, backup and remote-request management. Daily encrypted backups default to 03:00 Asia/Shanghai with 30-day retention and can use S3-compatible storage. The service records remote action requests and grants, but desktop execution still needs the Cortico CUA bridge.
+
+After signing in, the Start page shows a Windows x64 installer download when the server has one. Run `pnpm run publish:sync-download` after building the installer, then upload `sync-server/downloads/` to the server. The service reads the installer and version metadata from that read-only directory. Once a connected desktop installs an extension from the built-in market, manifest-declared shared data paths are synchronized; other devices download the package and choose enablement locally.
+
 ## FAQ
 
 <details>
@@ -371,4 +391,4 @@ Coopanion is assembled from [Cortico](https://github.com/Pal-AI-Lab/Cortico): Co
 
 [AGPL-3.0-or-later](LICENSE), with an additional permission under section 7 to link the Steamworks API libraries that the Steam version loads. Releases up to and including 0.1.10 are MIT. The Cortico framework is MIT and ships as a submodule. Before opening a PR, read [CONTRIBUTING.md](CONTRIBUTING.md); your first contribution needs a signed [Contributor License Agreement](CLA.md).
 
-The DeepSeek Chan artwork (the textures under `packages/cortico-world-desktop-pet/web/whale/`) is not covered by the AGPL; its origin and the vendor logos are described in the [desktop pet World's third-party notices](packages/cortico-world-desktop-pet/THIRD_PARTY_NOTICES.md). Third-party components shipped or downloaded at runtime: Electron (MIT), Cortico (MIT), sherpa-onnx (Apache-2.0), FunASR's SenseVoiceSmall model ([FunASR model license](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE), downloaded when needed), OpenAI's Whisper small model (MIT, downloaded when needed), koffi (MIT), jpeg-js (BSD-3-Clause), pnpm (MIT), and on Windows MinGit from Git for Windows (GPL-2.0); model service logos come from [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT; each logo belongs to its company and only identifies the service).
+The DeepSeek Chan and Little Gemini artwork (the textures under `packages/cortico-world-desktop-pet/web/whale/` and `web/little-gemini/`) is not covered by the AGPL; its origin and the vendor logos are described in the [desktop pet World's third-party notices](packages/cortico-world-desktop-pet/THIRD_PARTY_NOTICES.md). Third-party components shipped or downloaded at runtime: Electron (MIT), Cortico (MIT), sherpa-onnx (Apache-2.0), FunASR's SenseVoiceSmall model ([FunASR model license](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE), downloaded when needed), OpenAI's Whisper small model (MIT, downloaded when needed), koffi (MIT), jpeg-js (BSD-3-Clause), pnpm (MIT), and on Windows MinGit from Git for Windows (GPL-2.0); model service logos come from [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT; each logo belongs to its company and only identifies the service).
