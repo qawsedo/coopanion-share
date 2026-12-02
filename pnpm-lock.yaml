@@ -20,6 +20,9 @@ importers:
       express:
         specifier: ^4.22.3
         version: 4.22.3(supports-color@7.2.0)
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       pnpm:
         specifier: 11.28.6
         version: 11.28.6
@@ -72,9 +75,6 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
-      fflate:
-        specifier: 0.8.3
-        version: 0.8.3
       jsdom:
         specifier: ^30.1.0
         version: 30.1.0(@noble/hashes@2.4.0)
