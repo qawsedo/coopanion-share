@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const { unzipSync } = require('fflate');
+const { classifyExtensionPath } = require('./extension-policy.cjs');
 
 const MAX_PACKAGE_BYTES = 256 * 1024 * 1024;
 const MAX_ENTRIES = 50_000;
@@ -28,7 +29,14 @@ function packageJson(entries) {
   for (const [name, spec] of Object.entries(value.optionalDependencies ?? {})) {
     if (typeof spec !== 'string' || /^(?:file|link):/iu.test(spec)) invalid(`local dependency ${name} is not shareable`);
   }
-  return { name: value.name, version: value.version, dependencies: value.dependencies ?? {}, optionalDependencies: value.optionalDependencies ?? {} };
+  const sharedData = value.coopanion?.sharedData ?? value.coopanion?.sharedPaths ?? [];
+  if (!Array.isArray(sharedData)) invalid('invalid extension shared data');
+  for (const path of sharedData) {
+    if (typeof path !== 'string' || !path || path.includes('\\') || path.startsWith('/') || /^[A-Za-z]:/u.test(path)
+      || path.split('/').some(part => !part || part === '.' || part === '..')
+      || classifyExtensionPath(`${value.name}/${path}`) !== 'shared') invalid('invalid extension shared data');
+  }
+  return { name: value.name, version: value.version, dependencies: value.dependencies ?? {}, optionalDependencies: value.optionalDependencies ?? {}, sharedData };
 }
 
 function readExtensionManifest(archive) {

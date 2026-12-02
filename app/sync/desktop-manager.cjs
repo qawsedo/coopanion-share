@@ -1,0 +1,272 @@
+const { createHash, randomUUID } = require('node:crypto');
+const { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } = require('node:fs');
+const { dirname, join, resolve } = require('node:path');
+const { tmpdir } = require('node:os');
+const { enrollSyncDevice, createSyncClient, SyncApiError } = require('./client.cjs');
+const { readSnapshot, restoreOfflineSnapshot, writeOfflineSnapshot } = require('./offline-snapshot.cjs');
+
+function failure(code, status = 409) {
+  return new SyncApiError(status, code);
+}
+
+function copyLocalState(source, target) {
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  for (const name of readdirSync(source)) {
+    const from = join(source, name);
+    const to = join(target, name);
+    const stat = lstatSync(from);
+    if (stat.isSymbolicLink()) throw failure('sync_local_state_symlink');
+    if (stat.isDirectory()) copyLocalState(from, to);
+    else if (stat.isFile()) copyFileSync(from, to);
+    else throw failure('sync_local_state_unsupported');
+  }
+}
+
+function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCoreStopped, fetcher = fetch, tempDir = tmpdir() }) {
+  function state() { return store.read(); }
+  function status() {
+    const current = state();
+    if (!current) return { connected: false, serverUrl: null, deviceId: null, deviceName: null,
+      baseRevision: null, needsRestore: false, lastSyncedAt: null };
+    return {
+      connected: true,
+      serverUrl: current.serverUrl,
+      deviceId: current.deviceId,
+      deviceName: current.deviceName,
+      baseRevision: current.baseRevision,
+      remoteRevision: current.remoteRevision ?? null,
+      conflictId: current.conflictId ?? null,
+      conflictBranchId: current.conflictBranchId ?? null,
+      changeConflicts: current.changeConflicts ?? {},
+      needsRestore: current.needsRestore,
+      pendingUpload: !!current.pendingUpload,
+      lastSyncedAt: current.lastSyncedAt,
+    };
+  }
+
+  return Object.freeze({
+    status,
+
+    enqueueChange(change) {
+      if (!state()) throw failure('sync_device_not_connected', 401);
+      if (!changeQueue) throw failure('sync_change_queue_unavailable', 503);
+      return changeQueue.enqueue(change);
+    },
+
+    pendingChanges() { return changeQueue?.pending(500) ?? []; },
+
+    async syncChanges({ applyChange, onUploaded = () => {}, applyResolution = null }) {
+      let current = state();
+      if (!current) throw failure('sync_device_not_connected', 401);
+      if (!changeQueue) throw failure('sync_change_queue_unavailable', 503);
+      if (typeof applyChange !== 'function') throw new TypeError('applyChange must be a function');
+      const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
+      let uploaded = 0;
+      let applied = 0;
+      const blocked = new Set(Object.keys(current.changeConflicts ?? {}));
+      const conflicts = new Map();
+      for (const change of changeQueue.pending(500)) {
+        if (blocked.has(change.objectId)) continue;
+        let receipt;
+        try { receipt = await client.appendChange(change); }
+        catch (error) {
+          if (error.code === 'change_conflict') {
+            const conflict = error.details.change ?? {};
+            blocked.add(change.objectId);
+            conflicts.set(change.objectId, { objectId: change.objectId, conflictId: conflict.conflictId ?? null,
+              branchOperationIds: [change.operationId] });
+            current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [change.objectId]: conflicts.get(change.objectId) } };
+            store.write(current);
+            continue;
+          }
+          throw error;
+        }
+        await onUploaded(change, receipt);
+        changeQueue.acknowledge([change.operationId]);
+        uploaded++;
+      }
+
+      let cursor = current.changeCursor ?? 0;
+      while (true) {
+        const page = await client.listChanges({ after: cursor, limit: 100 });
+        for (const conflict of page.conflicts ?? []) {
+          blocked.add(conflict.objectId);
+          conflicts.set(conflict.objectId, conflict);
+          current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [conflict.objectId]: conflict } };
+        }
+        if (conflicts.size) store.write(current);
+        for (const resolution of page.resolutions ?? []) {
+          const localBranches = changeQueue.pending(500).filter(change => resolution.branchOperationIds?.includes(change.operationId));
+          const result = applyResolution
+            ? await applyResolution(resolution, localBranches)
+            : localBranches.length && !localBranches.some(change => createHash('sha256').update(JSON.stringify(change.payload)).digest('hex') === resolution.payloadDigest)
+              ? 'changed' : await applyChange(resolution);
+          if (result === 'changed') return { uploaded, applied, cursor, pending: resolution };
+          if (result === true) applied++;
+          else if (result !== 'branched') return { uploaded, applied, cursor, pending: resolution };
+          if (localBranches.length) changeQueue.acknowledge(localBranches.map(change => change.operationId));
+          const nextConflicts = { ...(current.changeConflicts ?? {}) };
+          if (result !== 'branched') delete nextConflicts[resolution.objectId];
+          current = { ...current, changeConflicts: nextConflicts };
+          store.write(current);
+        }
+        for (const change of page.changes) {
+          if (blocked.has(change.objectId)) continue;
+          if (change.deviceId !== current.deviceId) {
+            const didApply = await applyChange(change);
+            if (didApply !== true) return { uploaded, applied, cursor, pending: change };
+            applied++;
+          }
+          await client.acknowledgeChanges(change.sequence);
+          cursor = change.sequence;
+          current = { ...current, changeCursor: cursor };
+          store.write(current);
+        }
+        if (page.cursor > cursor) {
+          await client.acknowledgeChanges(page.cursor);
+          cursor = page.cursor;
+          current = { ...current, changeCursor: cursor };
+          store.write(current);
+        }
+        if (!page.hasMore) break;
+      }
+      return { uploaded, applied, cursor, conflicts: [...conflicts.values()] };
+    },
+
+    async connect({ serverUrl, pairingCode, deviceName }) {
+      const enrolled = await enrollSyncDevice({ baseUrl: serverUrl, pairingCode, label: deviceName, fetcher });
+      const client = createSyncClient({ baseUrl: serverUrl, deviceToken: enrolled.token, fetcher });
+      const latest = await client.latest();
+      const next = {
+        serverUrl: new URL(serverUrl).toString().replace(/\/$/u, ''),
+        deviceId: enrolled.device.id,
+        deviceName: enrolled.device.label,
+        token: enrolled.token,
+        baseRevision: null,
+        remoteRevision: latest?.snapshot.revision ?? null,
+        needsRestore: !!latest,
+        pendingUpload: null,
+        changeCursor: 0,
+        lastSnapshotSha256: null,
+        lastSyncedAt: null,
+      };
+      store.write(next);
+      return status();
+    },
+
+    async checkRemote() {
+      const current = state();
+      if (!current) throw failure('sync_device_not_connected', 401);
+      if (current.pendingUpload) return status();
+      const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
+      const latest = await client.latest();
+      const remoteRevision = latest?.snapshot.revision ?? null;
+      const needsRestore = !!remoteRevision && remoteRevision !== current.baseRevision;
+      store.write({ ...current, remoteRevision: needsRestore ? remoteRevision : null, needsRestore });
+      return status();
+    },
+
+    async publish() {
+      let current = state();
+      if (!current) throw failure('sync_device_not_connected', 401);
+      if (current.needsRestore) throw failure('remote_snapshot_requires_restore');
+      const localDir = join(dataDir, 'sync-local');
+      const pendingFile = join(localDir, 'pending.coo.gz');
+      let inventory = null;
+      let pending = current.pendingUpload;
+      if (!pending) {
+        if (existsSync(pendingFile)) unlinkSync(pendingFile);
+        const exported = await withCoreStopped(async () => {
+          mkdirSync(tempDir, { recursive: true });
+          const stagingDir = mkdtempSync(join(tempDir, 'coo-sync-snapshot-'));
+          const archiveFile = join(stagingDir, 'snapshot.coo.gz');
+          try {
+            const report = writeOfflineSnapshot({ sourceDir: dataDir, archiveFile, stopped: true });
+            return { archive: readFileSync(archiveFile), report };
+          } finally {
+            if (existsSync(archiveFile)) unlinkSync(archiveFile);
+            rmdirSync(stagingDir);
+          }
+        });
+        inventory = exported.report;
+        const sha256 = createHash('sha256').update(exported.archive).digest('hex');
+        if (current.lastSnapshotSha256 === sha256 && current.baseRevision) {
+          return { published: false, unchanged: true, snapshot: { revision: current.baseRevision, sha256 }, inventory };
+        }
+        const baseRevision = current.baseRevision ?? 'none';
+        pending = {
+          baseRevision,
+          sha256,
+          idempotencyKey: createHash('sha256').update(`${current.deviceId}:${baseRevision}:${sha256}`).digest('hex'),
+        };
+        mkdirSync(localDir, { recursive: true, mode: 0o700 });
+        const pendingTemp = join(localDir, `.pending-${randomUUID()}`);
+        const descriptor = openSync(pendingTemp, 'wx', 0o600);
+        try { writeFileSync(descriptor, exported.archive); fsyncSync(descriptor); }
+        catch (error) { closeSync(descriptor); unlinkSync(pendingTemp); throw error; }
+        closeSync(descriptor);
+        renameSync(pendingTemp, pendingFile);
+        store.write({ ...current, pendingUpload: pending });
+        current = state();
+      } else {
+        if (!existsSync(pendingFile)) throw failure('sync_pending_snapshot_missing', 500);
+        readSnapshot(pendingFile);
+      }
+
+      const archive = readFileSync(pendingFile);
+      if (createHash('sha256').update(archive).digest('hex') !== pending.sha256) throw failure('sync_pending_snapshot_corrupt', 500);
+      const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
+      let result;
+      try { result = await client.publish({ archive, baseRevision: pending.baseRevision, idempotencyKey: pending.idempotencyKey }); }
+      catch (error) {
+        if (error.code === 'revision_conflict' && error.details?.conflictId && error.details?.branchId) {
+          store.write({ ...current, remoteRevision: error.details.latestRevision ?? null,
+            conflictId: error.details.conflictId, conflictBranchId: error.details.branchId });
+        }
+        throw error;
+      }
+      store.write({ ...current, baseRevision: result.snapshot.revision, lastSnapshotSha256: pending.sha256,
+        pendingUpload: null, needsRestore: false, remoteRevision: null, conflictId: null, conflictBranchId: null,
+        lastSyncedAt: new Date().toISOString() });
+      if (existsSync(pendingFile)) unlinkSync(pendingFile);
+      return { published: !result.duplicate, unchanged: false, snapshot: result.snapshot, inventory };
+    },
+
+    async restore() {
+      const current = state();
+      if (!current) throw failure('sync_device_not_connected', 401);
+      if (!current.needsRestore || !current.remoteRevision) throw failure('sync_restore_not_required');
+      if (current.pendingUpload) throw failure('sync_pending_upload_blocks_restore');
+      const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
+      const latest = await client.latest();
+      if (!latest || latest.snapshot.revision !== current.remoteRevision) throw failure('sync_remote_revision_changed');
+      const downloaded = await client.download(current.remoteRevision);
+      const parent = dirname(resolve(dataDir));
+      mkdirSync(parent, { recursive: true });
+      const stagingRoot = mkdtempSync(join(parent, '.coo-sync-restore-'));
+      const archiveFile = join(stagingRoot, 'snapshot.coo.gz');
+      const restoredDir = join(stagingRoot, 'restored');
+      const backupDir = join(parent, `${require('node:path').basename(resolve(dataDir))}.sync-backup-${randomUUID()}`);
+      try {
+        writeFileSync(archiveFile, downloaded.archive, { flag: 'wx', mode: 0o600 });
+        const inventory = restoreOfflineSnapshot({ archiveFile, targetDir: restoredDir });
+        const localDir = join(dataDir, 'sync-local');
+        if (existsSync(localDir)) copyLocalState(localDir, join(restoredDir, 'sync-local'));
+        await withCoreStopped(async () => {
+          renameSync(dataDir, backupDir);
+          try { renameSync(restoredDir, dataDir); }
+          catch (error) { renameSync(backupDir, dataDir); throw error; }
+        });
+        store.write({ ...current, baseRevision: current.remoteRevision, remoteRevision: null,
+          needsRestore: false, lastSnapshotSha256: downloaded.snapshot.sha256, lastSyncedAt: new Date().toISOString() });
+        return { snapshot: { revision: current.remoteRevision, sha256: downloaded.snapshot.sha256 }, inventory, backupDir };
+      } finally {
+        if (existsSync(stagingRoot)) rmSync(stagingRoot, { recursive: true, force: true });
+      }
+    },
+
+    disconnect() { store.clear(); },
+  });
+}
+
+module.exports = { createDesktopSyncManager };

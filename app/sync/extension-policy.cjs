@@ -19,4 +19,15 @@ function sharedExtensionObjectId(name, path) {
   return `extension/${name}/${relative}`;
 }
 
-module.exports = { classifyExtensionPath, sharedExtensionObjectId };
+function sharedExtensionPathFromObjectId(objectId) {
+  if (typeof objectId !== 'string' || !objectId.startsWith('extension/')) throw new TypeError('invalid extension object id');
+  const parts = objectId.slice('extension/'.length).split('/');
+  const nameLength = parts[0]?.startsWith('@') ? 2 : 1;
+  if (parts.length <= nameLength) throw new TypeError('invalid extension object id');
+  const name = parts.slice(0, nameLength).join('/');
+  const path = parts.slice(nameLength).join('/');
+  if (sharedExtensionObjectId(name, path) !== objectId) throw new TypeError('invalid extension object id');
+  return path;
+}
+
+module.exports = { classifyExtensionPath, sharedExtensionObjectId, sharedExtensionPathFromObjectId };

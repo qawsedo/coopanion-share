@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -17,7 +17,8 @@ async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'ins
   const root = mkdtempSync(join(tmpdir(), 'coo-core-host-'));
   roots.push(root);
   mkdirSync(join(root, 'core'));
-  symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'junction');
+  mkdirSync(join(root, 'node_modules'));
+  symlinkSync(dirname(dirname(require.resolve('tsx'))), join(root, 'node_modules', 'tsx'), 'junction');
   writeFileSync(join(root, 'core/boot.ts'), `
     process.on('SIGTERM', () => {});
     process.on('disconnect', () => process.exit(0));
