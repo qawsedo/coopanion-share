@@ -23,3 +23,10 @@ it('removes a stale process lock left by a stopped server', () => {
   const lock = acquireDataLock(root);
   lock.release();
 });
+
+it('replaces a legacy lock whose PID was reused after a container restart', () => {
+  const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-reused-pid-lock-')); roots.push(root);
+  require('node:fs').writeFileSync(join(root, '.sync-server.pid'), `${process.pid}\n`);
+  const lock = acquireDataLock(root);
+  lock.release();
+});
