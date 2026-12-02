@@ -66,6 +66,16 @@ function fail(message) {
   app.exit(1);
 }
 
+process.stdout.on('error', (error) => {
+  if (error.code !== 'EPIPE') {
+    fail(error.stack ?? String(error));
+    return;
+  }
+  server?.removeAllListeners('exit');
+  if (server?.connected) server.disconnect();
+  app.exit(1);
+});
+
 async function startServer() {
   // the seeded workspace's git objects are read-only; Electron's rmSync stops at them on Windows, rm clears them
   await rm(DATA, { recursive: true, force: true, maxRetries: 5 });
