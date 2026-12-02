@@ -1,4 +1,4 @@
-<!-- Owner: app/main.cjs, core/companion.ts, console/index.ts. -->
+<!-- Owner: app/main.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, sync-server/server.mjs, core/companion.ts, console/index.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -267,6 +267,30 @@ Mac 版、deb 和 Windows 便携版不会自动更新。有新版本时，设置
 卸载安装版不会删数据。便携版的 `data` 就在它的文件夹里，删文件夹前记得备份。确定不要了，就手动删掉数据目录；Windows 上删整个安装目录，再删掉记录数据位置的 `%LOCALAPPDATA%\Coopanion`。数据目录里，`home` 放记忆、聊天记录、设置和 API Key，`home/models` 放语音模型，`extensions` 放扩展，`logs` 放日志。
 
 在 Windows 上重装到新目录后，第一次启动会问你：接着用之前的数据，还是新建一只。
+
+### 从源码目录导出离线快照
+
+安装 Node.js 22 或更新版本后，在源码目录运行以下命令。导出前停止 Coopanion 和所有会写入所选数据目录的进程；`--stopped` 表示你已确认停止。目录中存在 `instance.lock` 时会拒绝导出，并保留该锁文件。
+
+```powershell
+node app/sync-snapshot.cjs export --source "C:\path\to\Coopanion\data" --archive "D:\backups\coo.coo.gz" --stopped
+node app/sync-snapshot.cjs verify --archive "D:\backups\coo.coo.gz"
+node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D:\restored\Coopanion-data"
+```
+
+归档保留文件字节和空目录，包含 Memory 及其 Git 历史、附件、对话记录、配置、凭据、扩展数据和形象文件。排除顶层 `Cache`、`Code Cache`、`GPUCache`、`ShaderCache`、`GrShaderCache`、`DawnGraphiteCache`、`DawnWebGPUCache`、`tmp`、`pnpm`、`.pnpm-store`，以及 `extensions/node_modules`；Memory 内名为 `Cache` 的子目录会保留。符号链接、Git 目录指针和外部 Git 对象库会被拒绝；配置的 Memory 或数据路径指向数据根之外或被排除的目录时，也会拒绝导出和恢复。
+
+上限为单文件 16 MiB、文件字节合计 64 MiB、50,000 个条目、压缩归档 96 MiB、清单 JSON 128 MiB。已下载的语音模型可能超限。导出不会覆盖已有归档，也不会在源目录内写入归档。恢复写入前会检查路径、字节数和 SHA-256；通过校验后，在目标旁的暂存目录写入文件，再发布到新目标目录。父目录必须已存在，目标目录不能存在；恢复不会启用数据，文件权限和时间戳不会保留。
+
+`verify` 报告包含 `inventoryAvailable`、`complete` 和 `coverage`。覆盖项按 Memory、配置、扩展、扩展数据、外观、日志、运行数据和未分类路径统计文件数、目录数、字节数及恢复级别。`byte-copy` 表示文件字节可恢复；`reinstall-required` 表示恢复后需要重新安装扩展；`unverified` 表示没有验证过扩展数据的运行恢复能力；`rebuildable` 表示本机可重建的运行文件。只有所有持久条目均已分类且有可验证的恢复级别时，`complete` 才为 `true`。格式 v1 归档仍可校验和恢复，但 `inventoryAvailable` 为 `false`，`complete` 为 `false`。
+
+本地归档**未加密且含有凭据**，请按原始数据的保护级别保管。设备专属设置（包括扩展启用状态）会一并备份，尚未拆分供跨设备启用。扩展需要重新安装，`link:` 和 `file:` 依赖还需要本地源码目录；文件恢复不代表扩展或其数据库已通过跨电脑运行验证。
+
+### 个人同步服务器
+
+[`sync-server/`](sync-server/README_zh.md) 中的 Docker 服务用于保存加密快照、共享变更日志和不可变扩展包。桌面端连接后会自动同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据；扩展是否启用仍由每台电脑本地决定。网页端提供设备、扩展、备份和远程请求管理。每日加密备份默认在 Asia/Shanghai 03:00 执行并保留 30 天，也可上传到兼容 S3 的对象存储。服务器会记录远程操作请求和授权；桌面实际执行仍需接入 Cortico CUA 接口。
+
+登录网页后，「开始」页会在服务器提供 Windows x64 安装包时显示下载按钮。构建完成后运行 `pnpm run publish:sync-download`，再将 `sync-server/downloads/` 上传到服务器；服务从只读目录提供安装包和版本信息。已连接桌面端安装扩展市场中的扩展后，会按清单把允许共享的数据路径同步到服务器，其他设备自动拉取包并自行决定是否启用。
 
 ## 常见问题
 

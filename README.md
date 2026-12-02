@@ -1,4 +1,4 @@
-<!-- Owner: app/main.cjs, core/companion.ts, console/index.ts. -->
+<!-- Owner: app/main.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, sync-server/server.mjs, core/companion.ts, console/index.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -267,6 +267,30 @@ The Mac version, the deb and the Windows portable version do not update themselv
 Uninstalling the installed version keeps your data. The portable version keeps `data` inside its own folder, so back it up before deleting the folder. To remove everything, delete the data folder by hand; on Windows, delete the whole install folder and also `%LOCALAPPDATA%\Coopanion`, which records where the data is. Inside it, `home` holds memory, conversation history, settings and API keys, `home/models` the speech model, `extensions` the extensions and `logs` the logs.
 
 On Windows, after reinstalling into a new folder, the first start asks whether to keep using your earlier data or start a new Coo.
+
+### Offline snapshots from a source checkout
+
+With Node.js 22 or later, run these commands from the source checkout. Stop Coopanion and every process writing to the selected data directory before exporting; `--stopped` confirms this. An `instance.lock` file blocks export and is left in place.
+
+```powershell
+node app/sync-snapshot.cjs export --source "C:\path\to\Coopanion\data" --archive "D:\backups\coo.coo.gz" --stopped
+node app/sync-snapshot.cjs verify --archive "D:\backups\coo.coo.gz"
+node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D:\restored\Coopanion-data"
+```
+
+The archive retains file bytes and empty directories, including Memory and its Git history, attachments, conversation records, configuration, credentials, extension data and figure files. Top-level `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `GrShaderCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `tmp`, `pnpm` and `.pnpm-store`, plus `extensions/node_modules`, are excluded. A Memory subdirectory named `Cache` is retained. Symbolic links, Git directory pointers and external Git object stores are refused, as are configured Memory or data paths outside the data root or inside excluded directories.
+
+Limits are 16 MiB per file, 64 MiB of file bytes, 50,000 entries, 96 MiB compressed and 128 MiB of manifest JSON. A downloaded speech model may exceed these limits. Export refuses an existing archive or an archive inside the source. Verification checks paths, byte lengths and SHA-256 values before restore writes begin. Restore stages files beside a new target directory; the parent must already exist. It refuses an existing target and does not activate the restored data. File permissions and timestamps are not preserved.
+
+The `verify` report includes `inventoryAvailable`, `complete` and `coverage`. Coverage groups Memory, configuration, extensions, extension data, appearance, logs, runtime data and unclassified paths with file counts, directory counts, bytes and a recovery level. `byte-copy` means file bytes can be restored; `reinstall-required` means an extension must be installed again; `unverified` means extension runtime recovery has not been verified; `rebuildable` means the local runtime files can be recreated. `complete` is true only when every persistent entry is classified and has a verified recovery level. Version-1 archives remain verifiable and restorable with `inventoryAvailable: false` and `complete: false`.
+
+Local archives are **unencrypted and contain credentials**; protect them as you would the original data. Device-specific settings, including extension enablement, are backed up together and have not been separated for cross-device activation. Extensions require reinstallation; `link:` and `file:` dependencies also need their local source directories. Restoring files does not verify that an extension or its database will run on another computer. Automatic synchronization, conflict merging and email notifications are not connected to this CLI.
+
+### Personal sync server
+
+The Docker service in [`sync-server/`](sync-server/README.md) stores encrypted snapshots, shared changes and immutable extension packages. Connected desktops automatically sync Memory, transcripts, allowlisted shared settings and declared extension data; extension enablement remains local. The browser console includes device, extension, backup and remote-request management. Daily encrypted backups default to 03:00 Asia/Shanghai with 30-day retention and can use S3-compatible storage. The service records remote action requests and grants, but desktop execution still needs the Cortico CUA bridge.
+
+After signing in, the Start page shows a Windows x64 installer download when the server has one. Run `pnpm run publish:sync-download` after building the installer, then upload `sync-server/downloads/` to the server. The service reads the installer and version metadata from that read-only directory. Once a connected desktop installs an extension from the built-in market, manifest-declared shared data paths are synchronized; other devices download the package and choose enablement locally.
 
 ## FAQ
 
