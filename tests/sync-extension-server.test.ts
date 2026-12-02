@@ -20,8 +20,8 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function archive(name = 'fixture-tools', version = '1.0.0') {
-  return Buffer.from(zipSync({ 'package.json': Buffer.from(JSON.stringify({ name, version, main: 'index.js' })), 'index.js': Buffer.from('module.exports = {}') }));
+function archive(name = 'fixture-tools', version = '1.0.0', sharedData: string[] = []) {
+  return Buffer.from(zipSync({ 'package.json': Buffer.from(JSON.stringify({ name, version, main: 'index.js', coopanion: { sharedData } })), 'index.js': Buffer.from('module.exports = {}') }));
 }
 
 async function setup() {
@@ -75,5 +75,26 @@ describe('server extension repository', () => {
     const withdrawn = await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/2.0.0/withdraw`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
     expect(withdrawn.status).toBe(200);
     expect((await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/2.0.0`, { headers: { authorization: `Bearer ${device.token}` } })).status).toBe(404);
+  });
+
+  it('accepts declared shared extension data and rejects private or unlisted paths', async () => {
+    const { baseUrl, cookie, csrfToken, device } = await setup();
+    const bytes = archive('fixture-tools', '3.0.0', ['data']);
+    const published = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken,
+      'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '3.0.0', 'x-extension-source': 'import', 'idempotency-key': 'extension-publish-3' }, body: bytes });
+    expect(published.status).toBe(201);
+    const payload = { kind: 'file', path: 'data/settings.json', contentBase64: Buffer.from('shared').toString('base64') };
+    const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+    const accepted = await fetch(`${baseUrl}/api/v1/changes`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json', 'idempotency-key': 'extension-data-1' },
+      body: JSON.stringify({ objectId: 'extension/fixture-tools/data/settings.json', objectType: 'extension-data', baseVersion: null, operationId: 'extension-data-1', payload, payloadDigest: digest }) });
+    expect(accepted.status).toBe(201);
+    const privatePayload = { kind: 'file', path: 'auth/token.json', contentBase64: Buffer.from('secret').toString('base64') };
+    const privateResponse = await fetch(`${baseUrl}/api/v1/changes`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json', 'idempotency-key': 'extension-data-2' },
+      body: JSON.stringify({ objectId: 'extension/fixture-tools/auth/token.json', objectType: 'extension-data', baseVersion: null, operationId: 'extension-data-2', payload: privatePayload, payloadDigest: createHash('sha256').update(JSON.stringify(privatePayload)).digest('hex') }) });
+    expect(privateResponse.status).toBe(400);
+    const unlistedPayload = { kind: 'file', path: 'logs/debug.json', contentBase64: Buffer.from('unlisted').toString('base64') };
+    const unlistedResponse = await fetch(`${baseUrl}/api/v1/changes`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json', 'idempotency-key': 'extension-data-3' },
+      body: JSON.stringify({ objectId: 'extension/fixture-tools/logs/debug.json', objectType: 'extension-data', baseVersion: null, operationId: 'extension-data-3', payload: unlistedPayload, payloadDigest: createHash('sha256').update(JSON.stringify(unlistedPayload)).digest('hex') }) });
+    expect(unlistedResponse.status).toBe(400);
   });
 });

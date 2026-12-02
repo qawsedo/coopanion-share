@@ -1,0 +1,11 @@
+**
+!app/
+!app/sync/
+!app/sync/**
+!build/
+!build/console/
+!build/console/**
+!sync-server/
+!sync-server/**
+sync-server/.env
+sync-server/data/

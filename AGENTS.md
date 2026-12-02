@@ -31,6 +31,7 @@ given memory or handed context:
 | Model provider | `packages/cortico-provider-coo/` | `provider-coo` |
 | Build, staging and packing | `scripts/`, `installer/`, `electron-builder.yml` | `scripts`, `installer` |
 | Telemetry service | `telemetry-server/` | `telemetry-server` |
+| Personal sync service | `sync-server/` | `sync-server` |
 | Cortico | `vendor/cortico` (submodule) | `vendor` for a submodule bump |
 
 The World and provider packages are Cortico extensions: their tools, events, config keys, types

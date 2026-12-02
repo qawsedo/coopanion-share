@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect as tcpConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
-import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync, statfsSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,13 @@ import { createSyncSourceAdapter } from '../app/sync/source-adapter.cjs';
 import { sameToken, SyncStore } from './store.mjs';
 import { verifyPassword } from './auth.mjs';
 import { createExtensionRepository } from './extensions.mjs';
+import { createRemoteAgent } from './remote-agent.mjs';
+import { parseRemoteRequest } from '../app/sync/remote-agent-protocol.cjs';
+import { classifyExtensionPath, sharedExtensionObjectId } from '../app/sync/extension-policy.cjs';
+import { createBackupStore } from './backup-store.mjs';
+import { createBackupScheduler, nextBackupTime } from './backup-scheduler.mjs';
+import { createS3BackupRemote } from './backup-remote.mjs';
+import { createMonitoring } from './monitoring.mjs';
 
 const JSON_LIMIT = 16 * 1024;
 const CHANGE_LIMIT = 1024 * 1024;
@@ -78,6 +85,21 @@ function validConflictPayload(objectId, objectType, payload) {
         && (!Object.hasOwn(payload.companion, 'language') || typeof payload.companion.language === 'string')
         && (!Object.hasOwn(payload.companion, 'contextRing') || typeof payload.companion.contextRing === 'boolean'));
   }
+  if (objectType === 'extension-data') {
+    if (typeof objectId !== 'string' || !objectId.startsWith('extension/')) return false;
+    const parts = objectId.slice('extension/'.length).split('/');
+    const nameParts = parts[0]?.startsWith('@') ? 2 : 1;
+    if (parts.length <= nameParts) return false;
+    const name = parts.slice(0, nameParts).join('/');
+    const path = parts.slice(nameParts).join('/');
+    try { if (sharedExtensionObjectId(name, path) !== objectId || classifyExtensionPath(`${name}/${path}`) !== 'shared') return false; }
+    catch { return false; }
+    if (payload?.kind === 'deleted') return payload.path === path && Object.keys(payload).every(key => ['kind', 'path'].includes(key));
+    return payload?.kind === 'file' && payload.path === path && typeof payload.contentBase64 === 'string'
+      && payload.contentBase64.length <= 1024 * 1024
+      && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(payload.contentBase64)
+      && Buffer.from(payload.contentBase64, 'base64').toString('base64') === payload.contentBase64;
+  }
   return false;
 }
 
@@ -90,7 +112,7 @@ async function jsonBody(req) {
   return value;
 }
 
-export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, ownerEmail, ownerPasswordHash, maxArchiveBytes = SNAPSHOT_LIMITS.maxArchiveBytes, mailer = null, consoleDir = null, downloadsDir = null, coreOrigin = null, coreDataDir = null, coreSyncIntervalMs = 30_000 }) {
+export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, ownerEmail, ownerPasswordHash, maxArchiveBytes = SNAPSHOT_LIMITS.maxArchiveBytes, mailer = null, consoleDir = null, downloadsDir = null, extensionDir = null, backupDir = null, backupRemote = null, coreOrigin = null, coreDataDir = null, coreSyncIntervalMs = 30_000 }) {
   if ((ownerEmail && !ownerPasswordHash) || (!ownerEmail && ownerPasswordHash)) throw new Error('owner email and password hash must be configured together');
   if (!ownerEmail && !bootstrapToken) throw new Error('owner account is not configured');
   if (bootstrapToken && (typeof bootstrapToken !== 'string' || bootstrapToken.length < 24)) throw new Error('invalid bootstrap token');
@@ -104,8 +126,44 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   const core = coreOrigin ? new URL(coreOrigin) : null;
   if (core && !['http:', 'https:'].includes(core.protocol)) throw new Error('invalid Core origin');
   const store = new SyncStore({ dataDir, encryptionKey, ownerEmail, ownerPasswordHash });
-  const extensions = createExtensionRepository({ store });
-  const coreSources = coreDataDir ? createSyncSourceAdapter({ homeDir: resolve(coreDataDir, 'home') }) : null;
+  const backupKeyId = createHash('sha256').update(encryptionKey).digest('hex').slice(0, 16);
+  const backupRoots = {
+    ...(coreDataDir ? { 'core-data': resolve(coreDataDir) } : {}),
+    ...(extensionDir ? { 'shared-extensions': resolve(extensionDir) } : {}),
+    ...(downloadsDir ? { downloads: resolve(downloadsDir) } : {}),
+  };
+  const backupStore = createBackupStore({ dataDir, backupRoot: backupDir ?? join(dataDir, 'backups'), keyId: backupKeyId, encryptionKey,
+    extraSources: backupRoots, restoreTargets: backupRoots });
+  const backupRemoteAdapter = backupRemote ? createS3BackupRemote({ ...backupRemote, backups: backupStore }) : null;
+  const backupScheduler = createBackupScheduler({
+    store: {
+      settings: () => store.backupSettings(),
+      checkpoint: () => store.checkpoint(),
+      createJob: job => store.createBackupJob(job),
+      finishJob: (id, result) => store.finishBackupJob(id, result),
+      dueRetries: now => store.dueBackupRetries(now),
+      updateNextRun: value => store.updateBackupNextRun(value),
+      recordBackup: record => store.recordBackup(record),
+      setRemoteError: (id, error) => store.setBackupRemoteError(id, error),
+      removeBackup: id => store.removeBackup(id),
+    },
+    backups: backupStore,
+    remote: backupRemoteAdapter,
+  });
+  const initialBackupSettings = store.backupSettings();
+  if (initialBackupSettings.enabled && !initialBackupSettings.nextRunAt) {
+    store.updateBackupNextRun(nextBackupTime(Date.now(), initialBackupSettings.timezone, initialBackupSettings.hour, initialBackupSettings.minute));
+  }
+  backupScheduler.start();
+  const monitoring = createMonitoring({ read: () => {
+    let disk = {};
+    try { const fs = statfsSync(dataDir); disk = { freeBytes: Number(fs.bavail) * Number(fs.bsize), totalBytes: Number(fs.blocks) * Number(fs.bsize) }; } catch { /* status remains available without filesystem metrics */ }
+    const jobs = store.listBackupJobs();
+    return { disk, backups: { latestAgeMs: store.listBackups().at(-1)?.createdAt ? Date.now() - Date.parse(store.listBackups().at(-1).createdAt) : null }, jobs: { failed: jobs.filter(job => job.status === 'failed').length }, remote: { authorizationErrors: 0 } };
+  } });
+  const extensions = createExtensionRepository({ store, extensionDir: extensionDir ? resolve(extensionDir) : undefined });
+  const remoteAgent = createRemoteAgent({ store });
+  const coreSources = coreDataDir ? createSyncSourceAdapter({ homeDir: resolve(coreDataDir, 'home'), extensionsDir: resolve(coreDataDir, 'extensions') }) : null;
   const coreAccount = ownerEmail ? store.ownerAccount(ownerEmail) : null;
   const coreDevice = coreAccount && coreSources ? store.createCoreDevice(coreAccount.id) : null;
   let coreSyncActive = false;
@@ -209,11 +267,13 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           const manifest = JSON.parse(readFileSync(join(downloadsRoot, 'manifest.json'), 'utf8'));
           const version = typeof manifest.version === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(manifest.version) ? manifest.version : null;
           const expectedName = version ? `Coopanion-Setup-${version}.exe` : null;
-          if (!expectedName || manifest.fileName !== expectedName || !/^[a-f0-9]{64}$/u.test(manifest.sha256)
+          if (!expectedName || manifest.arch !== 'x64' || manifest.fileName !== expectedName || !/^[a-f0-9]{64}$/u.test(manifest.sha256)
+            || !/^[0-9a-f]{7,64}$/iu.test(manifest.buildCommit ?? '') || !Number.isFinite(Date.parse(manifest.createdAt))
             || !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 1) return respond(res, 200, { available: false });
           const file = join(downloadsRoot, expectedName);
           if (statSync(file).size !== manifest.bytes) return respond(res, 200, { available: false });
           return respond(res, 200, { available: true, version, bytes: manifest.bytes, sha256: manifest.sha256,
+            arch: 'x64', fileName: expectedName, buildCommit: manifest.buildCommit, createdAt: manifest.createdAt,
             url: '/downloads/windows-x64' });
         } catch { return respond(res, 200, { available: false }); }
       }
@@ -224,7 +284,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           const manifest = JSON.parse(readFileSync(join(downloadsRoot, 'manifest.json'), 'utf8'));
           const version = typeof manifest.version === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(manifest.version) ? manifest.version : null;
           const expectedName = version ? `Coopanion-Setup-${version}.exe` : null;
-          if (!expectedName || manifest.fileName !== expectedName || !/^[a-f0-9]{64}$/u.test(manifest.sha256)
+          if (!expectedName || manifest.arch !== 'x64' || manifest.fileName !== expectedName || !/^[a-f0-9]{64}$/u.test(manifest.sha256)
+            || !/^[0-9a-f]{7,64}$/iu.test(manifest.buildCommit ?? '') || !Number.isFinite(Date.parse(manifest.createdAt))
             || !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 1) return respond(res, 404, { error: 'download_not_found' });
           const file = join(downloadsRoot, expectedName);
           const stat = statSync(file);
@@ -239,9 +300,73 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         } catch { return respond(res, 404, { error: 'download_not_found' }); }
       }
       if (path === '/api/v1/extensions' && req.method === 'GET') {
+        const session = sessionFor(req);
+        if (session) return respond(res, 200, { extensions: extensions.list(session.accountId) });
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device) return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { extensions: extensions.list(device.accountId, device.id) });
+      }
+      if (path === '/api/v1/remote/requests' && req.method === 'POST') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        const body = await jsonBody(req);
+        if (typeof body.targetDeviceId !== 'string') return respond(res, 400, { error: 'invalid_remote_target' });
+        let request;
+        try { request = parseRemoteRequest(body.request); } catch (error) { return respond(res, 400, { error: error.message }); }
+        const result = remoteAgent.createRequest({ accountId: session.accountId, targetDeviceId: body.targetDeviceId, request });
+        if (result.kind === 'device-not-found') return respond(res, 404, { error: 'device_not_found' });
+        return respond(res, result.kind === 'duplicate' ? 200 : 201, result);
+      }
+      if (path === '/api/v1/remote/device/requests' && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { requests: remoteAgent.deviceRequests({ accountId: device.accountId, deviceId: device.id }) });
+      }
+      if (path === '/api/v1/remote/devices' && req.method === 'GET') {
         const session = admin(req, res);
         if (!session) return;
-        return respond(res, 200, { extensions: extensions.list(session.accountId) });
+        return respond(res, 200, { devices: remoteAgent.devices({ accountId: session.accountId }) });
+      }
+      if (path === '/api/v1/remote/audit' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        return respond(res, 200, { events: remoteAgent.listAudit({ accountId: session.accountId }) });
+      }
+      const remoteRequestPath = /^\/api\/v1\/remote\/requests\/([A-Za-z0-9._:-]{8,128})$/u.exec(path);
+      if (remoteRequestPath && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        const request = remoteAgent.readRequest(session.accountId, remoteRequestPath[1]);
+        return request ? respond(res, 200, { request }) : respond(res, 404, { error: 'remote_request_not_found' });
+      }
+      if (remoteRequestPath && req.method === 'POST') {
+        const session = sessionFor(req);
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!session && !device) return respond(res, 401, { error: 'unauthorized' });
+        if (session && !validCsrf(req, session)) return respond(res, 403, { error: 'csrf_required' });
+        const body = await jsonBody(req);
+        if (session) {
+          const request = remoteAgent.readRequest(session.accountId, remoteRequestPath[1]);
+          if (!request || request.status !== 'pending') return respond(res, 409, { error: 'remote_request_closed' });
+          if (body.action !== 'cancel') return respond(res, 400, { error: 'invalid_remote_action' });
+          return respond(res, remoteAgent.cancel({ accountId: session.accountId, requestId: remoteRequestPath[1] }) ? 200 : 409, { cancelled: true });
+        }
+        if (!body.decision) return respond(res, 400, { error: 'invalid_remote_decision' });
+        const result = remoteAgent.respond({ accountId: device.accountId, deviceId: device.id, requestId: remoteRequestPath[1], decision: body.decision });
+        if (result.kind === 'forbidden') return respond(res, 403, { error: 'remote_request_forbidden' });
+        return respond(res, result.kind === 'granted' ? 200 : 409, result);
+      }
+      if (path === '/api/v1/remote/grants' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        return respond(res, 200, { grants: remoteAgent.activeGrants({ accountId: session.accountId }) });
+      }
+      const remoteGrantPath = /^\/api\/v1\/remote\/grants\/([0-9a-f-]{36})$/iu.exec(path);
+      if (remoteGrantPath && req.method === 'DELETE') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        const revoked = remoteAgent.revoke({ accountId: session.accountId, grantId: remoteGrantPath[1] });
+        return respond(res, revoked ? 200 : 404, revoked ? { revoked: true } : { error: 'remote_grant_not_found' });
       }
       if (path === '/api/v1/extensions/packages' && req.method === 'POST') {
         const session = admin(req, res, true);
@@ -462,7 +587,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         } catch { return respond(res, 404, { error: 'not_found' }); }
       }
 
-      if (core && (path.startsWith('/api/') || path.startsWith('/ws/'))) {
+      if (core && ((path.startsWith('/api/') && !path.startsWith('/api/v1/admin/')) || path.startsWith('/ws/'))) {
         const session = sessionFor(req);
         if (!session) return respond(res, 401, { error: 'unauthorized' }, { 'x-cortico-auth': 'required' });
         if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method ?? 'GET') && !validCsrf(req, session)) {
@@ -532,6 +657,49 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           }
           void sendDueNotifications();
           void sendDueChangeConflictNotifications();
+          return respond(res, 202, { queued: true });
+        }
+        if (path === '/api/v1/admin/backups/settings' && req.method === 'GET') return respond(res, 200, { settings: store.backupSettings() });
+        if (path === '/api/v1/admin/backups/settings' && req.method === 'PUT') {
+          const body = await jsonBody(req);
+          try { new Intl.DateTimeFormat('en', { timeZone: body.timezone }).format(); }
+          catch { return respond(res, 400, { error: 'invalid_backup_timezone' }); }
+          if (typeof body.enabled !== 'boolean' || !Number.isInteger(body.hour) || body.hour < 0 || body.hour > 23
+            || !Number.isInteger(body.minute) || body.minute < 0 || body.minute > 59
+            || !Number.isInteger(body.retentionDays) || body.retentionDays < 1 || body.retentionDays > 3650) {
+            return respond(res, 400, { error: 'invalid_backup_settings' });
+          }
+          const nextRunAt = body.enabled ? nextBackupTime(Date.now(), body.timezone, body.hour, body.minute) : null;
+          return respond(res, 200, { settings: store.updateBackupSettings({ ...body, nextRunAt }) });
+        }
+        if (path === '/api/v1/admin/backups' && req.method === 'GET') return respond(res, 200, {
+          settings: store.backupSettings(), backups: store.listBackups(), jobs: store.listBackupJobs(),
+        });
+        if (path === '/api/v1/admin/monitoring' && req.method === 'GET') return respond(res, 200, monitoring.summary());
+        if (path === '/api/v1/admin/backups/run' && req.method === 'POST') {
+          try { return respond(res, 201, { backup: await backupScheduler.runNow() }); }
+          catch (error) { return respond(res, 503, { error: 'backup_failed', detail: String(error?.message ?? 'backup_failed').slice(0, 200) }); }
+        }
+        const backupVerifyPath = /^\/api\/v1\/admin\/backups\/([A-Za-z0-9_-]{8,128})\/verify$/u.exec(path);
+        if (backupVerifyPath && req.method === 'POST') {
+          const backupId = backupVerifyPath[1];
+          const result = backupStore.verify(backupId);
+          const manifest = backupStore.readManifest(backupId);
+          if (result.valid && manifest?.keyId !== backupKeyId) return respond(res, 409, { valid: false, error: 'backup_key_mismatch' });
+          if (result.valid) store.markBackupVerified(backupId);
+          return respond(res, result.valid ? 200 : 422, result);
+        }
+        const backupDeletePath = /^\/api\/v1\/admin\/backups\/([A-Za-z0-9_-]{8,128})$/u.exec(path);
+        if (backupDeletePath && req.method === 'DELETE') {
+          const backupId = backupDeletePath[1];
+          if (!backupStore.delete(backupId)) return respond(res, 404, { error: 'backup_not_found' });
+          store.removeBackup(backupId);
+          return respond(res, 204);
+        }
+        const backupRetryPath = /^\/api\/v1\/admin\/backups\/jobs\/([A-Za-z0-9._:-]{8,128})\/retry$/u.exec(path);
+        if (backupRetryPath && req.method === 'POST') {
+          if (!store.retryBackupJob(backupRetryPath[1])) return respond(res, 409, { error: 'backup_job_not_retryable' });
+          void backupScheduler.tick().catch(() => {});
           return respond(res, 202, { queued: true });
         }
         const adminDevice = /^\/api\/v1\/admin\/devices\/([0-9a-f-]{36})$/iu.exec(path);
@@ -631,6 +799,14 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           || !(body.baseVersion === null || Number.isSafeInteger(body.baseVersion) && body.baseVersion >= 1)
           || typeof body.payloadDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(body.payloadDigest)
           || !Object.hasOwn(body, 'payload')) return respond(res, 400, { error: 'invalid_change' });
+        if (body.objectType === 'extension-data') {
+          if (!validConflictPayload(body.objectId, body.objectType, body.payload)) return respond(res, 400, { error: 'invalid_change_payload' });
+          const parts = body.objectId.slice('extension/'.length).split('/');
+          const nameParts = parts[0]?.startsWith('@') ? 2 : 1;
+          const name = parts.slice(0, nameParts).join('/');
+          const path = parts.slice(nameParts).join('/');
+          if (!extensions.allowsData(device.accountId, name, path)) return respond(res, 400, { error: 'extension_data_not_declared' });
+        }
         const owner = /^device\/([0-9a-f-]{36})\//iu.exec(body.objectId)?.[1];
         if (body.objectType === 'device-config' && !owner) return respond(res, 400, { error: 'invalid_device_object' });
         if (owner && body.objectType !== 'device-config') return respond(res, 400, { error: 'device_object_type_required' });
@@ -745,7 +921,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   });
-  server.on('close', () => { clearInterval(notificationTimer); store.close(); });
+  server.on('close', () => { clearInterval(notificationTimer); backupScheduler.stop(); store.close(); });
   if (coreSources && coreSyncIntervalMs) {
     const coreSyncTimer = setInterval(syncCoreChanges, coreSyncIntervalMs);
     coreSyncTimer.unref();

@@ -1,0 +1,85 @@
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs. -->
+# Coopanion 个人同步服务
+
+服务提供账户登录、设备连接、服务器 Core 网页控制台、加密快照和追加式共享变更日志。网页对话与模型配置保存在服务器 Core 的数据目录；已连接的桌面端同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据。扩展包按不可变版本保存并分发到已连接设备；扩展是否启用由每台设备本地决定。
+
+## 运行
+
+使用 Node.js 24 或 Docker Compose。先在仓库根目录运行 `pnpm run build:cortico`，再在 `sync-server/` 运行 `node password-hash.mjs` 生成密码哈希，并配置账户邮箱、密码哈希和快照加密密钥：
+
+```sh
+cd sync-server
+printf 'SYNC_OWNER_EMAIL=%s\nSYNC_OWNER_PASSWORD_HASH=%s\nSYNC_ENCRYPTION_KEY=%s\n' 'owner@example.test' '粘贴生成的 scrypt 哈希' "$(openssl rand -base64 32)" > .env
+chmod 600 .env
+mkdir -p data
+sudo chown -R 1000:1000 data
+chmod 700 data
+docker compose up -d --build
+```
+
+Compose 会启动仅位于内部网络的 Core，以及作为唯一外部入口的同步服务。Core 和网页控制台使用的模型配置、对话等数据保存在 `core-data/`；加密快照数据库保存在 `data/`。在前面配置 HTTPS 反向代理，外部只开放同步服务的 `127.0.0.1:8791`。`.env`、`core-data/`、`data/` 和备份都不应提交到版本控制。
+
+若 HTTPS 代理运行在另一个 Docker Compose 项目中，将 `SYNC_DOCKER_NETWORK` 设为代理所在网络名称，并将 `SYNC_DOCKER_NETWORK_EXTERNAL=true`、`SYNC_DOCKER_SERVICE_ALIAS` 设为代理使用的服务名。默认网络由当前 Compose 项目创建。
+
+容器启动时将 `.env` 中的邮箱和密码哈希应用到唯一账户。修改密码哈希或邮箱并重启容器会使已有网页登录会话失效。
+
+根路径提供 Coopanion 控制台。使用配置的邮箱和密码登录后，网页控制台通过带会话和 CSRF 校验的代理访问服务器 Core 的 HTTP API 与 WebSocket。Core 不发布主机端口。旧版快照和冲突管理页面位于 `/manage`。
+
+「开始」页的 Windows 下载按钮只在 `/downloads/manifest.json` 和对应安装包存在且大小匹配时显示。运行仓库根目录的 `pnpm run publish:sync-download` 会从当前版本的 `dist/Coopanion-Setup-<version>.exe` 生成 `sync-server/downloads/` 中的安装包与清单。将此目录上传到服务器后，Docker Compose 会以只读卷挂载；安装包只允许已登录账户下载。该入口当前提供 Windows x64 安装版。
+
+## 连接桌面端
+
+当前测试服务地址为 [`https://desk-share.axxdww.top`](https://desk-share.axxdww.top)。先登录网页，在「设备」页面生成连接码，再在 Coopanion 设置窗口打开「设备与同步」，填写服务器地址、连接码和本机设备名称。连接码 10 分钟后过期，并且只能配对一台设备。桌面端使用 Electron `safeStorage` 保存设备凭据。
+
+桌面端连接后会在 Core 启动后开始同步，并定期检查服务器；断网时本地变更留在加密队列中，网络恢复后重试。设置页的「立即同步」可主动触发一次同步。整库快照仍通过「同步到服务器」发布，并在另一台电脑上使用「恢复服务器数据」恢复；旧数据目录会保留在旁边的备份目录中。
+
+如果多台电脑在同一个版本上分别修改，或检查后服务器又收到新版本，上传会产生冲突分支。请在网页管理页比较并确认合并；合并后，各电脑再检查服务器并恢复合并版本。
+
+每台电脑需单独连接并注册为一个设备。扩展市场安装默认发布到服务器，网页上传和已连接电脑导入也使用相同的包校验；服务器拒绝 `link:` 和 `file:` 依赖。设备会自动下载共享版本，扩展启用、版本锁定和私有数据保留在本机。只有扩展清单中声明的路径（例如 `data/`）会进入共享变更日志，认证、令牌、会话、缓存和临时文件始终被拒绝。
+
+邮件提醒可选。启用时，在 `.env` 中添加 SMTP over TLS 地址、发件地址和收件地址：
+
+```dotenv
+SYNC_SMTP_URL=smtps://user:password@mail.example.test:465
+SYNC_SMTP_FROM=sync@example.test
+SYNC_NOTIFY_EMAIL=owner@example.test
+```
+
+SMTP URL 中的用户名和密码按 URL 规则编码。三项必须同时配置；留空时页面仍显示冲突，邮件状态标为未配置。未处理冲突的通知任务保存在 SQLite；发送失败后按 1、5、30、120 分钟重试，之后每 6 小时重试。管理页可手动重试。通知邮件包含冲突 ID、分支设备名和时间，不包含快照内容。SMTP 服务接受邮件后连接中断时，重试可能产生重复邮件。更新配置后重建容器：`docker compose up -d --build`。
+
+## API
+
+通过 `GET /healthz` 检查服务。网页通过 `POST /api/v1/auth/session` 使用 `{ "email", "password" }` 登录。登录后通过带 CSRF 校验的 `POST /api/v1/auth/pairing-codes` 生成一次性连接码。桌面端通过 `POST /api/v1/devices/pair` 提交 `{ "code", "label" }`，服务器仅在配对时返回设备凭据。`GET /api/v1/auth/devices` 列出当前账户设备，`DELETE /api/v1/auth/devices/<device-id>` 撤销设备。
+
+服务不开放公开注册。登录失败按来源地址限流。账户数据库只保存密码哈希，不保存明文密码。
+
+设备凭据可访问 `GET /api/v1/snapshots/latest`、`GET /api/v1/snapshots/<revision>` 和 `POST /api/v1/snapshots`。上传 gzip 快照字节时设置 `Content-Type: application/vnd.coopanion.snapshot+gzip`、基础版本 `If-Match`（首次使用 `none`，之后使用当前版本 ID），并为重试复用同一个 `Idempotency-Key`。版本信息包含 `formatVersion`、明文 SHA-256 和字节数。新版本返回 `201`；相同请求重试返回同一版本和 `200`；基础版本过期或同一请求键对应不同内容时返回 `409`。
+
+设备凭据还可使用 `POST /api/v1/changes` 追加共享对象版本，使用 `GET /api/v1/changes?after=<cursor>&limit=<count>` 分页读取，并在本地应用成功后调用 `POST /api/v1/changes/ack` 确认游标。每次追加都携带基础版本、稳定操作 ID 和载荷 SHA-256。并发修改会以 `409` 保留为冲突分支，不移动已接受版本；同一操作重试不会产生重复版本。`device-config` 对象只允许所属设备写入，并且不会分发到其他设备。载荷使用服务器密钥加密保存。
+
+变更日志与手动快照并行存在。桌面端从 `home/companion/workspace` 读取 Memory，从 `home/companion/data/runs/*/transcript.jsonl` 读取对话记录；共享配置仅包含 `displayName`、`companion.language` 和 `companion.contextRing`。Provider/API Key、World 配置和扩展启用状态保留在设备本地。Memory、对话记录和白名单配置的改动通过加密本地队列追加到变更日志；冲突对象会单独暂停，其他对象继续同步。登录网页的「冲突」页面可查看分支并选择或编辑 JSON 结果提交，服务器保留原始分支；过期版本会要求重新读取后提交。冲突通知邮件只包含摘要，不包含对象正文。
+
+上传大小上限为 96 MiB，并会校验归档格式、路径、清单、长度和 SHA-256。服务使用 AES-256-GCM 加密对象，使用 SQLite 保存版本信息。加密密钥不会与归档一起保存；密钥丢失后无法读取已有快照。服务端可以解密快照，因此这不是端到端加密。
+
+管理页面访问 `/`。管理 API 需要网页登录会话；浏览器会话不替代设备令牌。冲突合并会检查所依据的最新版本，期间版本变化时拒绝发布。
+
+## 备份
+
+服务会在 `/backups` 创建加密的不可变备份。默认每天在 `Asia/Shanghai` 03:00 执行，保留 30 天。网页的「备份与迁移」页可以修改时区、时间和 1 至 3650 天的保留期，也可以立即备份、校验字节、重试失败任务和删除已保留备份。远端上传失败时，本地已通过校验的备份仍会保留。
+
+配置四项必填 S3 变量后启用远端备份；`PREFIX` 和 `REGION` 可选。四项必填值都留空时只保存本地备份，部分填写会阻止服务启动：
+
+```dotenv
+SYNC_BACKUP_S3_ENDPOINT=https://objects.example.test
+SYNC_BACKUP_S3_BUCKET=coopanion-backups
+SYNC_BACKUP_S3_PREFIX=account/one
+SYNC_BACKUP_S3_REGION=us-east-1
+SYNC_BACKUP_S3_ACCESS_KEY=...
+SYNC_BACKUP_S3_SECRET_KEY=...
+```
+
+文件和清单使用服务加密密钥进行 AES-256-GCM 加密。密钥丢失后无法读取备份。恢复前服务会生成保护备份、校验选中的备份，并在存在时原子切换 `data/`、`core-data/`、`extensions/` 和 `downloads/`。只应在服务停止时运行 `node sync-server/restore-backup.mjs <备份 ID>`；数据目录锁会阻止并发服务写入。
+
+远程设备页可查看授权记录并撤销授权。桌面端心跳与请求处理尚未接入 Cortico CUA 接口，因此设备在线状态和远程操作执行暂不可用。
+
+另存独立副本时，先停止服务再复制 `data/` 和 `backups/`。SQLite 数据库、可能存在的 WAL 文件、加密 `objects/`、备份目录和加密密钥必须一并保存。服务器历史版本不能替代服务器备份。

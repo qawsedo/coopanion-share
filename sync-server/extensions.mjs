@@ -6,7 +6,7 @@ import { readExtensionManifest } from '../app/sync/extension-manifest.cjs';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function encryptedRead(store, objectKey, digest, bytes) {
-  const file = join(store.objectDir, `extension-${objectKey}.bin`);
+  const file = join(store.extensionObjectDir ?? store.objectDir, `extension-${objectKey}.bin`);
   const encrypted = readFileSync(file);
   if (encrypted.length < 28) throw new Error('invalid encrypted extension object');
   const decipher = createDecipheriv('aes-256-gcm', store.key, encrypted.subarray(0, 12));
@@ -18,7 +18,7 @@ function encryptedRead(store, objectKey, digest, bytes) {
 }
 
 function encryptedWrite(store, objectKey, digest, bytes) {
-  const target = join(store.objectDir, `extension-${objectKey}.bin`);
+  const target = join(store.extensionObjectDir ?? store.objectDir, `extension-${objectKey}.bin`);
   if (existsSync(target)) {
     encryptedRead(store, objectKey, digest, bytes.length);
     return;
@@ -28,22 +28,24 @@ function encryptedWrite(store, objectKey, digest, bytes) {
   cipher.setAAD(Buffer.from(`${digest}:${bytes.length}`));
   const ciphertext = Buffer.concat([cipher.update(bytes), cipher.final()]);
   const encrypted = Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]);
-  const temp = join(store.objectDir, `.extension-pending-${randomUUID()}`);
+  const temp = join(store.extensionObjectDir ?? store.objectDir, `.extension-pending-${randomUUID()}`);
   const descriptor = openSync(temp, 'wx', 0o600);
   try { writeFileSync(descriptor, encrypted); fsyncSync(descriptor); } finally { closeSync(descriptor); }
   renameSync(temp, target);
 }
 
 export class ExtensionRepository {
-  constructor({ store }) {
+  constructor({ store, extensionDir = store.objectDir }) {
     this.store = store;
+    this.objectDir = extensionDir;
+    this.store.extensionObjectDir = extensionDir;
     this.db = store.db;
-    mkdirSync(store.objectDir, { recursive: true });
+    mkdirSync(this.objectDir, { recursive: true });
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS extension_versions (
         id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), name TEXT NOT NULL,
         version TEXT NOT NULL, source TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
-        object_key TEXT NOT NULL, created_at TEXT NOT NULL, withdrawn_at TEXT,
+        object_key TEXT NOT NULL, shared_data TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, withdrawn_at TEXT,
         UNIQUE(account_id, name, version)
       );
       CREATE TABLE IF NOT EXISTS extension_devices (
@@ -53,6 +55,9 @@ export class ExtensionRepository {
       );
       CREATE INDEX IF NOT EXISTS extension_versions_account_name ON extension_versions(account_id, name, created_at);
     `);
+    try { this.db.exec("ALTER TABLE extension_versions ADD COLUMN shared_data TEXT NOT NULL DEFAULT '[]'"); } catch (error) {
+      if (!String(error?.message ?? error).includes('duplicate column name')) throw error;
+    }
   }
 
   publish({ accountId, name, version, source, archive, idempotencyKey }) {
@@ -68,8 +73,8 @@ export class ExtensionRepository {
     encryptedWrite(this.store, objectKey, digest, archive);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
-    this.db.prepare(`INSERT INTO extension_versions (id, account_id, name, version, source, sha256, bytes, object_key, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, accountId, name, version, source, digest, archive.length, objectKey, createdAt);
+    this.db.prepare(`INSERT INTO extension_versions (id, account_id, name, version, source, sha256, bytes, object_key, shared_data, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, accountId, name, version, source, digest, archive.length, objectKey, JSON.stringify(manifest.sharedData ?? []), createdAt);
     return { package: this.readVersion(accountId, name, version), duplicate: false, idempotencyKey };
   }
 
@@ -115,6 +120,15 @@ export class ExtensionRepository {
     const row = this.db.prepare(`SELECT enabled, locked_version AS lockedVersion, updated_at AS updatedAt
       FROM extension_devices WHERE account_id = ? AND device_id = ? AND name = ?`).get(accountId, deviceId, name);
     return row ? { ...row, enabled: !!row.enabled } : { enabled: true, lockedVersion: null, updatedAt: null };
+  }
+
+  allowsData(accountId, name, path) {
+    const row = this.db.prepare(`SELECT shared_data AS sharedData FROM extension_versions
+      WHERE account_id = ? AND name = ? AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT 1`).get(accountId, name);
+    if (!row) return false;
+    let declared;
+    try { declared = JSON.parse(row.sharedData); } catch { return false; }
+    return declared.some(prefix => path === prefix || path.startsWith(`${prefix}/`));
   }
 }
 

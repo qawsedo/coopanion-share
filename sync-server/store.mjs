@@ -1,0 +1,867 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, closeSync, fsyncSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const sha256Hex = value => createHash('sha256').update(value).digest('hex');
+const tokenHash = token => createHash('sha256').update(token).digest();
+
+function sameToken(token, expectedHash) {
+  const actual = tokenHash(token);
+  return expectedHash.length === actual.length && timingSafeEqual(actual, expectedHash);
+}
+
+export class SyncStore {
+  constructor({ dataDir, encryptionKey, ownerEmail, ownerPasswordHash }) {
+    if (!Buffer.isBuffer(encryptionKey) || encryptionKey.length !== 32) throw new Error('invalid encryption key');
+    this.dataDir = dataDir;
+    this.objectDir = join(dataDir, 'objects');
+    this.key = Buffer.from(encryptionKey);
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    chmodSync(dataDir, 0o700);
+    mkdirSync(this.objectDir, { recursive: true, mode: 0o700 });
+    chmodSync(this.objectDir, 0o700);
+    const databaseFile = join(dataDir, 'sync.sqlite');
+    this.db = new DatabaseSync(databaseFile);
+    chmodSync(databaseFile, 0o600);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS browser_sessions (
+        token_hash TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        csrf_hash TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS pairing_codes (
+        code_hash TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        expires_at TEXT NOT NULL,
+        consumed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS revisions (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        idempotency_key TEXT NOT NULL,
+        base_revision TEXT,
+        format_version INTEGER NOT NULL,
+        object_key TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(device_id, idempotency_key)
+      );
+      CREATE TABLE IF NOT EXISTS state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS account_changes (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        operation_id TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        object_type TEXT NOT NULL,
+        base_version INTEGER,
+        version INTEGER NOT NULL,
+        object_key TEXT NOT NULL,
+        payload_sha256 TEXT NOT NULL,
+        payload_bytes INTEGER NOT NULL,
+        conflict INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(device_id, operation_id)
+      );
+      CREATE INDEX IF NOT EXISTS account_changes_cursor ON account_changes(account_id, sequence);
+      CREATE TABLE IF NOT EXISTS account_object_heads (
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        object_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        sequence INTEGER NOT NULL REFERENCES account_changes(sequence),
+        PRIMARY KEY(account_id, object_id)
+      );
+      CREATE TABLE IF NOT EXISTS account_change_conflicts (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        object_id TEXT NOT NULL,
+        object_type TEXT NOT NULL,
+        base_version INTEGER,
+        created_at TEXT NOT NULL,
+        resolved_version INTEGER,
+        resolved_at TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS account_open_change_conflict
+        ON account_change_conflicts(account_id, object_id) WHERE resolved_at IS NULL;
+      CREATE TABLE IF NOT EXISTS account_change_conflict_branches (
+        conflict_id TEXT NOT NULL REFERENCES account_change_conflicts(id),
+        sequence INTEGER NOT NULL UNIQUE REFERENCES account_changes(sequence),
+        PRIMARY KEY(conflict_id, sequence)
+      );
+      CREATE TABLE IF NOT EXISTS account_change_conflict_resolutions (
+        conflict_id TEXT PRIMARY KEY REFERENCES account_change_conflicts(id),
+        operation_id TEXT NOT NULL,
+        payload_sha256 TEXT NOT NULL,
+        sequence INTEGER NOT NULL REFERENCES account_changes(sequence)
+      );
+      CREATE TABLE IF NOT EXISTS account_change_conflict_notifications (
+        conflict_id TEXT PRIMARY KEY REFERENCES account_change_conflicts(id),
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT,
+        sent_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS device_change_acks (
+        device_id TEXT PRIMARY KEY REFERENCES devices(id),
+        sequence INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS conflicts (
+        id TEXT PRIMARY KEY,
+        base_revision TEXT,
+        created_at TEXT NOT NULL,
+        resolved_revision TEXT,
+        resolved_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS branches (
+        id TEXT PRIMARY KEY,
+        conflict_id TEXT NOT NULL REFERENCES conflicts(id),
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        idempotency_key TEXT NOT NULL,
+        base_revision TEXT,
+        format_version INTEGER NOT NULL,
+        object_key TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(device_id, idempotency_key)
+      );
+      CREATE TABLE IF NOT EXISTS notifications (
+        conflict_id TEXT PRIMARY KEY REFERENCES conflicts(id),
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT,
+        sent_at TEXT
+      );
+      INSERT OR IGNORE INTO notifications (conflict_id, status, next_attempt_at)
+        SELECT id, 'pending', created_at FROM conflicts WHERE resolved_at IS NULL;
+      CREATE TABLE IF NOT EXISTS backup_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL,
+        timezone TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        minute INTEGER NOT NULL,
+        retention_days INTEGER NOT NULL,
+        next_run_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+      INSERT OR IGNORE INTO backup_settings (id, enabled, timezone, hour, minute, retention_days, updated_at)
+        VALUES (1, 1, 'Asia/Shanghai', 3, 0, 30, datetime('now'));
+      CREATE TABLE IF NOT EXISTS backup_jobs (
+        id TEXT PRIMARY KEY,
+        trigger TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        next_attempt_at TEXT,
+        backup_id TEXT,
+        remote_status TEXT,
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS backup_jobs_due ON backup_jobs(status, next_attempt_at);
+      CREATE TABLE IF NOT EXISTS backups (
+        backup_id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        file_count INTEGER NOT NULL,
+        verified_at TEXT,
+        remote_status TEXT NOT NULL DEFAULT 'disabled',
+        remote_error TEXT
+      );
+    `);
+    const deviceColumns = new Set(this.db.prepare('PRAGMA table_info(devices)').all().map(column => column.name));
+    if (!deviceColumns.has('account_id')) this.db.exec('ALTER TABLE devices ADD COLUMN account_id TEXT REFERENCES accounts(id)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS devices_account_id ON devices(account_id)');
+    if (ownerEmail && ownerPasswordHash) {
+      const existing = this.db.prepare('SELECT id, email, password_hash FROM accounts ORDER BY created_at, id LIMIT 1').get();
+      const accountId = existing?.id ?? randomUUID();
+      if (!existing) this.db.prepare('INSERT INTO accounts (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
+        .run(accountId, ownerEmail.toLowerCase(), ownerPasswordHash, new Date().toISOString());
+      else if (existing.email !== ownerEmail.toLowerCase() || existing.password_hash !== ownerPasswordHash) {
+        this.db.prepare('UPDATE accounts SET email = ?, password_hash = ? WHERE id = ?').run(ownerEmail.toLowerCase(), ownerPasswordHash, accountId);
+        this.db.prepare('DELETE FROM browser_sessions WHERE account_id = ?').run(accountId);
+      }
+      this.db.prepare('UPDATE devices SET account_id = ? WHERE account_id IS NULL').run(accountId);
+    }
+    this.byToken = this.db.prepare('SELECT id, label, revoked_at FROM devices WHERE token_hash = ?');
+    this.byIdempotency = this.db.prepare('SELECT * FROM revisions WHERE device_id = ? AND idempotency_key = ?');
+    this.current = this.db.prepare("SELECT value FROM state WHERE key = 'latest_revision'");
+  }
+
+  close() { this.db.close(); }
+
+  checkpoint() { return this.db.prepare('PRAGMA wal_checkpoint(FULL)').get(); }
+
+  backupSettings() {
+    const row = this.db.prepare(`SELECT enabled, timezone, hour, minute, retention_days AS retentionDays, next_run_at AS nextRunAt
+      FROM backup_settings WHERE id = 1`).get();
+    return { ...row, enabled: Boolean(row.enabled) };
+  }
+
+  updateBackupSettings({ enabled, timezone, hour, minute, retentionDays, nextRunAt }) {
+    this.db.prepare(`UPDATE backup_settings SET enabled = ?, timezone = ?, hour = ?, minute = ?, retention_days = ?,
+      next_run_at = ?, updated_at = ? WHERE id = 1`)
+      .run(enabled ? 1 : 0, timezone, hour, minute, retentionDays, nextRunAt ?? null, new Date().toISOString());
+    return this.backupSettings();
+  }
+
+  updateBackupNextRun(nextRunAt) {
+    this.db.prepare('UPDATE backup_settings SET next_run_at = ?, updated_at = ? WHERE id = 1').run(nextRunAt, new Date().toISOString());
+  }
+
+  createBackupJob({ id, trigger, startedAt, attempts = 1 }) {
+    this.db.prepare(`INSERT INTO backup_jobs (id, trigger, status, attempts, created_at, started_at)
+      VALUES (?, ?, 'running', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = 'running', attempts = excluded.attempts,
+      started_at = excluded.started_at, finished_at = NULL, next_attempt_at = NULL, error = NULL`)
+      .run(id, trigger, attempts, startedAt, startedAt);
+  }
+
+  finishBackupJob(id, { status, attempts, error = null, nextAttemptAt = null, finishedAt = new Date().toISOString(), backupId = null, remoteStatus = null }) {
+    this.db.prepare(`UPDATE backup_jobs SET status = ?, attempts = ?, error = ?, next_attempt_at = ?, finished_at = ?, backup_id = ?, remote_status = ? WHERE id = ?`)
+      .run(status, attempts, error, nextAttemptAt, finishedAt, backupId, remoteStatus, id);
+  }
+
+  dueBackupRetries(now = new Date().toISOString()) {
+    return this.db.prepare(`SELECT id, trigger, attempts FROM backup_jobs WHERE status = 'failed' AND next_attempt_at <= ? ORDER BY next_attempt_at, id`).all(now);
+  }
+
+  backupJob(id) {
+    return this.db.prepare(`SELECT id, trigger, status, attempts, created_at AS createdAt, started_at AS startedAt,
+      finished_at AS finishedAt, next_attempt_at AS nextAttemptAt, backup_id AS backupId, error
+      FROM backup_jobs WHERE id = ?`).get(id) ?? null;
+  }
+
+  retryBackupJob(id) {
+    return this.db.prepare(`UPDATE backup_jobs SET next_attempt_at = ?, error = NULL
+      WHERE id = ? AND status = 'failed'`).run(new Date().toISOString(), id).changes > 0;
+  }
+
+  listBackupJobs(limit = 100) {
+    return this.db.prepare(`SELECT id, trigger, status, attempts, created_at AS createdAt, started_at AS startedAt,
+      finished_at AS finishedAt, next_attempt_at AS nextAttemptAt, backup_id AS backupId, remote_status AS remoteStatus, error
+      FROM backup_jobs ORDER BY created_at DESC LIMIT ?`).all(limit);
+  }
+
+  recordBackup({ backupId, createdAt, keyId, bytes, fileCount, remoteStatus = 'disabled', remoteError = null }) {
+    this.db.prepare(`INSERT INTO backups (backup_id, created_at, key_id, bytes, file_count, remote_status, remote_error)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(backupId, createdAt, keyId, bytes, fileCount, remoteStatus, remoteError);
+  }
+
+  markBackupVerified(backupId, verifiedAt = new Date().toISOString()) {
+    return this.db.prepare('UPDATE backups SET verified_at = ? WHERE backup_id = ?').run(verifiedAt, backupId).changes > 0;
+  }
+
+  setBackupRemoteError(backupId, error) {
+    this.db.prepare(`UPDATE backups SET remote_status = 'failed', remote_error = ? WHERE backup_id = ?`).run(error, backupId);
+  }
+
+  listBackups() {
+    return this.db.prepare(`SELECT backup_id AS backupId, created_at AS createdAt, key_id AS keyId, bytes,
+      file_count AS fileCount, verified_at AS verifiedAt, remote_status AS remoteStatus, remote_error AS remoteError
+      FROM backups ORDER BY created_at`).all();
+  }
+
+  removeBackup(backupId) { this.db.prepare('DELETE FROM backups WHERE backup_id = ?').run(backupId); }
+
+  ownerAccount(email) {
+    return this.db.prepare('SELECT id, email, password_hash AS passwordHash FROM accounts WHERE email = ?').get(email.toLowerCase()) ?? null;
+  }
+
+  createSession(accountId, token, csrfToken, expiresAt) {
+    const now = new Date().toISOString();
+    this.db.prepare('INSERT INTO browser_sessions (token_hash, account_id, csrf_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(sha256Hex(token), accountId, sha256Hex(csrfToken), expiresAt, now);
+  }
+
+  session(token) {
+    if (!token) return null;
+    const row = this.db.prepare(`SELECT s.account_id AS accountId, s.csrf_hash AS csrfHash, s.expires_at AS expiresAt,
+      a.email FROM browser_sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ?`).get(sha256Hex(token));
+    if (!row || Date.parse(row.expiresAt) <= Date.now()) {
+      if (row) this.db.prepare('DELETE FROM browser_sessions WHERE token_hash = ?').run(sha256Hex(token));
+      return null;
+    }
+    return row;
+  }
+
+  deleteSession(token) {
+    return this.db.prepare('DELETE FROM browser_sessions WHERE token_hash = ?').run(sha256Hex(token)).changes > 0;
+  }
+
+  createPairingCode(accountId, code, expiresAt) {
+    this.db.prepare('DELETE FROM pairing_codes WHERE consumed_at IS NOT NULL OR expires_at <= ?').run(new Date().toISOString());
+    this.db.prepare('INSERT INTO pairing_codes (code_hash, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .run(sha256Hex(code), accountId, expiresAt, new Date().toISOString());
+  }
+
+  consumePairingCode(code, label) {
+    const codeHash = sha256Hex(code);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT account_id AS accountId, expires_at AS expiresAt, consumed_at AS consumedAt FROM pairing_codes WHERE code_hash = ?').get(codeHash);
+      if (!row || row.consumedAt || Date.parse(row.expiresAt) <= Date.now()) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      this.db.prepare('UPDATE pairing_codes SET consumed_at = ? WHERE code_hash = ? AND consumed_at IS NULL')
+        .run(new Date().toISOString(), codeHash);
+      const device = this.createDevice(label, row.accountId);
+      this.db.exec('COMMIT');
+      return device;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  authenticateDevice(token) {
+    const match = this.db.prepare('SELECT id, label, account_id AS accountId, revoked_at AS revokedAt FROM devices WHERE token_hash = ?')
+      .get(tokenHash(token).toString('hex'));
+    return match && !match.revokedAt ? { id: match.id, label: match.label, accountId: match.accountId } : null;
+  }
+
+  appendChange({ device, operationId, objectId, objectType, baseVersion, payload, payloadDigest }) {
+    const bytes = Buffer.from(JSON.stringify(payload));
+    const digest = sha256Hex(bytes);
+    if (digest !== payloadDigest) return { kind: 'invalid-digest' };
+    const prior = this.db.prepare(`SELECT sequence, operation_id AS operationId, object_id AS objectId,
+      object_type AS objectType, base_version AS baseVersion, version, payload_sha256 AS payloadDigest, conflict
+      FROM account_changes WHERE device_id = ? AND operation_id = ?`)
+      .get(device.id, operationId);
+    if (prior) return prior.payloadDigest === digest && prior.objectId === objectId
+      && prior.objectType === objectType && prior.baseVersion === baseVersion
+      ? { kind: 'appended', change: { ...prior, conflict: Boolean(prior.conflict) }, duplicate: true }
+      : { kind: 'idempotency-conflict' };
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const head = this.db.prepare('SELECT version FROM account_object_heads WHERE account_id = ? AND object_id = ?')
+        .get(device.accountId, objectId);
+      const expectedBase = head?.version ?? null;
+      const openConflict = this.db.prepare(`SELECT id, base_version AS baseVersion FROM account_change_conflicts
+        WHERE account_id = ? AND object_id = ? AND resolved_at IS NULL`).get(device.accountId, objectId);
+      const conflict = !!openConflict || baseVersion !== expectedBase;
+      const conflictBaseVersion = openConflict?.baseVersion ?? baseVersion;
+      const version = (this.db.prepare('SELECT MAX(version) AS version FROM account_changes WHERE account_id = ? AND object_id = ?')
+        .get(device.accountId, objectId).version ?? 0) + 1;
+      this.writeObject(digest, digest, bytes);
+      const createdAt = new Date().toISOString();
+      const result = this.db.prepare(`INSERT INTO account_changes
+        (account_id, device_id, operation_id, object_id, object_type, base_version, version, object_key,
+          payload_sha256, payload_bytes, conflict, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(device.accountId, device.id, operationId, objectId, objectType, baseVersion, version, digest, digest, bytes.length,
+          Number(conflict), createdAt);
+      const sequence = Number(result.lastInsertRowid);
+      let conflictId = null;
+      if (!conflict) this.db.prepare(`INSERT INTO account_object_heads (account_id, object_id, version, sequence)
+        VALUES (?, ?, ?, ?) ON CONFLICT(account_id, object_id) DO UPDATE SET version = excluded.version, sequence = excluded.sequence`)
+        .run(device.accountId, objectId, version, sequence);
+      else {
+        let group = openConflict;
+        if (!group) {
+          group = { id: randomUUID() };
+          this.db.prepare(`INSERT INTO account_change_conflicts
+            (id, account_id, object_id, object_type, base_version, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)`).run(group.id, device.accountId, objectId, objectType, conflictBaseVersion, createdAt);
+          this.db.prepare(`INSERT INTO account_change_conflict_notifications (conflict_id, status, next_attempt_at)
+            VALUES (?, 'pending', ?)`).run(group.id, createdAt);
+        }
+        conflictId = group.id;
+        this.db.prepare('INSERT INTO account_change_conflict_branches (conflict_id, sequence) VALUES (?, ?)')
+          .run(group.id, sequence);
+      }
+      this.db.exec('COMMIT');
+      return { kind: 'appended', duplicate: false, change: { sequence, operationId, objectId, objectType, baseVersion,
+        version, payloadDigest: digest, conflict, ...(conflictId ? { conflictId } : {}), createdAt, payload } };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  accountObjectHead(accountId, objectId) {
+    return this.db.prepare('SELECT version, sequence FROM account_object_heads WHERE account_id = ? AND object_id = ?')
+      .get(accountId, objectId) ?? null;
+  }
+
+  createCoreDevice(accountId) {
+    const existing = this.db.prepare('SELECT id, label FROM devices WHERE account_id = ? AND label = ?').get(accountId, 'server Core');
+    return existing ?? this.createDevice('server Core', accountId).device;
+  }
+
+  listAccountChanges({ device, after, limit }) {
+    const rows = this.db.prepare(`SELECT c.sequence, c.device_id AS deviceId, c.operation_id AS operationId,
+      c.object_id AS objectId, c.object_type AS objectType, c.base_version AS baseVersion, c.version,
+      c.object_key AS objectKey, c.payload_sha256 AS payloadDigest, c.payload_bytes AS payloadBytes,
+      c.conflict, c.created_at AS createdAt FROM account_changes c
+      WHERE c.account_id = ? AND c.sequence > ?
+      ORDER BY c.sequence LIMIT ?`).all(device.accountId, after, limit);
+    const changes = rows.filter(row => !row.conflict && (row.objectType !== 'device-config' || row.deviceId === device.id)).map(row => {
+      const encrypted = readFileSync(join(this.objectDir, `${row.objectKey}.bin`));
+      if (encrypted.length < 28) throw new Error('invalid encrypted object');
+      const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
+      decipher.setAAD(Buffer.from(`${row.payloadDigest}:${row.payloadBytes}`));
+      decipher.setAuthTag(encrypted.subarray(12, 28));
+      const bytes = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+      if (bytes.length !== row.payloadBytes || sha256Hex(bytes) !== row.payloadDigest) throw new Error('object integrity check failed');
+      const { objectKey, payloadBytes, ...metadata } = row;
+      return { ...metadata, conflict: Boolean(row.conflict), payload: JSON.parse(bytes.toString('utf8')) };
+    });
+    const cursor = rows.at(-1)?.sequence ?? after;
+    const resolutions = this.db.prepare(`SELECT g.id AS conflictId, g.object_id AS objectId,
+      g.object_type AS objectType, g.base_version AS baseVersion, g.resolved_version AS version, c.sequence, c.payload_sha256 AS payloadDigest,
+      c.payload_bytes AS payloadBytes, c.object_key AS objectKey, c.created_at AS createdAt
+      FROM account_change_conflicts g JOIN account_change_conflict_resolutions r ON r.conflict_id = g.id
+      JOIN account_changes c ON c.sequence = r.sequence
+      WHERE g.account_id = ? AND c.sequence > ? AND c.sequence <= ? ORDER BY c.sequence`)
+      .all(device.accountId, after, cursor).map(change => ({ ...change, payload: this.readAccountChangePayload(change), resolved: true,
+        branchOperationIds: this.db.prepare(`SELECT c.operation_id AS operationId FROM account_change_conflict_branches b
+          JOIN account_changes c ON c.sequence = b.sequence WHERE b.conflict_id = ? ORDER BY c.sequence`)
+          .all(change.conflictId).map(branch => branch.operationId) }));
+    const conflicts = this.listChangeConflicts(device.accountId).filter(conflict =>
+      conflict.branches.some(branch => branch.objectType !== 'device-config' || branch.deviceId === device.id))
+      .map(({ id, objectId, objectType, baseVersion, createdAt, branches }) => ({ id, objectId, objectType, baseVersion, createdAt,
+        branchOperationIds: branches.filter(branch => branch.objectType !== 'device-config' || branch.deviceId === device.id)
+          .map(branch => branch.operationId) }));
+    return { changes, conflicts, resolutions, cursor, hasMore: rows.length === limit };
+  }
+
+  listChangeConflicts(accountId) {
+    const groups = this.db.prepare(`SELECT id, object_id AS objectId, object_type AS objectType,
+      base_version AS baseVersion, created_at AS createdAt FROM account_change_conflicts
+      WHERE account_id = ? AND resolved_at IS NULL ORDER BY created_at, id`).all(accountId);
+    const branchQuery = this.db.prepare(`SELECT b.conflict_id AS conflictId, c.sequence,
+      c.operation_id AS operationId, c.device_id AS deviceId, d.label AS deviceName,
+      c.base_version AS baseVersion, c.version, c.payload_sha256 AS payloadDigest, c.created_at AS createdAt
+      FROM account_change_conflict_branches b JOIN account_changes c ON c.sequence = b.sequence
+      JOIN devices d ON d.id = c.device_id WHERE b.conflict_id = ? ORDER BY c.sequence`);
+    return groups.map(group => ({ ...group, branches: branchQuery.all(group.id) }));
+  }
+
+  readAccountChangeConflict(accountId, conflictId) {
+    const conflict = this.db.prepare(`SELECT id, object_id AS objectId, object_type AS objectType,
+      base_version AS baseVersion, created_at AS createdAt FROM account_change_conflicts
+      WHERE id = ? AND account_id = ? AND resolved_at IS NULL`).get(conflictId, accountId);
+    if (!conflict) return null;
+    const branches = this.db.prepare(`SELECT b.sequence, c.operation_id AS operationId, c.device_id AS deviceId,
+      d.label AS deviceName, c.base_version AS baseVersion, c.version, c.payload_sha256 AS payloadDigest,
+      c.payload_bytes AS payloadBytes, c.object_key AS objectKey, c.created_at AS createdAt
+      FROM account_change_conflict_branches b JOIN account_changes c ON c.sequence = b.sequence
+      JOIN devices d ON d.id = c.device_id WHERE b.conflict_id = ? ORDER BY b.sequence`).all(conflictId)
+      .map(change => ({ ...change, payload: this.readAccountChangePayload(change) }));
+    const base = conflict.baseVersion === null ? null : this.db.prepare(`SELECT c.sequence,
+      c.payload_sha256 AS payloadDigest, c.payload_bytes AS payloadBytes, c.object_key AS objectKey
+      FROM account_changes c JOIN account_object_heads h ON h.account_id = c.account_id AND h.object_id = c.object_id
+      WHERE c.account_id = ? AND c.object_id = ? AND c.version = ?`).get(accountId, conflict.objectId, conflict.baseVersion);
+    const head = this.accountObjectHead(accountId, conflict.objectId);
+    return { ...conflict, currentVersion: head?.version ?? null,
+      basePayload: base ? this.readAccountChangePayload(base) : null, branches };
+  }
+
+  readAccountChangePayload(change) {
+    const encrypted = readFileSync(join(this.objectDir, `${change.objectKey}.bin`));
+    if (encrypted.length < 28) throw new Error('invalid encrypted object');
+    const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
+    decipher.setAAD(Buffer.from(`${change.payloadDigest}:${change.payloadBytes}`));
+    decipher.setAuthTag(encrypted.subarray(12, 28));
+    const bytes = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+    if (bytes.length !== change.payloadBytes || sha256Hex(bytes) !== change.payloadDigest) throw new Error('object integrity check failed');
+    return JSON.parse(bytes.toString('utf8'));
+  }
+
+  resolveAccountChangeConflict({ accountId, conflictId, expectedVersion, operationId, payload, payloadDigest }) {
+    const bytes = Buffer.from(JSON.stringify(payload));
+    const digest = sha256Hex(bytes);
+    if (digest !== payloadDigest) return { kind: 'invalid-digest' };
+    const createdAt = new Date().toISOString();
+    const syntheticOperationId = `resolve:${conflictId}:${operationId}`;
+    this.writeObject(digest, digest, bytes);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = this.db.prepare(`SELECT r.operation_id AS operationId, r.payload_sha256 AS payloadDigest,
+        r.sequence, c.version FROM account_change_conflict_resolutions r
+        JOIN account_changes c ON c.sequence = r.sequence
+        JOIN account_change_conflicts g ON g.id = r.conflict_id
+        WHERE r.conflict_id = ? AND g.account_id = ?`).get(conflictId, accountId);
+      if (prior) {
+        this.db.exec('COMMIT');
+        return prior.operationId === operationId && prior.payloadDigest === digest
+          ? { kind: 'resolved', version: prior.version, sequence: prior.sequence, duplicate: true }
+          : { kind: 'conflict-closed' };
+      }
+      const conflict = this.db.prepare(`SELECT account_id AS accountId, object_id AS objectId, object_type AS objectType,
+        base_version AS baseVersion FROM account_change_conflicts WHERE id = ? AND resolved_at IS NULL`).get(conflictId);
+      if (!conflict || conflict.accountId !== accountId) {
+        this.db.exec('COMMIT');
+        return { kind: 'conflict-not-found' };
+      }
+      const current = this.accountObjectHead(accountId, conflict.objectId);
+      if ((current?.version ?? null) !== expectedVersion) {
+        this.db.exec('ROLLBACK');
+        return { kind: 'version-conflict', currentVersion: current?.version ?? null };
+      }
+      const firstBranch = this.db.prepare(`SELECT c.device_id AS deviceId FROM account_change_conflict_branches b
+        JOIN account_changes c ON c.sequence = b.sequence WHERE b.conflict_id = ? ORDER BY c.sequence LIMIT 1`).get(conflictId);
+      const maxVersion = this.db.prepare('SELECT MAX(version) AS version FROM account_changes WHERE account_id = ? AND object_id = ?')
+        .get(accountId, conflict.objectId).version ?? 0;
+      const version = maxVersion + 1;
+      const inserted = this.db.prepare(`INSERT INTO account_changes
+        (account_id, device_id, operation_id, object_id, object_type, base_version, version, object_key,
+          payload_sha256, payload_bytes, conflict, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`).run(accountId, firstBranch.deviceId, syntheticOperationId,
+        conflict.objectId, conflict.objectType, expectedVersion, version, digest, digest, bytes.length, createdAt);
+      const sequence = Number(inserted.lastInsertRowid);
+      this.db.prepare(`INSERT INTO account_object_heads (account_id, object_id, version, sequence) VALUES (?, ?, ?, ?)
+        ON CONFLICT(account_id, object_id) DO UPDATE SET version = excluded.version, sequence = excluded.sequence`)
+        .run(accountId, conflict.objectId, version, sequence);
+      this.db.prepare(`INSERT INTO account_change_conflict_resolutions (conflict_id, operation_id, payload_sha256, sequence)
+        VALUES (?, ?, ?, ?)`).run(conflictId, operationId, digest, sequence);
+      this.db.prepare(`UPDATE account_change_conflicts SET resolved_version = ?, resolved_at = ? WHERE id = ? AND resolved_at IS NULL`)
+        .run(version, createdAt, conflictId);
+      this.db.prepare(`UPDATE account_change_conflict_notifications SET status = 'resolved'
+        WHERE conflict_id = ? AND status != 'sent'`).run(conflictId);
+      this.db.exec('COMMIT');
+      return { kind: 'resolved', version, sequence, duplicate: false };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  acknowledgeChanges(device, sequence) {
+    const maximum = Number(this.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM account_changes WHERE account_id = ?')
+      .get(device.accountId).sequence);
+    if (sequence > maximum) return false;
+    const current = Number(this.db.prepare('SELECT sequence FROM device_change_acks WHERE device_id = ?').get(device.id)?.sequence ?? 0);
+    if (sequence < current) return false;
+    this.db.prepare(`INSERT INTO device_change_acks (device_id, sequence, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(device_id) DO UPDATE SET sequence = excluded.sequence, updated_at = excluded.updated_at`)
+      .run(device.id, sequence, new Date().toISOString());
+    return true;
+  }
+
+  createDevice(label, accountId = null) {
+    const id = randomUUID();
+    const token = randomBytes(32).toString('base64url');
+    this.db.prepare('INSERT INTO devices (id, label, token_hash, created_at, account_id) VALUES (?, ?, ?, ?, ?)')
+      .run(id, label, tokenHash(token).toString('hex'), new Date().toISOString(), accountId);
+    return { device: { id, label }, token };
+  }
+
+  listDevices() {
+    return this.db.prepare('SELECT id, label, created_at AS createdAt, revoked_at AS revokedAt FROM devices ORDER BY created_at, id').all();
+  }
+
+  listAccountDevices(accountId) {
+    return this.db.prepare('SELECT id, label, created_at AS createdAt, revoked_at AS revokedAt FROM devices WHERE account_id = ? ORDER BY created_at, id').all(accountId);
+  }
+
+  revokeDevice(id, accountId = null) {
+    return this.db.prepare('UPDATE devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND (? IS NULL OR account_id = ?)')
+      .run(new Date().toISOString(), id, accountId, accountId).changes > 0;
+  }
+
+  latestRevision() { return this.current.get()?.value ?? null; }
+
+  revision(id) {
+    return this.db.prepare(`SELECT id AS revision, device_id AS deviceId, base_revision AS baseRevision,
+      format_version AS formatVersion, sha256, bytes, created_at AS createdAt FROM revisions WHERE id = ?`).get(id) ?? null;
+  }
+
+  listRevisions() {
+    return this.db.prepare(`SELECT id AS revision, device_id AS deviceId, base_revision AS baseRevision,
+      format_version AS formatVersion, sha256, bytes, created_at AS createdAt FROM revisions ORDER BY created_at DESC, id DESC`).all();
+  }
+
+  listConflicts() {
+    return this.db.prepare(`SELECT c.id, c.base_revision AS baseRevision, c.created_at AS createdAt,
+      c.resolved_revision AS resolvedRevision, c.resolved_at AS resolvedAt, COUNT(b.id) AS branchCount
+      FROM conflicts c LEFT JOIN branches b ON b.conflict_id = c.id
+      WHERE c.resolved_at IS NULL GROUP BY c.id ORDER BY c.created_at, c.id`).all()
+      .map(conflict => ({ ...conflict, branches: this.branchesOf(conflict.id) }));
+  }
+
+  listNotifications() {
+    return this.db.prepare(`SELECT n.conflict_id AS conflictId, n.status, n.attempts,
+      n.next_attempt_at AS nextAttemptAt, n.last_error AS lastError, n.sent_at AS sentAt,
+      c.created_at AS createdAt, COUNT(b.id) AS branchCount
+      FROM notifications n JOIN conflicts c ON c.id = n.conflict_id
+      LEFT JOIN branches b ON b.conflict_id = c.id
+      GROUP BY n.conflict_id ORDER BY c.created_at DESC, c.id`).all();
+  }
+
+  listChangeConflictNotifications() {
+    return this.db.prepare(`SELECT n.conflict_id AS conflictId, n.status, n.attempts,
+      n.next_attempt_at AS nextAttemptAt, n.last_error AS lastError, n.sent_at AS sentAt,
+      c.created_at AS createdAt, c.object_type AS objectType, c.object_id AS objectId,
+      (SELECT COUNT(*) FROM account_change_conflict_branches b WHERE b.conflict_id = c.id) AS branchCount
+      FROM account_change_conflict_notifications n JOIN account_change_conflicts c ON c.id = n.conflict_id
+      ORDER BY c.created_at DESC, c.id`).all();
+  }
+
+  dueNotifications(now = new Date().toISOString()) {
+    return this.db.prepare(`SELECT conflict_id AS conflictId, attempts FROM notifications
+      WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at, conflict_id`).all(now);
+  }
+
+  dueChangeConflictNotifications(now = new Date().toISOString()) {
+    return this.db.prepare(`SELECT conflict_id AS conflictId, attempts FROM account_change_conflict_notifications
+      WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at, conflict_id`).all(now);
+  }
+
+  changeConflictNotification(conflictId) {
+    const conflict = this.readAccountChangeConflictById(conflictId);
+    return conflict ? { ...conflict, branches: conflict.branches.map(({ deviceName, createdAt }) => ({ deviceName, createdAt })) } : null;
+  }
+
+  readAccountChangeConflictById(conflictId) {
+    const accountId = this.db.prepare(`SELECT account_id AS accountId FROM account_change_conflicts WHERE id = ?
+      AND resolved_at IS NULL`).get(conflictId)?.accountId;
+    return accountId ? this.readAccountChangeConflict(accountId, conflictId) : null;
+  }
+
+  retryChangeConflictNotification(conflictId) {
+    return this.db.prepare(`UPDATE account_change_conflict_notifications SET status = 'pending', next_attempt_at = ?, last_error = NULL
+      WHERE conflict_id = ? AND status NOT IN ('sent', 'resolved')
+      AND EXISTS (SELECT 1 FROM account_change_conflicts WHERE id = conflict_id AND resolved_at IS NULL)`)
+      .run(new Date().toISOString(), conflictId).changes > 0;
+  }
+
+  markChangeConflictNotificationSent(conflictId) {
+    this.db.prepare(`UPDATE account_change_conflict_notifications SET status = 'sent', sent_at = ?, last_error = NULL
+      WHERE conflict_id = ?`).run(new Date().toISOString(), conflictId);
+  }
+
+  markChangeConflictNotificationFailed(conflictId, attempts, error) {
+    const minutes = [1, 5, 30, 120][attempts - 1] ?? 360;
+    const nextAttemptAt = new Date(Date.now() + minutes * 60_000).toISOString();
+    this.db.prepare(`UPDATE account_change_conflict_notifications SET attempts = ?, next_attempt_at = ?, last_error = ?
+      WHERE conflict_id = ? AND status = 'pending'`)
+      .run(attempts, nextAttemptAt, String(error?.code ?? error?.message ?? 'smtp_failure').slice(0, 160), conflictId);
+  }
+
+  notificationConflict(conflictId) {
+    const conflict = this.conflict(conflictId);
+    return conflict ? { ...conflict, branches: this.branchesOf(conflictId) } : null;
+  }
+
+  retryNotification(conflictId) {
+    return this.db.prepare(`UPDATE notifications SET status = 'pending', next_attempt_at = ?, last_error = NULL
+      WHERE conflict_id = ? AND status NOT IN ('sent', 'resolved')
+      AND EXISTS (SELECT 1 FROM conflicts WHERE id = conflict_id AND resolved_at IS NULL)`)
+      .run(new Date().toISOString(), conflictId).changes > 0;
+  }
+
+  markNotificationSent(conflictId) {
+    const sentAt = new Date().toISOString();
+    this.db.prepare(`UPDATE notifications SET status = 'sent', sent_at = ?, last_error = NULL
+      WHERE conflict_id = ?`).run(sentAt, conflictId);
+  }
+
+  markNotificationFailed(conflictId, attempts, error) {
+    const minutes = [1, 5, 30, 120][attempts - 1] ?? 360;
+    const nextAttemptAt = new Date(Date.now() + minutes * 60_000).toISOString();
+    this.db.prepare(`UPDATE notifications SET attempts = ?, next_attempt_at = ?, last_error = ?
+      WHERE conflict_id = ? AND status = 'pending'`)
+      .run(attempts, nextAttemptAt, String(error?.code ?? error?.message ?? 'smtp_failure').slice(0, 160), conflictId);
+  }
+
+  branchesOf(conflictId) {
+    return this.db.prepare(`SELECT b.id, b.device_id AS deviceId, d.label AS deviceName,
+      b.base_revision AS baseRevision, b.format_version AS formatVersion, b.sha256, b.bytes, b.created_at AS createdAt
+      FROM branches b JOIN devices d ON d.id = b.device_id WHERE b.conflict_id = ? ORDER BY b.created_at, b.id`).all(conflictId);
+  }
+
+  conflict(id) {
+    return this.db.prepare('SELECT id, base_revision AS baseRevision, created_at AS createdAt, resolved_revision AS resolvedRevision, resolved_at AS resolvedAt FROM conflicts WHERE id = ?').get(id) ?? null;
+  }
+
+  saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, formatVersion }) {
+    const digest = sha256Hex(archive);
+    const prior = this.db.prepare('SELECT id, conflict_id, sha256 FROM branches WHERE device_id = ? AND idempotency_key = ?').get(deviceId, idempotencyKey);
+    if (prior) {
+      if (prior.sha256 !== digest) return { kind: 'idempotency-conflict' };
+      return { kind: 'saved', conflict: this.conflict(prior.conflict_id), branchId: prior.id, duplicate: true };
+    }
+    const base = baseRevision === 'none' ? null : baseRevision;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+    let conflict = this.db.prepare('SELECT * FROM conflicts WHERE base_revision IS ? AND resolved_at IS NULL ORDER BY created_at LIMIT 1').get(base);
+    if (!conflict) {
+      conflict = { id: randomUUID(), base_revision: base, created_at: new Date().toISOString() };
+      this.db.prepare('INSERT INTO conflicts (id, base_revision, created_at) VALUES (?, ?, ?)').run(conflict.id, base, conflict.created_at);
+      this.db.prepare(`INSERT INTO notifications (conflict_id, status, next_attempt_at)
+        VALUES (?, 'pending', ?) ON CONFLICT(conflict_id) DO NOTHING`).run(conflict.id, conflict.created_at);
+    }
+    const id = randomUUID();
+    this.writeObject(digest, digest, archive);
+    this.db.prepare(`INSERT INTO branches
+      (id, conflict_id, device_id, idempotency_key, base_revision, format_version, object_key, sha256, bytes, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, conflict.id, deviceId, idempotencyKey, base, formatVersion, digest, digest, archive.length, new Date().toISOString());
+    this.db.exec('COMMIT');
+    return { kind: 'saved', conflict: this.conflict(conflict.id), branchId: id, duplicate: false };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  readConflictBranch(conflictId, branchId) {
+    const branch = this.db.prepare('SELECT * FROM branches WHERE id = ? AND conflict_id = ?').get(branchId, conflictId);
+    if (!branch) return null;
+    const encrypted = readFileSync(join(this.objectDir, `${branch.object_key}.bin`));
+    if (encrypted.length < 28) throw new Error('invalid encrypted object');
+    const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
+    decipher.setAAD(Buffer.from(`${branch.sha256}:${branch.bytes}`));
+    decipher.setAuthTag(encrypted.subarray(12, 28));
+    const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+    if (archive.length !== branch.bytes || sha256Hex(archive) !== branch.sha256) throw new Error('object integrity check failed');
+    return { archive, sha256: branch.sha256, bytes: branch.bytes };
+  }
+
+  resolveConflict({ conflictId, archive, baseRevision, idempotencyKey, formatVersion }) {
+    const conflict = this.conflict(conflictId);
+    const source = this.db.prepare('SELECT device_id FROM branches WHERE conflict_id = ? ORDER BY created_at, id LIMIT 1').get(conflictId);
+    if (!source) return { kind: 'conflict-not-found' };
+    if (!conflict) return { kind: 'conflict-not-found' };
+    if (conflict.resolvedAt) {
+      const digest = sha256Hex(archive);
+      const prior = this.byIdempotency.get(source.device_id, idempotencyKey);
+      if (prior?.sha256 === digest) return { kind: 'published', revision: this.revision(prior.id), duplicate: true, conflict };
+      return prior ? { kind: 'idempotency-conflict' } : { kind: 'conflict-not-found' };
+    }
+    const result = this.publish({ deviceId: source.device_id, idempotencyKey, baseRevision,
+      archive, formatVersion, resolveConflictId: conflictId });
+    if (result.kind === 'revision-conflict') return result;
+    return { ...result, conflict: this.conflict(conflictId) };
+  }
+
+  publish({ deviceId, idempotencyKey, baseRevision, archive, formatVersion, resolveConflictId = null }) {
+    const digest = sha256Hex(archive);
+    const prior = this.byIdempotency.get(deviceId, idempotencyKey);
+    if (prior) {
+      if (prior.sha256 !== digest) return { kind: 'idempotency-conflict' };
+      return { kind: 'published', revision: this.revision(prior.id), duplicate: true };
+    }
+    const latestRevision = this.latestRevision();
+    if ((baseRevision === 'none' ? null : baseRevision) !== latestRevision) {
+      if (!resolveConflictId) {
+        const branch = this.saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, formatVersion });
+        if (branch.kind === 'idempotency-conflict') return branch;
+        return { ...branch, kind: 'revision-conflict', latestRevision };
+      }
+      return { kind: 'revision-conflict', latestRevision };
+    }
+
+    const revision = randomUUID();
+    const objectKey = digest;
+    this.writeObject(objectKey, digest, archive);
+    const createdAt = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.latestRevision() !== latestRevision) {
+        this.db.exec('ROLLBACK');
+        const current = this.latestRevision();
+        if (!resolveConflictId) {
+          const branch = this.saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, formatVersion });
+          if (branch.kind === 'idempotency-conflict') return branch;
+          return { ...branch, kind: 'revision-conflict', latestRevision: current };
+        }
+        return { kind: 'revision-conflict', latestRevision: current };
+      }
+      this.db.prepare(`INSERT INTO revisions
+        (id, device_id, idempotency_key, base_revision, format_version, object_key, sha256, bytes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(revision, deviceId, idempotencyKey, latestRevision, formatVersion, objectKey, digest, archive.length, createdAt);
+      this.db.prepare(`INSERT INTO state (key, value) VALUES ('latest_revision', ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(revision);
+      if (resolveConflictId) this.db.prepare('UPDATE conflicts SET resolved_revision = ?, resolved_at = ? WHERE id = ? AND resolved_at IS NULL')
+        .run(revision, createdAt, resolveConflictId);
+      if (resolveConflictId) this.db.prepare(`UPDATE notifications SET status = 'resolved' WHERE conflict_id = ? AND status != 'sent'`)
+        .run(resolveConflictId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return { kind: 'published', revision: this.revision(revision), duplicate: false };
+  }
+
+  readRevision(revision) {
+    const record = this.db.prepare('SELECT * FROM revisions WHERE id = ?').get(revision);
+    if (!record) return null;
+    const encrypted = readFileSync(join(this.objectDir, `${record.object_key}.bin`));
+    if (encrypted.length < 28) throw new Error('invalid encrypted object');
+    const nonce = encrypted.subarray(0, 12);
+    const tag = encrypted.subarray(12, 28);
+    const decipher = createDecipheriv('aes-256-gcm', this.key, nonce);
+    decipher.setAAD(Buffer.from(`${record.sha256}:${record.bytes}`));
+    decipher.setAuthTag(tag);
+    const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+    if (archive.length !== record.bytes || sha256Hex(archive) !== record.sha256) throw new Error('object integrity check failed');
+    return { revision: this.revision(revision), archive };
+  }
+
+  writeObject(objectKey, digest, archive) {
+    const target = join(this.objectDir, `${objectKey}.bin`);
+    if (existsSync(target)) {
+      this.readExistingObject(target, digest, archive.length);
+      return;
+    }
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.key, nonce);
+    cipher.setAAD(Buffer.from(`${digest}:${archive.length}`));
+    const ciphertext = Buffer.concat([cipher.update(archive), cipher.final()]);
+    const encrypted = Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]);
+    const temp = join(this.objectDir, `.pending-${randomUUID()}`);
+    const descriptor = openSync(temp, 'wx', 0o600);
+    try {
+      writeFileSync(descriptor, encrypted);
+      fsyncSync(descriptor);
+    } finally { closeSync(descriptor); }
+    renameSync(temp, target);
+  }
+
+  readExistingObject(file, digest, bytes) {
+    const encrypted = readFileSync(file);
+    if (encrypted.length < 28) throw new Error('invalid encrypted object');
+    const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
+    decipher.setAAD(Buffer.from(`${digest}:${bytes}`));
+    decipher.setAuthTag(encrypted.subarray(12, 28));
+    const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+    if (archive.length !== bytes || sha256Hex(archive) !== digest) throw new Error('object integrity check failed');
+  }
+}
+
+export { sameToken };
