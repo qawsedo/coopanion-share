@@ -2,6 +2,7 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   nav: '開始',
+  downloadWindows: '下載 Windows 版',
   modelTitle: '連線模型',
   modelNeed: (first: string) => `選擇一家模型服務並填寫 API Key。不確定時選擇 ${first}。`,
   more: '更多',
@@ -23,6 +24,7 @@ export const S: Partial<typeof en> = {
   petTitle: '我的桌寵',
   petShown: '在桌面上',
   petHidden: '已隱藏',
+  remotePetUnavailable: '此網頁沒有已連線的桌面端',
   showPet: '在桌面顯示',
   dress: '裝扮',
   guide: '使用導覽',

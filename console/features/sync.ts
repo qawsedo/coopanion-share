@@ -1,0 +1,180 @@
+import { LANGUAGE } from '../base/language.ts';
+import type { Page, PageContext } from '../base/page.ts';
+
+interface SyncStatus {
+  connected: boolean;
+  serverUrl: string | null;
+  deviceId: string | null;
+  deviceName: string | null;
+  baseRevision: string | null;
+  remoteRevision?: string | null;
+  needsRestore: boolean;
+  pendingUpload?: boolean;
+  lastSyncedAt: string | null;
+}
+
+declare global {
+  interface Window {
+    coopanionSync?: {
+      status(): Promise<SyncStatus>;
+      connect(input: { serverUrl: string; pairingCode: string; deviceName: string }): Promise<SyncStatus>;
+      syncNow(): Promise<{ offline?: boolean; conflict?: unknown; restartRequired?: boolean; pending?: unknown }>;
+      checkRemote(): Promise<SyncStatus>;
+      publish(): Promise<{ published: boolean; unchanged: boolean; snapshot: { revision: string } }>;
+      restore(): Promise<{ snapshot: { revision: string } }>;
+      disconnect(): Promise<void>;
+      publishExtension(name: string): Promise<{ package: { name: string; version: string; sha256: string }; duplicate?: boolean }>;
+    };
+  }
+}
+
+const text = {
+  zh: { title: '设备与同步', connected: '已连接', disconnected: '未连接', server: '服务器地址', bootstrap: '连接码', device: '设备名称', connect: '连接服务器', publish: '同步到服务器', restore: '恢复服务器数据', disconnect: '断开连接', loading: '正在读取同步状态…', unsupported: '当前运行环境不支持桌面同步。', needsRestore: '服务器已有共享数据。恢复到这台电脑后才能上传。', pending: '有尚未确认的上传', synced: '最后同步', revision: '当前版本', okConnect: '设备已连接。', okPublish: '同步版本已发布。', okRestore: '服务器数据已恢复；本机旧数据保存在备份目录。', okDisconnect: '设备已断开。', failed: '操作失败', invalid: '请填写有效的服务器地址、连接码和设备名称。' },
+  en: { title: 'Devices and sync', connected: 'Connected', disconnected: 'Not connected', server: 'Server URL', bootstrap: 'Pairing code', device: 'Device name', connect: 'Connect server', publish: 'Sync to server', restore: 'Restore server data', disconnect: 'Disconnect', loading: 'Reading sync status…', unsupported: 'Desktop sync is unavailable in this environment.', needsRestore: 'Shared data already exists on the server. Restore it before uploading.', pending: 'An upload is awaiting confirmation', synced: 'Last sync', revision: 'Current revision', okConnect: 'Device connected.', okPublish: 'Sync revision published.', okRestore: 'Server data restored. Previous local data remains in a backup directory.', okDisconnect: 'Device disconnected.', failed: 'Operation failed', invalid: 'Enter a valid server URL, pairing code, and device name.' },
+  'zh-Hant': { title: '裝置與同步', connected: '已連線', disconnected: '未連線', server: '伺服器位址', bootstrap: '註冊權杖', device: '裝置名稱', connect: '連線伺服器', publish: '同步到伺服器', restore: '還原伺服器資料', disconnect: '中斷連線', loading: '正在讀取同步狀態…', unsupported: '目前環境不支援桌面同步。', needsRestore: '伺服器已有共享資料。請先還原到這台電腦。', pending: '有尚未確認的上傳', synced: '上次同步', revision: '目前版本', okConnect: '裝置已連線。', okPublish: '同步版本已發布。', okRestore: '伺服器資料已還原；本機舊資料保存在備份目錄。', okDisconnect: '裝置已中斷連線。', failed: '操作失敗', invalid: '請填寫有效的伺服器位址、權杖和裝置名稱。' },
+  ja: { title: 'デバイスと同期', connected: '接続済み', disconnected: '未接続', server: 'サーバー URL', bootstrap: '登録トークン', device: 'デバイス名', connect: 'サーバーに接続', publish: 'サーバーに同期', restore: 'サーバーデータを復元', disconnect: '接続を解除', loading: '同期状態を確認中…', unsupported: 'この環境ではデスクトップ同期を利用できません。', needsRestore: 'サーバーに共有データがあります。アップロード前に復元してください。', pending: '未確認のアップロードがあります', synced: '最終同期', revision: '現在のリビジョン', okConnect: 'デバイスを接続しました。', okPublish: '同期リビジョンを公開しました。', okRestore: 'サーバーデータを復元しました。以前のデータはバックアップに残っています。', okDisconnect: 'デバイスの接続を解除しました。', failed: '操作に失敗しました', invalid: '有効な URL、登録トークン、デバイス名を入力してください。' },
+  ko: { title: '기기 및 동기화', connected: '연결됨', disconnected: '연결되지 않음', server: '서버 URL', bootstrap: '등록 토큰', device: '기기 이름', connect: '서버 연결', publish: '서버에 동기화', restore: '서버 데이터 복원', disconnect: '연결 해제', loading: '동기화 상태 확인 중…', unsupported: '이 환경에서는 데스크톱 동기화를 사용할 수 없습니다.', needsRestore: '서버에 공유 데이터가 있습니다. 업로드 전에 복원하세요.', pending: '확인되지 않은 업로드가 있습니다', synced: '마지막 동기화', revision: '현재 리비전', okConnect: '기기가 연결되었습니다.', okPublish: '동기화 리비전을 게시했습니다.', okRestore: '서버 데이터를 복원했습니다. 이전 데이터는 백업에 보관됩니다.', okDisconnect: '기기 연결을 해제했습니다.', failed: '작업 실패', invalid: '올바른 URL, 등록 토큰, 기기 이름을 입력하세요.' },
+  fr: { title: 'Appareils et synchronisation', connected: 'Connecté', disconnected: 'Déconnecté', server: 'URL du serveur', bootstrap: 'Jeton d’inscription', device: 'Nom de l’appareil', connect: 'Connecter le serveur', publish: 'Synchroniser vers le serveur', restore: 'Restaurer les données du serveur', disconnect: 'Déconnecter', loading: 'Lecture de l’état de synchronisation…', unsupported: 'La synchronisation de bureau est indisponible dans cet environnement.', needsRestore: 'Des données partagées existent sur le serveur. Restaurez-les avant tout envoi.', pending: 'Un envoi attend confirmation', synced: 'Dernière synchronisation', revision: 'Révision actuelle', okConnect: 'Appareil connecté.', okPublish: 'Révision publiée.', okRestore: 'Données restaurées. Les anciennes données locales restent dans une sauvegarde.', okDisconnect: 'Appareil déconnecté.', failed: 'Échec de l’opération', invalid: 'Saisissez une URL, un jeton et un nom d’appareil valides.' },
+  de: { title: 'Geräte und Synchronisierung', connected: 'Verbunden', disconnected: 'Nicht verbunden', server: 'Server-URL', bootstrap: 'Registrierungstoken', device: 'Gerätename', connect: 'Server verbinden', publish: 'Mit Server synchronisieren', restore: 'Serverdaten wiederherstellen', disconnect: 'Verbindung trennen', loading: 'Synchronisierungsstatus wird geladen…', unsupported: 'Desktop-Synchronisierung ist in dieser Umgebung nicht verfügbar.', needsRestore: 'Auf dem Server sind gemeinsame Daten vorhanden. Vor dem Hochladen wiederherstellen.', pending: 'Ein Upload wartet auf Bestätigung', synced: 'Letzte Synchronisierung', revision: 'Aktuelle Revision', okConnect: 'Gerät verbunden.', okPublish: 'Synchronisierungsrevision veröffentlicht.', okRestore: 'Serverdaten wiederhergestellt. Lokale Daten bleiben als Sicherung erhalten.', okDisconnect: 'Gerät getrennt.', failed: 'Vorgang fehlgeschlagen', invalid: 'Gültige Server-URL, Token und Gerätenamen eingeben.' },
+  'es-419': { title: 'Dispositivos y sincronización', connected: 'Conectado', disconnected: 'Sin conexión', server: 'URL del servidor', bootstrap: 'Token de registro', device: 'Nombre del dispositivo', connect: 'Conectar servidor', publish: 'Sincronizar con el servidor', restore: 'Restaurar datos del servidor', disconnect: 'Desconectar', loading: 'Consultando estado de sincronización…', unsupported: 'La sincronización de escritorio no está disponible en este entorno.', needsRestore: 'Ya hay datos compartidos en el servidor. Restáuralos antes de subir.', pending: 'Hay una carga pendiente de confirmación', synced: 'Última sincronización', revision: 'Revisión actual', okConnect: 'Dispositivo conectado.', okPublish: 'Revisión sincronizada.', okRestore: 'Datos restaurados. Los datos locales anteriores siguen en una copia de seguridad.', okDisconnect: 'Dispositivo desconectado.', failed: 'Error en la operación', invalid: 'Escribe una URL, un token y un nombre de dispositivo válidos.' },
+  'pt-BR': { title: 'Dispositivos e sincronização', connected: 'Conectado', disconnected: 'Desconectado', server: 'URL do servidor', bootstrap: 'Token de cadastro', device: 'Nome do dispositivo', connect: 'Conectar servidor', publish: 'Sincronizar com o servidor', restore: 'Restaurar dados do servidor', disconnect: 'Desconectar', loading: 'Consultando o estado da sincronização…', unsupported: 'A sincronização do desktop não está disponível neste ambiente.', needsRestore: 'Há dados compartilhados no servidor. Restaure antes de enviar.', pending: 'Há um envio aguardando confirmação', synced: 'Última sincronização', revision: 'Revisão atual', okConnect: 'Dispositivo conectado.', okPublish: 'Revisão publicada.', okRestore: 'Dados restaurados. Os dados locais anteriores permanecem em um backup.', okDisconnect: 'Dispositivo desconectado.', failed: 'Falha na operação', invalid: 'Informe uma URL, um token e um nome de dispositivo válidos.' },
+  it: { title: 'Dispositivi e sincronizzazione', connected: 'Connesso', disconnected: 'Non connesso', server: 'URL del server', bootstrap: 'Token di registrazione', device: 'Nome del dispositivo', connect: 'Connetti server', publish: 'Sincronizza sul server', restore: 'Ripristina dati dal server', disconnect: 'Disconnetti', loading: 'Lettura dello stato di sincronizzazione…', unsupported: 'La sincronizzazione desktop non è disponibile in questo ambiente.', needsRestore: 'Sul server sono presenti dati condivisi. Ripristinali prima di caricare.', pending: 'Un caricamento attende conferma', synced: 'Ultima sincronizzazione', revision: 'Revisione attuale', okConnect: 'Dispositivo connesso.', okPublish: 'Revisione pubblicata.', okRestore: 'Dati ripristinati. I dati locali precedenti restano in un backup.', okDisconnect: 'Dispositivo disconnesso.', failed: 'Operazione non riuscita', invalid: 'Inserisci URL, token e nome dispositivo validi.' },
+  ru: { title: 'Устройства и синхронизация', connected: 'Подключено', disconnected: 'Не подключено', server: 'Адрес сервера', bootstrap: 'Токен регистрации', device: 'Имя устройства', connect: 'Подключить сервер', publish: 'Синхронизировать с сервером', restore: 'Восстановить данные сервера', disconnect: 'Отключить', loading: 'Загрузка состояния синхронизации…', unsupported: 'Синхронизация с компьютером недоступна в этой среде.', needsRestore: 'На сервере есть общие данные. Восстановите их перед загрузкой.', pending: 'Загрузка ожидает подтверждения', synced: 'Последняя синхронизация', revision: 'Текущая версия', okConnect: 'Устройство подключено.', okPublish: 'Версия синхронизации опубликована.', okRestore: 'Данные восстановлены. Прежние локальные данные сохранены в резервной копии.', okDisconnect: 'Устройство отключено.', failed: 'Не удалось выполнить операцию', invalid: 'Укажите правильный адрес сервера, токен и имя устройства.' },
+} as const;
+
+const S = text[LANGUAGE];
+const pairingText = {
+  zh: { code: '连接码', invalid: '请填写有效的服务器地址、连接码和设备名称。' },
+  en: { code: 'Pairing code', invalid: 'Enter a valid server URL, pairing code, and device name.' },
+  'zh-Hant': { code: '連線碼', invalid: '請填寫有效的伺服器位址、連線碼和裝置名稱。' },
+  ja: { code: 'ペアリングコード', invalid: '有効なサーバー URL、ペアリングコード、デバイス名を入力してください。' },
+  ko: { code: '페어링 코드', invalid: '올바른 서버 URL, 페어링 코드, 기기 이름을 입력하세요.' },
+  fr: { code: 'Code de jumelage', invalid: 'Saisissez une URL de serveur, un code et un nom d’appareil valides.' },
+  de: { code: 'Kopplungscode', invalid: 'Gültige Server-URL, Kopplungscode und Gerätenamen eingeben.' },
+  'es-419': { code: 'Código de vinculación', invalid: 'Escribe una URL de servidor, un código y un nombre de dispositivo válidos.' },
+  'pt-BR': { code: 'Código de pareamento', invalid: 'Informe uma URL de servidor, código e nome de dispositivo válidos.' },
+  it: { code: 'Codice di associazione', invalid: 'Inserisci URL del server, codice e nome dispositivo validi.' },
+  ru: { code: 'Код подключения', invalid: 'Укажите правильный адрес сервера, код и имя устройства.' },
+} as const;
+const P = pairingText[LANGUAGE];
+const syncCheckText = {
+  zh: { check: '检查服务器', latest: '服务器数据已是最新。', updated: '服务器数据已更新。恢复到这台电脑后才能上传。' },
+  en: { check: 'Check server', latest: 'Server data is up to date.', updated: 'Server data has changed. Restore it before uploading from this computer.' },
+  'zh-Hant': { check: '檢查伺服器', latest: '伺服器資料已是最新。', updated: '伺服器資料已更新。請先還原到這台電腦，再上傳。' },
+  ja: { check: 'サーバーを確認', latest: 'サーバーデータは最新です。', updated: 'サーバーデータが更新されました。アップロード前に復元してください。' },
+  ko: { check: '서버 확인', latest: '서버 데이터가 최신입니다.', updated: '서버 데이터가 업데이트되었습니다. 업로드 전에 복원하세요.' },
+  fr: { check: 'Vérifier le serveur', latest: 'Les données du serveur sont à jour.', updated: 'Les données du serveur ont changé. Restaurez-les avant tout envoi.' },
+  de: { check: 'Server prüfen', latest: 'Die Serverdaten sind aktuell.', updated: 'Die Serverdaten wurden geändert. Stellen Sie sie vor dem Hochladen wieder her.' },
+  'es-419': { check: 'Revisar servidor', latest: 'Los datos del servidor están actualizados.', updated: 'Los datos del servidor cambiaron. Restáuralos antes de subir desde este equipo.' },
+  'pt-BR': { check: 'Verificar servidor', latest: 'Os dados do servidor estão atualizados.', updated: 'Os dados do servidor mudaram. Restaure-os antes de enviar deste computador.' },
+  it: { check: 'Controlla server', latest: 'I dati del server sono aggiornati.', updated: 'I dati del server sono cambiati. Ripristinali prima di caricare da questo computer.' },
+  ru: { check: 'Проверить сервер', latest: 'Данные на сервере актуальны.', updated: 'Данные на сервере изменились. Восстановите их перед отправкой с этого компьютера.' },
+} as const;
+const C = syncCheckText[LANGUAGE];
+const syncNowLabel = ({ zh: '立即同步', en: 'Sync now', 'zh-Hant': '立即同步', ja: '今すぐ同期', ko: '지금 동기화', fr: 'Synchroniser', de: 'Jetzt synchronisieren', 'es-419': 'Sincronizar ahora', 'pt-BR': 'Sincronizar agora', it: 'Sincronizza ora', ru: 'Синхронизировать' } as const)[LANGUAGE];
+const syncResultText = {
+  zh: { done: '同步完成。', offline: '服务器暂时无法连接，待同步内容已保留。', conflict: '检测到同步冲突，本机修改仍在队列中。', restart: '共享配置已更新，重启 Core 后生效。' },
+  en: { done: 'Sync completed.', offline: 'Server unavailable; pending changes were kept.', conflict: 'A sync conflict was detected; the local change remains queued.', restart: 'Shared config changed and takes effect after Core restarts.' },
+  'zh-Hant': { done: '同步完成。', offline: '伺服器暫時無法連線，待同步內容已保留。', conflict: '偵測到同步衝突，本機修改仍在佇列中。', restart: '共享設定已更新，重新啟動 Core 後生效。' },
+  ja: { done: '同期が完了しました。', offline: 'サーバーに接続できません。保留中の変更は保存されています。', conflict: '同期の競合が発生しました。ローカルの変更はキューに残っています。', restart: '共有設定は Core の再起動後に反映されます。' },
+  ko: { done: '동기화가 완료되었습니다.', offline: '서버에 연결할 수 없습니다. 대기 중인 변경 사항은 보존됩니다.', conflict: '동기화 충돌이 감지되었습니다. 로컬 변경 사항은 대기열에 남아 있습니다.', restart: '공유 설정은 Core를 다시 시작한 후 적용됩니다.' },
+  fr: { done: 'Synchronisation terminée.', offline: 'Serveur indisponible ; les modifications en attente sont conservées.', conflict: 'Conflit détecté ; la modification locale reste dans la file.', restart: 'La configuration partagée sera appliquée au redémarrage de Core.' },
+  de: { done: 'Synchronisierung abgeschlossen.', offline: 'Server nicht verfügbar; ausstehende Änderungen bleiben erhalten.', conflict: 'Konflikt erkannt; die lokale Änderung bleibt in der Warteschlange.', restart: 'Gemeinsame Einstellungen gelten nach dem Neustart von Core.' },
+  'es-419': { done: 'Sincronización completa.', offline: 'Servidor no disponible; se conservaron los cambios pendientes.', conflict: 'Se detectó un conflicto; el cambio local sigue en la cola.', restart: 'La configuración compartida se aplica al reiniciar Core.' },
+  'pt-BR': { done: 'Sincronização concluída.', offline: 'Servidor indisponível; as alterações pendentes foram preservadas.', conflict: 'Conflito detectado; a alteração local continua na fila.', restart: 'A configuração compartilhada será aplicada após reiniciar o Core.' },
+  it: { done: 'Sincronizzazione completata.', offline: 'Server non disponibile; le modifiche in attesa sono state conservate.', conflict: 'Conflitto rilevato; la modifica locale resta in coda.', restart: 'La configurazione condivisa sarà applicata al riavvio di Core.' },
+  ru: { done: 'Синхронизация завершена.', offline: 'Сервер недоступен; ожидающие изменения сохранены.', conflict: 'Обнаружен конфликт; локальное изменение осталось в очереди.', restart: 'Общие настройки применятся после перезапуска Core.' },
+} as const;
+const R = syncResultText[LANGUAGE];
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+async function mount({ root, signal }: PageContext): Promise<void> {
+  root.classList.add('sync-page');
+  const heading = root.ownerDocument.createElement('h1');
+  heading.textContent = S.title;
+  const status = root.ownerDocument.createElement('p');
+  status.setAttribute('role', 'status');
+  status.textContent = S.loading;
+  const content = root.ownerDocument.createElement('div');
+  content.className = 'sync-content';
+  root.append(heading, status, content);
+  const bridge = root.ownerDocument.defaultView?.coopanionSync;
+  if (!bridge) { status.textContent = S.unsupported; return; }
+
+  const field = (labelText: string, type: string, autocomplete: string) => {
+    const label = root.ownerDocument.createElement('label');
+    label.className = 'sync-field';
+    const caption = root.ownerDocument.createElement('span');
+    caption.textContent = labelText;
+    const input = root.ownerDocument.createElement('input');
+    input.type = type;
+    input.setAttribute('autocomplete', autocomplete);
+    input.required = true;
+    label.append(caption, input);
+    return { label, input };
+  };
+  const button = (caption: string, action: () => Promise<void>, danger = false) => {
+    const el = root.ownerDocument.createElement('button');
+    el.type = 'button';
+    el.textContent = caption;
+    el.className = danger ? 'sync-action sync-action-danger' : 'sync-action';
+    el.addEventListener('click', () => { void action(); }, { signal });
+    return el;
+  };
+  const render = (value: SyncStatus) => {
+    content.replaceChildren();
+    status.textContent = value.connected ? S.connected : S.disconnected;
+    if (!value.connected) {
+      const server = field(S.server, 'url', 'url');
+      server.input.placeholder = 'https://desk-share.axxdww.top';
+      const token = field(P.code, 'text', 'one-time-code');
+      const device = field(S.device, 'text', 'organization-title');
+      device.input.value = root.ownerDocument.defaultView?.navigator.platform || 'Desktop';
+      const form = root.ownerDocument.createElement('form');
+      form.append(server.label, token.label, device.label);
+      const connect = button(S.connect, async () => {
+        if (!server.input.value.trim() || !token.input.value.trim() || !device.input.value.trim()) { status.textContent = P.invalid; return; }
+        await perform(async () => render(await bridge.connect({ serverUrl: server.input.value.trim(), pairingCode: token.input.value, deviceName: device.input.value.trim() })), S.okConnect);
+      });
+      form.addEventListener('submit', (event) => { event.preventDefault(); connect.click(); }, { signal });
+      form.append(connect);
+      content.append(form);
+      return;
+    }
+    const detail = root.ownerDocument.createElement('dl');
+    const rows: Array<[string, string]> = [[S.server, value.serverUrl ?? ''], [S.device, value.deviceName ?? ''], [S.revision, value.baseRevision ?? '—'], [S.synced, value.lastSyncedAt ?? '—']];
+    for (const [name, current] of rows) {
+      const term = root.ownerDocument.createElement('dt'); term.textContent = name;
+      const description = root.ownerDocument.createElement('dd'); description.textContent = current;
+      detail.append(term, description);
+    }
+    content.append(detail);
+    content.append(button(syncNowLabel, async () => perform(async () => {
+      const result = await bridge.syncNow();
+      status.textContent = result.offline ? R.offline : result.conflict || result.pending ? R.conflict : result.restartRequired ? R.restart : R.done;
+      render(await bridge.status());
+      status.textContent = result.offline ? R.offline : result.conflict || result.pending ? R.conflict : result.restartRequired ? R.restart : R.done;
+    }, R.done)));
+    if (value.needsRestore) {
+      const notice = root.ownerDocument.createElement('p'); notice.className = 'sync-notice'; notice.textContent = C.updated; content.append(notice);
+      content.append(button(S.restore, async () => perform(async () => { await bridge.restore(); render(await bridge.status()); }, S.okRestore)));
+    } else {
+      content.append(button(C.check, async () => perform(async () => render(await bridge.checkRemote()), C.latest)));
+      if (value.pendingUpload) { const pending = root.ownerDocument.createElement('p'); pending.className = 'sync-notice'; pending.textContent = S.pending; content.append(pending); }
+      const actions = root.ownerDocument.createElement('div'); actions.className = 'sync-actions';
+      actions.append(button(S.publish, async () => perform(async () => { await bridge.publish(); render(await bridge.status()); }, S.okPublish)));
+      content.append(actions);
+    }
+    content.append(button(S.disconnect, async () => perform(async () => { await bridge.disconnect(); render(await bridge.status()); }, S.okDisconnect), true));
+  };
+  const perform = async (run: () => Promise<void>, success: string) => {
+    status.textContent = S.loading;
+    for (const control of content.querySelectorAll('button,input')) (control as HTMLButtonElement | HTMLInputElement).disabled = true;
+    try { await run(); if (!status.textContent || status.textContent === S.loading) status.textContent = success; }
+    catch (error) { status.textContent = `${S.failed}: ${errorText(error)}`; }
+  };
+  try { render(await bridge.status()); }
+  catch (error) { if (!signal.aborted) status.textContent = `${S.failed}: ${errorText(error)}`; }
+}
+
+export const syncPage: Page = { route: 'sync', label: S.title, icon: 'globe', mount };

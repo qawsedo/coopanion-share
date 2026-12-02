@@ -1,0 +1,35 @@
+.backup-page {
+  width: min(100%, 920px);
+  flex: 1 1 auto;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 24px;
+  color: var(--foreground);
+}
+
+.backup-page h1 { margin: 0 0 12px; font-size: 20px; font-weight: 650; }
+.backup-page h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+.backup-page > section { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border); }
+.backup-settings { display: grid; grid-template-columns: minmax(150px, 1fr) repeat(3, minmax(90px, 140px)); align-items: end; gap: 12px; }
+.backup-field { display: grid; gap: 6px; color: var(--muted-foreground); font-size: 13px; }
+.backup-field input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--foreground); font: inherit; }
+.backup-toggle { display: flex; align-items: center; gap: 8px; min-height: 38px; }
+.backup-settings > button { justify-self: start; }
+.backup-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.backup-table td { padding: 10px 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; vertical-align: middle; }
+.backup-table td:nth-child(1) { width: 30%; }
+.backup-table td:nth-child(2) { width: 32%; color: var(--muted-foreground); font-family: var(--font-mono); font-size: 12px; }
+.backup-table td:nth-child(3) { width: 12%; }
+.backup-table td:nth-child(4) { width: 26%; }
+.backup-jobs { display: grid; gap: 8px; padding: 0; list-style: none; }
+.backup-jobs li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 9px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+
+@media (max-width: 700px) {
+  .backup-page { padding: 16px; }
+  .backup-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .backup-toggle { grid-column: 1 / -1; }
+  .backup-table, .backup-table tbody, .backup-table tr, .backup-table td { display: block; width: auto; }
+  .backup-table tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .backup-table td { padding: 4px 0; border: 0; }
+  .backup-table td:nth-child(2) { overflow-wrap: anywhere; }
+}

@@ -58,7 +58,17 @@ async function mount(ctx: PageContext): Promise<void> {
   /* ---------- heading ---------- */
   const guide = ui.button(S.guide, { size: 'sm', onClick: () => { void invokePanel(PET_PAGE, 'pet', 'guide', [], opts).catch((err) => problem(guide, errText(err))); } });
   guide.title = S.guideHint;
-  root.append(intro(ui, S.nav, { actions: [guide] }));
+  const download = ui.button(S.downloadWindows, { size: 'sm', onClick: () => { window.location.assign('/downloads/windows-x64'); } });
+  download.hidden = true;
+  root.append(intro(ui, S.nav, { actions: [download, guide] }));
+  void fetch('/api/v1/downloads/windows-x64', { cache: 'no-store', signal })
+    .then(async (response) => response.ok ? response.json() as Promise<{ available?: boolean; version?: string }> : null)
+    .then((result) => {
+      if (!result?.available) return;
+      download.title = `Coopanion ${result.version ?? ''}`.trim();
+      download.hidden = false;
+    })
+    .catch(() => {});
 
   /* ---------- model ---------- */
   // one view: the service in use on the first row with its test button, the others below it; a pick fills
@@ -197,13 +207,22 @@ async function mount(ctx: PageContext): Promise<void> {
   const pet = ui.sheet({ title: S.petTitle });
   const petPill = ui.pill('—', 'off');
   pet.el.querySelector(':scope > h3')?.append(petPill);
+  const remotePet = ctx.capabilities['sync-account'] === true && ctx.capabilities['sync-agent'] !== true;
   const preview = ui.h('iframe', 'home-petframe');
+  preview.hidden = remotePet;
   const reveal = revealWhenPainted(preview, signal);
   preview.title = S.petTitle;
   const petLine = ui.rowbar();
   petLine.classList.add('home-petactions');
   const hidePet = ui.button(S.hidePet, { size: 'sm' });
   const showPet = ui.button(S.showPet, { size: 'sm' });
+  if (remotePet) {
+    const unavailable = ui.msgline(S.remotePetUnavailable);
+    unavailable.setAttribute('role', 'status');
+    hidePet.disabled = true;
+    showPet.disabled = true;
+    pet.body.append(unavailable);
+  }
   const dress = ui.button(S.dress, { size: 'sm', variant: 'primary' });
   petLine.append(ui.h('span', 'grow'), hidePet, showPet, dress);
   pet.body.append(preview, petLine);
@@ -307,6 +326,11 @@ async function mount(ctx: PageContext): Promise<void> {
   /* pet */
   let petState: PetState | null = null;
   const refreshPet = async () => {
+    if (remotePet) {
+      petPill.textContent = S.petHidden;
+      petPill.className = 'pill off';
+      return;
+    }
     try {
       petState = await invokePanel<PetState>(PET_PAGE, 'pet', 'state', [], opts);
     } catch { petState = null; }

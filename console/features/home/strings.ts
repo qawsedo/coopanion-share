@@ -11,6 +11,7 @@ import { S as ru } from './strings.ru.ts';
 
 const zh = {
   nav: '开始',
+  downloadWindows: '下载 Windows 版',
   modelTitle: '连接模型',
   modelNeed: (first: string) => `选择一家模型服务并填写 API Key。不确定时选择 ${first}。`,
   more: '更多',
@@ -32,6 +33,7 @@ const zh = {
   petTitle: '我的桌宠',
   petShown: '在桌面上',
   petHidden: '已隐藏',
+  remotePetUnavailable: '此网页没有已连接的桌面端',
   showPet: '在桌面显示',
   dress: '装扮',
   guide: '使用向导',
@@ -45,6 +47,7 @@ const zh = {
 
 export const en: typeof zh = {
   nav: 'Start',
+  downloadWindows: 'Download for Windows',
   modelTitle: 'Connect a model',
   modelNeed: (first: string) => `Pick a model service and enter its API Key. ${first} if unsure.`,
   more: 'More',
@@ -66,6 +69,7 @@ export const en: typeof zh = {
   petTitle: 'My desktop pet',
   petShown: 'On the desktop',
   petHidden: 'Hidden',
+  remotePetUnavailable: 'No desktop is connected to this browser',
   showPet: 'Show on desktop',
   dress: 'Dress up',
   guide: 'Guide',
