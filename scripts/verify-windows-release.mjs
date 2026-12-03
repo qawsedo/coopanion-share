@@ -16,7 +16,7 @@ const result = verifyArtifact(installer, manifest);
 if (result.version !== version || manifest.buildCommit !== commit) throw new Error('release tag, manifest and source commit differ');
 const executable = readFileSync(join(root, 'dist', 'win-unpacked', 'Coopanion.exe'));
 if (!isWindowsX64Pe(executable)) throw new Error('packed application is not Windows x64');
-const updateInfo = readFileSync(join(root, 'dist', 'latest-share.yml'), 'utf8');
+const updateInfo = readFileSync(join(root, 'dist', 'share.yml'), 'utf8');
 const metadataVersion = updateInfo.split(/\r?\n/u).find(line => line.startsWith('version:'))?.slice('version:'.length).trim();
 const metadataSha512 = updateInfo.split(/\r?\n/u).find(line => line.startsWith('sha512:'))?.slice('sha512:'.length).trim();
 const installerSha512 = createHash('sha512').update(readFileSync(installer)).digest('base64');
