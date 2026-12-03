@@ -36,7 +36,10 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const OUT = join(ROOT, 'build', 'app');
 const run = (cmd: string, args: string[], cwd: string) => {
   const r = spawnSync(cmd, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
-  if (r.status !== 0) process.exit(r.status ?? 1);
+  if (r.status !== 0) {
+    console.error(`${cmd} failed${r.status === null ? `: ${r.error?.message ?? r.signal}` : ` with exit code ${r.status}`}`);
+    process.exit(r.status !== null && r.status >= 0 && r.status <= 255 ? r.status : 1);
+  }
 };
 
 const ARCH = process.env.PACK_ARCH || process.arch;

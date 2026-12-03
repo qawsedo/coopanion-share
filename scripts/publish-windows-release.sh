@@ -14,25 +14,45 @@ file="Coopanion-Setup-${version}.exe"
 staged="${root}/.incoming-${version}-${run_id}"
 previous="${root}/.previous"
 mkdir -p "$root" "$previous" "$staged"
+timestamp=''
+rollback_required=false
+restore_previous() {
+  local marker="${previous}/latest"
+  if [[ -s "$marker" ]]; then
+    local failed_timestamp old_manifest old_file pointer
+    failed_timestamp="$(<"$marker")"
+    [[ "$failed_timestamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
+    old_manifest="${previous}/manifest-${failed_timestamp}.json"
+    if [[ -s "$old_manifest" ]]; then
+      old_file="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fileName"])' "$old_manifest")"
+      test -s "${previous}/${old_file}-${failed_timestamp}"
+      install -m 0644 "${previous}/${old_file}-${failed_timestamp}" "${root}/${old_file}"
+      install -m 0644 "$old_manifest" "${root}/manifest.json"
+    else
+      rm -f "${root}/${file}" "${root}/manifest.json"
+    fi
+    pointer="${previous}/pointer-${failed_timestamp}"
+    if [[ -s "$pointer" ]]; then mv -f "$pointer" "$marker"; else rm -f "$marker"; fi
+  else
+    rm -f "${root}/${file}" "${root}/manifest.json"
+  fi
+}
+restore_on_failure() {
+  local status=$?
+  if [[ "$status" -ne 0 && "$rollback_required" == true ]]; then
+    trap - EXIT
+    if ! restore_previous; then echo 'release rollback failed' >&2; fi
+    exit "$status"
+  fi
+}
+trap restore_on_failure EXIT
 if [[ "$action" == cleanup ]]; then
   rm -rf "$staged" "$source"
   rm -f "/tmp/publish-windows-release-${run_id}.sh"
   exit 0
 fi
 if [[ "$action" == rollback ]]; then
-  marker="${previous}/latest"
-  if [[ -s "$marker" ]]; then
-    timestamp="$(<"$marker")"
-    [[ "$timestamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
-    old_manifest="${previous}/manifest-${timestamp}.json"
-    old_file="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fileName"])' "$old_manifest")"
-    install -m 0644 "${previous}/${old_file}-${timestamp}" "${root}/${old_file}"
-    install -m 0644 "$old_manifest" "${root}/manifest.json"
-    pointer="${previous}/pointer-${timestamp}"
-    if [[ -s "$pointer" ]]; then mv -f "$pointer" "$marker"; else rm -f "$marker"; fi
-  else
-    rm -f "${root}/Coopanion-Setup-${version}.exe" "${root}/manifest.json"
-  fi
+  restore_previous
   curl --fail --silent --show-error --max-time 20 https://desk-share.axxdww.top/healthz >/dev/null
   exit 0
 fi
@@ -61,6 +81,7 @@ if [[ -s "${root}/manifest.json" ]]; then
 fi
 printf '%s\n' "$timestamp" > "${previous}/latest.next"
 mv -f "${previous}/latest.next" "${previous}/latest"
+rollback_required=true
 install -m 0644 "${source}/${file}" "${staged}/${file}"
 install -m 0644 "${source}/manifest.json" "${staged}/manifest.json"
 mv -f "${staged}/${file}" "${root}/${file}"
@@ -68,12 +89,6 @@ mv -f "${staged}/manifest.json" "${root}/manifest.json"
 
 if ! curl --fail --silent --show-error --max-time 20 https://desk-share.axxdww.top/healthz >/dev/null \
   || ! curl --fail --silent --show-error --max-time 20 https://desk-share.axxdww.top/ | grep -q 'Coopanion'; then
-  if [[ -s "${previous}/manifest-${timestamp}.json" ]]; then
-    old_file="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fileName"])' "${previous}/manifest-${timestamp}.json")"
-    cp "${previous}/${old_file}-${timestamp}" "${root}/${old_file}"
-    cp "${previous}/manifest-${timestamp}.json" "${root}/manifest.json"
-  else
-    rm -f "${root}/${file}" "${root}/manifest.json"
-  fi
   exit 1
 fi
+rollback_required=false
