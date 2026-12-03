@@ -5,6 +5,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: { alias: [{ find: /^cortico\//, replacement: fileURLToPath(new URL('./vendor/cortico/src/', import.meta.url)) }] },
   test: {
+    setupFiles: ['tests/setup/scratch.ts'],
     include: ['packages/cortico-world-desktop-pet/tests/**/*.test.ts'],
     exclude: ['**/tests/cua/e2e/**', '**/node_modules/**'],
     env: { CORTICO_LANGUAGE: 'zh' },
