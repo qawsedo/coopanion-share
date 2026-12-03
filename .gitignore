@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 scratch/
+.worktrees/
 *.log
 sync-server/data/
 sync-server/core-data/
