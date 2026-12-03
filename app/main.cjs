@@ -38,7 +38,7 @@
  * system's, handed to the Core as `COOPANION_SYSTEM_LANGUAGE`. The settings window's preload keeps the
  * console in the app language (`settings-preload.cjs`).
  */
-const { app, crashReporter, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, safeStorage, screen, session, shell } = require('electron');
+const { app, crashReporter, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, net, safeStorage, screen, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const http = require('node:http');
 const { Readable } = require('node:stream');
@@ -318,10 +318,12 @@ const { createExtensionAgent } = require('./sync/extension-agent.cjs');
 const { createSyncClient } = require('./sync/client.cjs');
 const changeQueue = createChangeQueue({ filePath: join(DATA, 'sync-local', 'changes.bin'), safeStorage });
 const syncDeviceStore = createDeviceStore({ filePath: join(DATA, 'sync-local', 'connection.bin'), safeStorage });
+const syncFetch = (url, options) => net.fetch(url, options);
 const syncManager = createDesktopSyncManager({
   dataDir: DATA,
   store: syncDeviceStore,
   changeQueue,
+  fetcher: syncFetch,
   withCoreStopped: async (run) => {
     const resume = ['running', 'starting', 'restarting'].includes(core.state);
     try {
@@ -341,12 +343,13 @@ const extensionPublisher = createExtensionPublisher({
   publish: async ({ name, version, source, archive, idempotencyKey }) => {
     const current = syncDeviceStore.read();
     if (!current) throw new Error('sync_device_not_connected');
-    return createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token }).publishExtension({ name, version, source, archive, idempotencyKey });
+    return createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher: syncFetch }).publishExtension({ name, version, source, archive, idempotencyKey });
   },
 });
 const extensionAgent = createExtensionAgent({
   extensionsDir: join(DATA, 'extensions'),
   stateFile: join(DATA, 'home', 'companion', 'sync', 'extensions.json'),
+  fetcher: syncFetch,
   installer: async ({ directory }) => {
     const origin = coreOrigin();
     if (!origin) throw new Error('core_not_ready');
