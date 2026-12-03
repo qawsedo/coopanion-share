@@ -1,4 +1,4 @@
-<!-- Owner: app/main.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, sync-server/server.mjs, core/companion.ts, console/index.ts. -->
+<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, console/index.ts, console/features/release.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Pal-AI-Lab/Coopanion/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Pal-AI-Lab/Coopanion?color=00a870"></a>
-  <a href="https://github.com/Pal-AI-Lab/Coopanion/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Pal-AI-Lab/Coopanion/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/qawsedo/coopanion-share/releases"><img alt="Release" src="https://img.shields.io/github/v/release/qawsedo/coopanion-share?include_prereleases&color=00a870"></a>
+  <a href="https://github.com/qawsedo/coopanion-share/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/qawsedo/coopanion-share/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-1f6feb">
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-1f6feb">
   <img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-1f6feb">
@@ -28,7 +28,7 @@
   <a href="#费用与隐私">费用与隐私</a> ｜
   <a href="#常见问题">常见问题</a> ｜
   <a href="#社区">社区</a> ｜
-  <a href="https://github.com/Pal-AI-Lab/Coopanion/releases">更新记录</a> ｜
+  <a href="https://github.com/qawsedo/coopanion-share/releases">更新记录</a> ｜
   <a href="docs/DEVELOPMENT.md">参与开发</a>
 </p>
 
@@ -51,7 +51,7 @@ Coopanion 是一只住在屏幕底边的桌宠，名叫 Coo。它在底边走来
 - 在「World 扩展 → 扩展市场」装 World，比如 QQ 机器人、画室和小游戏。
 - 可以把 Coo 和气泡导出成 OBS 的「浏览器」来源，背景透明，直播时能叠在画面上。
 
-每个版本改了什么，见 [Releases](https://github.com/Pal-AI-Lab/Coopanion/releases)。
+每个版本改了什么，见 [Releases](https://github.com/qawsedo/coopanion-share/releases)。
 
 ## 安装
 
@@ -64,15 +64,15 @@ Coopanion 是一只住在屏幕底边的桌宠，名叫 Coo。它在底边走来
 
 ### Windows
 
-- **安装包**：从[最新发布](https://github.com/Pal-AI-Lab/Coopanion/releases/latest)下载 `Coopanion-Setup-版本号.exe` 并运行。Arm 处理器的电脑下载 `Coopanion-Setup-版本号-arm64.exe`。安装包没有数字签名，Windows 可能提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。默认装在 `%LOCALAPPDATA%\Programs\Coopanion`，程序和数据都在这个目录里。别装进 Program Files 这类要管理员权限的目录，Coopanion 在那里写不了数据，会提示后退出。从桌面快捷方式启动。如果安装后没有生成快捷方式，直接运行安装目录里的 `Coopanion.exe`。
+- **安装包**：从[Releases](https://github.com/qawsedo/coopanion-share/releases)下载 `Coopanion-Setup-版本号.exe` 并运行。此仓库目前发布 Windows x64 版本；Arm 电脑可通过 Windows 模拟运行。安装包没有数字签名，Windows 可能提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。默认装在 `%LOCALAPPDATA%\Programs\Coopanion`，程序和数据都在这个目录里。别装进 Program Files 这类要管理员权限的目录，Coopanion 在那里写不了数据，会提示后退出。从桌面快捷方式启动。如果安装后没有生成快捷方式，直接运行安装目录里的 `Coopanion.exe`。
 - **一行命令**：在 PowerShell 里运行
 
   ```powershell
-  irm https://raw.githubusercontent.com/Pal-AI-Lab/Coopanion/main/installer/install.ps1 | iex
+  irm https://raw.githubusercontent.com/qawsedo/coopanion-share/main/installer/install.ps1 | iex
   ```
 
   脚本按处理器下载对应的安装包。如果杀毒软件拦下了图形界面的安装，脚本会保留下载好的安装包并打印路径。可以用已下载的安装包加 `/S` 静默安装，或者先把 Coopanion 加进杀毒软件的白名单再装。首次静默安装的默认目录是 `%USERPROFILE%\Coopanion`。
-- **便携版**：从[最新发布](https://github.com/Pal-AI-Lab/Coopanion/releases/latest)下载 `Coopanion-版本号-win-x64-portable.zip`（Arm 处理器下载 `…-win-arm64-portable.zip`），解压到任意文件夹，运行 `Coopanion.exe`。数据放在这个文件夹的 `data` 里。整个文件夹复制一份就是另一只 Coo，记忆和设置互不影响；安装版和便携版加起来最多同时开 5 只。便携版不会自动更新，升级时把新版解压到新文件夹，再把旧的 `data` 拷过去。
+- **便携版**：便携版可从[官方 Coopanion Releases](https://github.com/Pal-AI-Lab/Coopanion/releases)下载。解压 x64 压缩包到任意文件夹，运行 `Coopanion.exe`。数据放在这个文件夹的 `data` 里。整个文件夹复制一份就是另一只 Coo，记忆和设置互不影响；安装版和便携版加起来最多同时开 5 只。便携版不会自动更新，升级时把新版解压到新文件夹，再把旧的 `data` 拷过去。
 
 ### macOS
 
@@ -242,7 +242,7 @@ App Store 在前台时，Coo 会退到其他窗口后面，免得挡住购买时
 
 ### 更新
 
-Windows 安装版和 AppImage 会在后台下载新版本，下好后 Coo 会问你要不要重启更新；选「下次再说」，就等你退出应用时再装。不想自动更新，可以关掉「习惯 → 通用 → 自动更新」，之后不再检查和下载，已经下好的更新也不会装。
+Windows 安装版和 AppImage 会在后台下载新版本，下好后 Coo 会问你要不要重启更新；选「下次再说」，就等你退出应用时再装。不想自动更新，可以关掉「习惯 → 通用 → 自动更新」，之后不再检查和下载，已经下好的更新也不会装。此仓库的 Windows 安装版只检查 `qawsedo/coopanion-share` 的 `share` 发布。已有的官方 `0.2.27` 安装需要先从该 Releases 页面手动安装一次，之后通过更新器安装后续版本。
 
 Windows 安装器会先校验新版文件，再替换当前版本。安装中断后，在原目录重新运行完整安装包即可恢复。安装错误记录在 `data\logs\installer.log`。选择「下次再说」后，如果退出时更新失败，Coopanion 会在下次启动时显示失败的版本和日志位置。
 
@@ -290,7 +290,7 @@ node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D
 
 [`sync-server/`](sync-server/README_zh.md) 中的 Docker 服务用于保存加密快照、共享变更日志和不可变扩展包。桌面端连接后会自动同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据；扩展是否启用仍由每台电脑本地决定。网页端提供设备、扩展、备份和远程请求管理。每日加密备份默认在 Asia/Shanghai 03:00 执行并保留 30 天，也可上传到兼容 S3 的对象存储。服务器会记录远程操作请求和授权；桌面实际执行仍需接入 Cortico CUA 接口。
 
-登录网页后，「开始」页会在服务器提供 Windows x64 安装包时显示下载按钮。构建完成后运行 `pnpm run publish:sync-download`，再将 `sync-server/downloads/` 上传到服务器；服务从只读目录提供安装包和版本信息。已连接桌面端安装扩展市场中的扩展后，会按清单把允许共享的数据路径同步到服务器，其他设备自动拉取包并自行决定是否启用。
+登录网页后，「开始」页会在服务器提供 Windows x64 安装包时显示下载按钮。Windows x64 Release 通过校验后会同时更新 GitHub Release 和服务器下载文件。服务从下载目录提供安装包和版本信息。已连接桌面端安装扩展市场中的扩展后，会按清单把允许共享的数据路径同步到服务器，其他设备自动拉取包并自行决定是否启用。
 
 ## 常见问题
 

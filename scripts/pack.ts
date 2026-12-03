@@ -41,6 +41,7 @@ const run = (cmd: string, args: string[], cwd: string) => {
 
 const ARCH = process.env.PACK_ARCH || process.arch;
 const STEAM = process.env.COOPANION_CHANNEL === 'steam';
+const SHARE = process.env.COOPANION_CHANNEL === 'share';
 const STEAM_APP_ID = Number(process.env.STEAM_APP_ID);
 if (STEAM && !(Number.isInteger(STEAM_APP_ID) && STEAM_APP_ID > 0)) {
   console.error('COOPANION_CHANNEL=steam 需要 STEAM_APP_ID(Steamworks 后台的 App ID)');
@@ -146,7 +147,7 @@ writeFileSync(join(OUT, 'package.json'), JSON.stringify({
   license: rootPkg.license, author: rootPkg.author, homepage: rootPkg.homepage, type: 'module', main: 'app/main.cjs',
   dependencies: DEPS,
   optionalDependencies: OPTIONAL_DEPS,
-  coopanion: STEAM ? { channel: 'steam', steamAppId: STEAM_APP_ID } : { channel: PORTABLE ? 'portable' : 'github' },
+  coopanion: STEAM ? { channel: 'steam', steamAppId: STEAM_APP_ID } : { channel: PORTABLE ? 'portable' : SHARE ? 'share' : 'github' },
 }, null, 2));
 run('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=error', `--os=${process.platform}`, `--cpu=${ARCH}`], OUT);
 if (STEAM) {

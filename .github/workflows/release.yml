@@ -1,148 +1,14 @@
 name: release
 
-# Pushing a tag v<version> builds the Windows installer and portable zip (x64 and Arm, both built on the x64 runner),
-# the macOS downloads (Apple silicon and Intel, both built on the Apple silicon runner) and the Linux AppImage and deb,
-# and attaches them to that tag's release. The Windows on Arm build is started once on an Arm runner before anything
-# is published. The portable zips are updated by hand, so they stay out of latest.yml and latest-arm64.yml.
-# Once the repository has the Steam variable and secrets (docs/STEAM.md), the same tag also builds the Steam
-# version for Windows and uploads it to the Steam branch `staging`; it goes to everyone when set live in Steamworks.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*-share.*']
 
 permissions:
   contents: read
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            arch: x64
-            files: dist/Coopanion-Setup-*.exe dist/Coopanion-Setup-*.exe.blockmap dist/latest.yml
-          - os: windows-latest
-            arch: x64
-            channel: portable
-            files: dist/Coopanion-*-win-x64-portable.zip
-          - os: windows-latest
-            arch: arm64
-            files: dist/Coopanion-Setup-*-arm64.exe dist/Coopanion-Setup-*-arm64.exe.blockmap dist/latest-arm64.yml
-          - os: windows-latest
-            arch: arm64
-            channel: portable
-            files: dist/Coopanion-*-win-arm64-portable.zip
-          - os: macos-latest
-            arch: arm64
-            files: dist/Coopanion-*-mac-arm64.dmg dist/Coopanion-*-mac-arm64.zip
-          - os: macos-latest
-            arch: x64
-            files: dist/Coopanion-*-mac-x64.dmg dist/Coopanion-*-mac-x64.zip
-          - os: ubuntu-latest
-            arch: x64
-            files: dist/Coopanion-*-linux-x64.AppImage dist/Coopanion-*-linux-x64.deb dist/latest-linux.yml
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - run: corepack enable
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build:installer
-        env:
-          PACK_ARCH: ${{ matrix.arch }}
-          COOPANION_CHANNEL: ${{ matrix.channel }}
-          # no Developer ID: the macOS build is signed ad hoc (electron-builder.yml)
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Collect installers
-        shell: bash
-        run: |
-          mkdir -p release-artifacts
-          cp ${{ matrix.files }} release-artifacts/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: installers-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.channel || 'github' }}
-          path: release-artifacts/*
-          if-no-files-found: error
-
-  # Runs scripts/check-native.cjs under the Arm build's own Coopanion.exe in Node mode, once from the unpacked
-  # portable zip and once from a silent install: the installer unpacks with its own 7z code and stops with a
-  # non-zero exit when Coopanion.exe did not land (installer/nsis.nsh). The exe is a GUI program, so its output
-  # goes to files and Start-Process waits for it.
-  check-win-arm64:
-    needs: build
-    runs-on: windows-11-arm
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: installers-windows-latest-arm64-*
-          path: packed
-          merge-multiple: true
-      - name: Load the native parts on Arm
-        shell: pwsh
-        run: |
-          function Test-Native([string]$dir) {
-            $env:ELECTRON_RUN_AS_NODE = '1'
-            $run = Start-Process -FilePath "$dir\Coopanion.exe" -ArgumentList 'scripts/check-native.cjs', "$dir\resources\app", 'arm64' -Wait -PassThru -RedirectStandardOutput packed/out.txt -RedirectStandardError packed/err.txt
-            Remove-Item Env:ELECTRON_RUN_AS_NODE
-            Get-Content packed/out.txt, packed/err.txt
-            if ($run.ExitCode -ne 0) { exit $run.ExitCode }
-          }
-          New-Item -ItemType Directory packed/app | Out-Null
-          # Windows' own tar reads zip
-          & "$env:SystemRoot\System32\tar.exe" -xf (Get-Item packed/Coopanion-*-win-arm64-portable.zip).FullName -C packed/app
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Test-Native (Resolve-Path packed/app).Path
-          $setup = Start-Process -FilePath (Get-Item packed/Coopanion-Setup-*-arm64.exe).FullName -ArgumentList '/S' -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { Write-Host "the installer exited with $($setup.ExitCode)"; exit 1 }
-          # a first install goes to the profile directory (customInit in installer/nsis.nsh)
-          Test-Native "$env:USERPROFILE\Coopanion"
-
-  publish:
-    needs: [build, check-win-arm64]
-    runs-on: ubuntu-latest
-    environment: release
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: installers-*
-          path: release-artifacts
-          merge-multiple: true
-      - name: Publish complete release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          cd release-artifacts
-          files=("Coopanion-Setup-${version}.exe" "Coopanion-Setup-${version}-arm64.exe" "Coopanion-${version}-win-x64-portable.zip" "Coopanion-${version}-win-arm64-portable.zip" "Coopanion-${version}-mac-arm64.dmg" "Coopanion-${version}-mac-arm64.zip" "Coopanion-${version}-mac-x64.dmg" "Coopanion-${version}-mac-x64.zip" "Coopanion-${version}-linux-x64.AppImage" "Coopanion-${version}-linux-x64.deb")
-          for file in "${files[@]}" latest.yml latest-arm64.yml latest-linux.yml; do test -s "$file"; done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
-          cd ..
-          notes="docs/releases/${GITHUB_REF_NAME}.md"
-          test -f "$notes"
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Coopanion $GITHUB_REF_NAME" --notes-file "$notes"
-          # a published release keeps its files; only a draft (a rerun after a failed upload) is overwritten
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
-          gh release upload "$GITHUB_REF_NAME" release-artifacts/* --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest --notes-file "$notes"
-
-  steam-build:
-    if: vars.STEAM_APP_ID != ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -155,31 +21,116 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node node_modules/electron/install.js
+      - run: pnpm run build:cortico
+      - run: pnpm run typecheck
+      - run: pnpm run typecheck:web
+      - run: pnpm run test
+      - run: pnpm run typecheck:worlds
+      - run: pnpm run test:worlds
       - run: pnpm run build:installer
         env:
-          COOPANION_CHANNEL: steam
-          STEAM_APP_ID: ${{ vars.STEAM_APP_ID }}
+          PACK_ARCH: x64
+          COOPANION_CHANNEL: share
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - run: pnpm run publish:sync-download
+      - name: Verify the Windows x64 release
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: node scripts/verify-windows-release.mjs
+      - name: Exercise the Windows installer
+        shell: pwsh
+        run: ./tests/windows-installer.ps1 -Setup (Get-Item dist/Coopanion-Setup-*.exe).FullName -Arch x64
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-artifacts | Out-Null
+          Copy-Item (Get-Item dist/Coopanion-Setup-*.exe).FullName release-artifacts/
+          Copy-Item (Get-Item dist/Coopanion-Setup-*.exe.blockmap).FullName release-artifacts/
+          Copy-Item dist/latest-share.yml, sync-server/downloads/manifest.json release-artifacts/
+          $installer = Get-Item release-artifacts/Coopanion-Setup-*.exe
+          $digest = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $($installer.Name)" | Set-Content release-artifacts/SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: steam-win64
-          path: dist/win-unpacked
+          name: windows-x64-release
+          path: release-artifacts/*
           if-no-files-found: error
 
-  steam-upload:
-    needs: steam-build
+  publish:
+    needs: build
     runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: steam-win64
-          path: steam/win64
-      - uses: game-ci/steam-deploy@50f6b29fc64922e19a16d202a88fe199d394b536 # v3.2.1
-        with:
-          username: ${{ secrets.STEAM_USERNAME }}
-          configVdf: ${{ secrets.STEAM_CONFIG_VDF }}
-          appId: ${{ vars.STEAM_APP_ID }}
-          buildDescription: ${{ github.ref_name }}
-          rootPath: steam
-          depot1Path: win64
-          releaseBranch: staging
-          cliVersion: v0.1.72
+          name: windows-x64-release
+          path: release-artifacts
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          notes="docs/releases/${RELEASE_TAG}.md"
+          test -s "release-artifacts/Coopanion-Setup-${version}.exe"
+          test -s release-artifacts/latest-share.yml
+          test -s release-artifacts/manifest.json
+          test -s release-artifacts/SHA256SUMS.txt
+          test -s "$notes"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease --title "Coopanion $version" --notes-file "$notes"
+          fi
+      - name: Stage the verified installer on the server
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy-key
+          chmod 600 ~/.ssh/deploy-key
+          printf '%s\n' '62.234.12.149 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIODeLrS6Y1nDfE/7pPMqYVx6QSSzitlskCWq25z0gZBk' > ~/.ssh/known_hosts
+          remote="ubuntu@62.234.12.149"
+          staging="/tmp/coopanion-release-${RUN_ID}"
+          ssh -i ~/.ssh/deploy-key "$remote" "mkdir -m 700 -p '$staging'"
+          scp -i ~/.ssh/deploy-key release-artifacts/Coopanion-Setup-*.exe release-artifacts/manifest.json "$remote:$staging/"
+          scp -i ~/.ssh/deploy-key scripts/publish-windows-release.sh "$remote:/tmp/publish-windows-release-${RUN_ID}.sh"
+          ssh -i ~/.ssh/deploy-key "$remote" "sudo bash /tmp/publish-windows-release-${RUN_ID}.sh '${RELEASE_TAG#v}' '$RUN_ID'"
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy-key
+          chmod 600 ~/.ssh/deploy-key
+          printf '%s\n' '62.234.12.149 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIODeLrS6Y1nDfE/7pPMqYVx6QSSzitlskCWq25z0gZBk' > ~/.ssh/known_hosts
+          remote=ubuntu@62.234.12.149
+          version="${RELEASE_TAG#v}"
+          rollback() { ssh -i ~/.ssh/deploy-key "$remote" "sudo bash /tmp/publish-windows-release-${RUN_ID}.sh '$version' '$RUN_ID' rollback"; }
+          cleanup() { ssh -i ~/.ssh/deploy-key "$remote" "sudo bash /tmp/publish-windows-release-${RUN_ID}.sh '$version' '$RUN_ID' cleanup" || true; }
+          trap cleanup EXIT
+          if ! gh release upload "$RELEASE_TAG" release-artifacts/Coopanion-Setup-*.exe release-artifacts/Coopanion-Setup-*.exe.blockmap release-artifacts/latest-share.yml release-artifacts/SHA256SUMS.txt --clobber; then
+            rollback
+            exit 1
+          fi
+          if ! gh release edit "$RELEASE_TAG" --draft=false --prerelease; then
+            rollback
+            exit 1
+          fi

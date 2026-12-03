@@ -1,0 +1,50 @@
+name: upstream sync
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  propose-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Open a review PR for the newest official release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api repos/Pal-AI-Lab/Coopanion/releases/latest --jq .tag_name)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch https://github.com/Pal-AI-Lab/Coopanion.git "refs/tags/$tag:refs/tags/$tag"
+          git fetch origin main
+          if git merge-base --is-ancestor "$tag" origin/main; then
+            echo "${tag} is already included in main"
+            exit 0
+          fi
+          branch="upstream-sync/$tag"
+          existing="$(gh pr list --state open --head "qawsedo:$branch" --json number --jq 'length')"
+          if [[ "$existing" != 0 ]]; then
+            echo "An open PR already tracks ${tag}"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "The branch ${branch} already exists without an open PR"
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -b "$branch" "$tag"
+          if ! git merge --no-ff --no-edit origin/main; then
+            git merge --abort
+          fi
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "chore: review upstream ${tag}" --body "Review the official Coopanion release ${tag}. Resolve conflicts and pass CI before merging."

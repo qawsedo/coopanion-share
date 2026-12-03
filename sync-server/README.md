@@ -1,4 +1,4 @@
-<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs. -->
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs. -->
 # Coopanion personal sync service
 
 The service provides account sign-in, device pairing, a server Core web console, encrypted snapshots and an append-only shared change log. Web conversations and model configuration live in the server Core data directory; enrolled desktops sync Memory, transcript records, allowlisted shared configuration and declared extension data. Immutable extension versions are distributed to enrolled devices while enablement remains device-local.
@@ -25,7 +25,7 @@ On startup, the email and password hash in `.env` are applied to the sole owner 
 
 The root path serves the Coopanion console. After sign-in, the console reaches the server Core HTTP API and WebSocket through a session- and CSRF-protected proxy. Core has no published host port. The previous snapshot and conflict manager remains at `/manage`.
 
-The Start page shows the Windows download button when `/downloads/manifest.json` and its installer are present with a matching file size. Run `pnpm run publish:sync-download` from the repository root to package the current version's `dist/Coopanion-Setup-<version>.exe` and manifest under `sync-server/downloads/`. Upload that directory to the server; Compose mounts it read-only. Only signed-in accounts can download the Windows x64 installer.
+The Start page shows the Windows download button when `/downloads/manifest.json` and its installer are present with matching size and SHA-256. A verified `v<version>-share.<n>` Windows x64 release atomically replaces the server download files; the previous installer and manifest are retained under `downloads/.previous/`. Only signed-in accounts can download the installer.
 
 ## Connect desktop apps
 

@@ -1,4 +1,4 @@
-<!-- Owner: app/main.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, sync-server/server.mjs, core/companion.ts, console/index.ts. -->
+<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, console/index.ts, console/features/release.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Pal-AI-Lab/Coopanion/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Pal-AI-Lab/Coopanion?color=00a870"></a>
-  <a href="https://github.com/Pal-AI-Lab/Coopanion/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Pal-AI-Lab/Coopanion/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/qawsedo/coopanion-share/releases"><img alt="Release" src="https://img.shields.io/github/v/release/qawsedo/coopanion-share?include_prereleases&color=00a870"></a>
+  <a href="https://github.com/qawsedo/coopanion-share/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/qawsedo/coopanion-share/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-1f6feb">
   <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-1f6feb">
   <img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-1f6feb">
@@ -28,7 +28,7 @@
   <a href="#cost-and-privacy">Cost and Privacy</a> ｜
   <a href="#faq">FAQ</a> ｜
   <a href="#community">Community</a> ｜
-  <a href="https://github.com/Pal-AI-Lab/Coopanion/releases">Changelog</a> ｜
+  <a href="https://github.com/qawsedo/coopanion-share/releases">Changelog</a> ｜
   <a href="docs/DEVELOPMENT.md">Development</a>
 </p>
 
@@ -51,7 +51,7 @@ The interface comes in 11 languages: 简体中文, 繁體中文, English, 日本
 - Install Worlds such as a QQ bot, a drawing room and small games from **World extensions → Extension market**.
 - Export Coo and its bubbles as an OBS Browser source with a transparent background, to put it on a stream.
 
-What changed in each version is in [Releases](https://github.com/Pal-AI-Lab/Coopanion/releases).
+What changed in each version is in [Releases](https://github.com/qawsedo/coopanion-share/releases).
 
 ## Install
 
@@ -64,15 +64,15 @@ Every release page has a `SHA256SUMS.txt` for checking the downloads.
 
 ### Windows
 
-- **Installer**: download `Coopanion-Setup-<version>.exe` from the [latest release](https://github.com/Pal-AI-Lab/Coopanion/releases/latest) and run it. On a PC with an Arm processor, download `Coopanion-Setup-<version>-arm64.exe`. The installer is not code-signed, so Windows may say "Windows protected your PC": click **More info** → **Run anyway**. It installs to `%LOCALAPPDATA%\Programs\Coopanion` by default, and the program and its data both live in that folder. Don't install it into Program Files or another folder that needs administrator rights: Coopanion can't write its data there and quits with an error. Launch it from the desktop shortcut. If the installer could not create the shortcut, open `Coopanion.exe` in the install folder.
+- **Installer**: download `Coopanion-Setup-<version>.exe` from [Releases](https://github.com/qawsedo/coopanion-share/releases) and run it. This repository publishes Windows x64. On a Windows on Arm PC, Windows runs the x64 installer under emulation. The installer is not code-signed, so Windows may say "Windows protected your PC": click **More info** → **Run anyway**. It installs to `%LOCALAPPDATA%\Programs\Coopanion` by default, and the program and its data both live in that folder. Don't install it into Program Files or another folder that needs administrator rights: Coopanion can't write its data there and quits with an error. Launch it from the desktop shortcut. If the installer could not create the shortcut, open `Coopanion.exe` in the install folder.
 - **One command**: in PowerShell, run
 
   ```powershell
-  irm https://raw.githubusercontent.com/Pal-AI-Lab/Coopanion/main/installer/install.ps1 | iex
+  irm https://raw.githubusercontent.com/qawsedo/coopanion-share/main/installer/install.ps1 | iex
   ```
 
   The script downloads the installer for your processor. If antivirus software blocks the graphical installer, the script keeps the downloaded installer and prints its path. Run the downloaded installer with `/S` for a silent install, or add Coopanion to your antivirus's allowed list and try again. A fresh silent install defaults to `%USERPROFILE%\Coopanion`.
-- **Portable**: download `Coopanion-<version>-win-x64-portable.zip` (`…-win-arm64-portable.zip` for an Arm processor) from the [latest release](https://github.com/Pal-AI-Lab/Coopanion/releases/latest), unpack it anywhere and run `Coopanion.exe`. Its data is kept in the folder's `data`. Copy the whole folder and you have a second Coo with its own memory and settings; up to 5 can run at once, installed and portable together. The portable version does not update itself: unpack the new version into a new folder and copy the old `data` over.
+- **Portable**: portable downloads are available from the [official Coopanion releases](https://github.com/Pal-AI-Lab/Coopanion/releases). Unpack the x64 zip anywhere and run `Coopanion.exe`. Its data is kept in the folder's `data`. Copy the whole folder and you have a second Coo with its own memory and settings; up to 5 can run at once, installed and portable together. The portable version does not update itself: unpack the new version into a new folder and copy the old `data` over.
 
 ### macOS
 
@@ -242,7 +242,7 @@ If you quit the app while an extension is being installed or uninstalled, it wai
 
 ### Updates
 
-The Windows installer build and the AppImage download new versions in the background, and Coo asks whether to restart and update when one is ready. Choose **Later** and it installs when you quit. To stop automatic updates, turn off **Habits → General → Automatic updates**: Coopanion then stops checking and downloading, and an update that was already downloaded is not installed.
+The Windows installer build and the AppImage download new versions in the background, and Coo asks whether to restart and update when one is ready. Choose **Later** and it installs when you quit. To stop automatic updates, turn off **Habits → General → Automatic updates**: Coopanion then stops checking and downloading, and an update that was already downloaded is not installed. This repository's Windows installer checks the `share` releases in `qawsedo/coopanion-share`. An existing official `0.2.27` installation needs one manual install from that release page; later `share` releases install through the updater.
 
 On Windows, the installer verifies the new files before replacing the current version. If installation is interrupted, run the full installer again in the same folder to recover. Installation errors are recorded in `data\logs\installer.log`. If an update fails during quit after you choose **Later**, Coopanion shows the failed version and the log location the next time it starts.
 
@@ -290,7 +290,7 @@ Local archives are **unencrypted and contain credentials**; protect them as you 
 
 The Docker service in [`sync-server/`](sync-server/README.md) stores encrypted snapshots, shared changes and immutable extension packages. Connected desktops automatically sync Memory, transcripts, allowlisted shared settings and declared extension data; extension enablement remains local. The browser console includes device, extension, backup and remote-request management. Daily encrypted backups default to 03:00 Asia/Shanghai with 30-day retention and can use S3-compatible storage. The service records remote action requests and grants, but desktop execution still needs the Cortico CUA bridge.
 
-After signing in, the Start page shows a Windows x64 installer download when the server has one. Run `pnpm run publish:sync-download` after building the installer, then upload `sync-server/downloads/` to the server. The service reads the installer and version metadata from that read-only directory. Once a connected desktop installs an extension from the built-in market, manifest-declared shared data paths are synchronized; other devices download the package and choose enablement locally.
+After signing in, the Start page shows a Windows x64 installer download when the server has one. A verified Windows x64 release updates the GitHub release and the server download together. The service reads the installer and version metadata from its download directory. Once a connected desktop installs an extension from the built-in market, manifest-declared shared data paths are synchronized; other devices download the package and choose enablement locally.
 
 ## FAQ
 

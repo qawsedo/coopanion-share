@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { AppUpdater } = require('electron-updater/out/AppUpdater.js');
 const updaterRequire = createRequire(require.resolve('electron-updater'));
 const { CancellationError } = updaterRequire('builder-util-runtime');
-const { manageUpdates, CHECK_EVERY_MS } = require('../app/updater.cjs');
+const { manageUpdates, CHECK_EVERY_MS, RELEASES_URL } = require('../app/updater.cjs');
 
 const deferred = () => {
   let resolve, reject;
@@ -75,6 +75,10 @@ const start = (enabled = AUTO_UPDATE_DEFAULT) => {
 };
 
 describe('automatic updates', () => {
+  it('links failed update downloads to the Coopanion share releases', () => {
+    expect(RELEASES_URL).toBe('https://github.com/qawsedo/coopanion-share/releases');
+  });
+
   it('downloads by default and installs once on quit, preserving the restart choice', async () => {
     const run = start();
     await expect.poll(() => run.hasUpdate()).toBe(true);

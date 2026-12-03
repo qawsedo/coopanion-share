@@ -4,7 +4,7 @@
 import { APP_CHANNEL, APP_VERSION } from '../app-version.ts';
 import { S } from './strings.ts';
 
-const REPO_URL = 'https://github.com/Pal-AI-Lab/Coopanion';
+const REPO_URL = 'https://github.com/qawsedo/coopanion-share';
 const RELEASES_URL = `${REPO_URL}/releases/latest`;
 
 /** 更新器的一步(app/updater.cjs)。 */
@@ -15,15 +15,15 @@ declare global {
     coopanionUpdate?: { step(): UpdateStep | null; onStep(listener: (step: UpdateStep | null) => void): () => void };
   }
 }
-const RELEASE_API = 'https://api.github.com/repos/Pal-AI-Lab/Coopanion/releases/latest';
+const RELEASE_API = 'https://api.github.com/repos/qawsedo/coopanion-share/releases?per_page=100';
 /** 与 Cortico WebUI 查框架 Release 同一时限。 */
 const RELEASE_TIMEOUT_MS = 15_000;
 
 interface ReleaseUpdate { version: string; url: string }
 
-function versionParts(version: string): number[] | null {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version);
-  return match ? match.slice(1).map(Number) : null;
+function versionParts(version: string): { core: number[]; share: number | null } | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-share\.(\d+))?$/.exec(version);
+  return match ? { core: match.slice(1, 4).map(Number), share: match[4] === undefined ? null : Number(match[4]) } : null;
 }
 
 function isNewer(latest: string, current: string): boolean {
@@ -31,9 +31,10 @@ function isNewer(latest: string, current: string): boolean {
   const right = versionParts(current);
   if (!left || !right) return false;
   for (let i = 0; i < 3; i++) {
-    if (left[i] !== right[i]) return left[i]! > right[i]!;
+    if (left.core[i] !== right.core[i]) return left.core[i]! > right.core[i]!;
   }
-  return false;
+  if (left.share === null || right.share === null) return false;
+  return left.share > right.share;
 }
 
 /** Share one release check across mounts. */
@@ -41,12 +42,18 @@ let pending: Promise<ReleaseUpdate | null> | null = null;
 
 function checkRelease(): Promise<ReleaseUpdate | null> {
   pending ??= fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(RELEASE_TIMEOUT_MS) })
-    .then((res) => (res.ok ? res.json() as Promise<{ tag_name?: unknown; html_url?: unknown }> : null))
-    .then((release) => {
-      if (typeof release?.tag_name !== 'string' || typeof release.html_url !== 'string') return null;
-      const url = new URL(release.html_url);
-      if (url.protocol !== 'https:' || url.hostname !== 'github.com') return null;
-      return isNewer(release.tag_name, APP_VERSION) ? { version: release.tag_name.replace(/^v/, ''), url: url.href } : null;
+    .then((res) => (res.ok ? res.json() as Promise<Array<{ tag_name?: unknown; html_url?: unknown; prerelease?: unknown }>> : null))
+    .then((releases) => {
+      if (!Array.isArray(releases)) return null;
+      for (const release of releases) {
+        if (release.prerelease !== true || typeof release.tag_name !== 'string' || typeof release.html_url !== 'string') continue;
+        if (!/^v?\d+\.\d+\.\d+-share\.\d+$/u.test(release.tag_name) || !isNewer(release.tag_name, APP_VERSION)) continue;
+        const url = new URL(release.html_url);
+        if (url.protocol === 'https:' && url.hostname === 'github.com' && url.pathname.startsWith('/qawsedo/coopanion-share/releases/')) {
+          return { version: release.tag_name.replace(/^v/, ''), url: url.href };
+        }
+      }
+      return null;
     })
     .catch(() => null);
   return pending;

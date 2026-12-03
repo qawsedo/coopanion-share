@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
-const ARCHIVE_NAME = /^Coopanion-Setup-(\d+\.\d+\.\d+)\.exe$/u;
+const ARCHIVE_NAME = /^Coopanion-Setup-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/u;
 
 export function verifyManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || manifest.arch !== 'x64') throw new Error('Windows x64 manifest required');

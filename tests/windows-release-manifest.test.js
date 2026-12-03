@@ -26,6 +26,11 @@ describe('Windows download artifact verification', () => {
     expect(() => verifyArtifact(file, { ...manifest, arch: 'x64', fileName: 'Coopanion-Setup-0.2.25.exe', bytes: 0 })).toThrow(/empty/iu);
   });
 
+  it('accepts a Windows installer named for the share prerelease channel', () => {
+    const manifest = { version: '0.2.27-share.1', arch: 'x64', fileName: 'Coopanion-Setup-0.2.27-share.1.exe', bytes: 1, sha256: 'a'.repeat(64), buildCommit: 'abc1234', createdAt: '2026-12-01T00:00:00.000Z' };
+    expect(verifyManifest(manifest)).toBe(true);
+  });
+
   it('checks the PE machine type instead of trusting the installer filename', () => {
     const pe = Buffer.alloc(128);
     pe.write('MZ', 0, 'ascii'); pe.writeUInt32LE(64, 0x3c); pe.write('PE\0\0', 64, 'binary'); pe.writeUInt16LE(0xaa64, 68); pe.writeUInt16LE(0x20b, 88);

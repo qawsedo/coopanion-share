@@ -25,8 +25,9 @@ files:
 # app), which the release workflow uploads
 publish:
   provider: github
-  owner: Pal-AI-Lab
-  repo: Coopanion
+  owner: qawsedo
+  repo: coopanion-share
+  channel: share
 win:
   # x64 or arm64, whichever scripts/pack.ts asks for
   target:

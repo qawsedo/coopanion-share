@@ -26,6 +26,13 @@ it('connects the sync service to a configured external proxy network', () => {
   expect(compose).toContain('SYNC_DOCKER_SERVICE_ALIAS');
 });
 
+it('stores Corepack downloads on the writable Core data volume', () => {
+  const compose = readFileSync(join(process.cwd(), 'sync-server', 'docker-compose.yml'), 'utf8');
+  const coreService = compose.split('  sync:\n', 1)[0]!;
+  expect(coreService).toContain('COREPACK_HOME: /data/corepack');
+  expect(coreService).toContain('./core-data:/data');
+});
+
 it('monitoring summary excludes credentials and media payloads', async () => {
   const modulePath: string = '../sync-server/monitoring.mjs';
   const { createMonitoring } = await import(modulePath);

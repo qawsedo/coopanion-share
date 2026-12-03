@@ -97,8 +97,7 @@ await esbuild.build({
 });
 
 // the settings window: one ES module bundle (the CSS it imports becomes index.css), its stylesheet, the page.
-// The version and the build's channel (COOPANION_CHANNEL as scripts/pack.ts writes it into the app, github
-// by default) go in for the release check in the title bar.
+// The version and update channel go in for the release check in the title bar.
 const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string };
 rmSync(WINDOW_OUT, { recursive: true, force: true });
 mkdirSync(WINDOW_OUT, { recursive: true });
@@ -115,7 +114,7 @@ await esbuild.build({
   jsx: 'automatic',
   define: {
     COOPANION_VERSION: JSON.stringify(version),
-    COOPANION_CHANNEL: JSON.stringify(process.env.COOPANION_CHANNEL === 'steam' ? 'steam' : 'github'),
+    COOPANION_CHANNEL: JSON.stringify(process.env.COOPANION_CHANNEL === 'steam' ? 'steam' : process.env.COOPANION_CHANNEL === 'share' ? 'share' : 'github'),
     'process.env.NODE_ENV': '"production"',
   },
   logLevel: 'warning',

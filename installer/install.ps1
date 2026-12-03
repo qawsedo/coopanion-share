@@ -1,6 +1,6 @@
 # Coopanion one-line installer for Windows 10 or 11 (x64) and Windows 11 (Arm64).
 #
-#   irm https://raw.githubusercontent.com/Pal-AI-Lab/Coopanion/main/installer/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/qawsedo/coopanion-share/main/installer/install.ps1 | iex
 #
 # Downloads the installer of the latest GitHub release into %TEMP%, runs it, and deletes it — unless
 # it exits with an error, in which case the download stays for a retry. The installer is per-user (no
@@ -8,9 +8,11 @@
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$repo = 'Pal-AI-Lab/Coopanion'
+$repo = 'qawsedo/coopanion-share'
 Write-Host 'Looking for the latest version...'
-$release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'Coopanion-installer' }
+$releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=100" -Headers @{ 'User-Agent' = 'Coopanion-installer' }
+$release = $releases | Where-Object { $_.prerelease -and $_.tag_name -match '^v\d+\.\d+\.\d+-share\.\d+$' } | Select-Object -First 1
+if (-not $release) { throw 'No published share release is available.' }
 $installers = $release.assets | Where-Object { $_.name -like 'Coopanion-Setup-*.exe' }
 # the machine's processor, whatever this PowerShell was built for; a release without an Arm installer
 # gives the x64 one, which Windows on Arm runs under emulation

@@ -64,7 +64,7 @@ describe('sync server device credentials', () => {
     const downloadsDir = mkdtempSync(join(process.cwd(), 'scratch', 'coo-sync-downloads-'));
     roots.push(downloadsDir);
     const installer = Buffer.from('fixture windows installer bytes');
-    const version = '1.2.3';
+    const version = '0.2.27-share.1';
     const fileName = `Coopanion-Setup-${version}.exe`;
     const sha256 = createHash('sha256').update(installer).digest('hex');
     writeFileSync(join(downloadsDir, fileName), installer);

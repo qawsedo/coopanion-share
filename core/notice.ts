@@ -54,7 +54,7 @@ const LOOK_EVERY_MS = 1000;
 /** Where the release notes stop being about the app: the download list that ends each file, by the file's language. */
 const NOTES_END: Record<ModelLanguage, RegExp> = { zh: /^## 下载/m, en: /^## Download/m };
 /** Where a letter is read on GitHub: the file at its version's tag. */
-const LETTER_URL = (version: string, file: string) => `https://github.com/Pal-AI-Lab/Coopanion/blob/v${version}/docs/releases/${file}`;
+const LETTER_URL = (version: string, file: string) => `https://github.com/qawsedo/coopanion-share/blob/v${version}/docs/releases/${file}`;
 
 export interface NoticeAssembly {
   /** The running version (`COOPANION_VERSION`), `dev` outside a packaged app. */

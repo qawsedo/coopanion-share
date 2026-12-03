@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountRelease } from '../console/features/release.ts';
 import { S } from '../console/features/strings.ts';
 
@@ -13,7 +13,7 @@ function updater(first) {
   return { tell: (step) => listeners.forEach((l) => l(step)), listening: () => listeners.size };
 }
 
-afterEach(() => { delete window.coopanionUpdate; document.body.replaceChildren(); });
+afterEach(() => { delete window.coopanionUpdate; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 describe('the version line of a build that updates itself', () => {
   it('shows the updater\'s step in place of a download link, and a link to the releases only once a download failed', () => {
@@ -60,5 +60,28 @@ describe('the version line of a build that updates itself', () => {
     run.tell({ phase: 'downloading', version: '9.9.9' });
     expect(brand.querySelector('.release-hint').textContent).toBe(S.updateDownloadingShort('9.9.9'));
     life.abort();
+  });
+});
+
+describe('the version line of a build that does not update itself', () => {
+  it('selects the newest share release when a newer stable release is listed', async () => {
+    vi.stubGlobal('fetch', async (input) => {
+      const url = new URL(String(input));
+      return {
+        ok: url.pathname === '/repos/qawsedo/coopanion-share/releases' && url.searchParams.get('per_page') === '100',
+        json: async () => [
+          { tag_name: 'v9.9.9', html_url: 'https://github.com/qawsedo/coopanion-share/releases/tag/v9.9.9', prerelease: false },
+          { tag_name: 'v0.2.27-share.2', html_url: 'https://github.com/qawsedo/coopanion-share/releases/tag/v0.2.27-share.2', prerelease: true },
+          { tag_name: 'v0.2.27-share.1', html_url: 'https://github.com/qawsedo/coopanion-share/releases/tag/v0.2.27-share.1', prerelease: true },
+        ],
+      };
+    });
+
+    const brand = document.createElement('div');
+    mountRelease(document, brand, new AbortController().signal);
+    await vi.waitFor(() => expect(brand.querySelector('a.release-hint')).not.toBeNull());
+
+    expect(brand.querySelector('a.release-hint').href).toBe('https://github.com/qawsedo/coopanion-share/releases/tag/v0.2.27-share.2');
+    expect(brand.querySelector('a.release-hint').textContent).toBe(S.updateShort('0.2.27-share.2'));
   });
 });

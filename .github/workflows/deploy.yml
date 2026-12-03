@@ -1,0 +1,38 @@
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Bundle the verified source
+        run: tar -czf "$RUNNER_TEMP/coopanion-source.tar.gz" --exclude=.git --exclude=node_modules --exclude=build --exclude=dist --exclude=scratch --exclude=sync-server/.env --exclude=sync-server/data --exclude=sync-server/core-data --exclude=sync-server/downloads --exclude=sync-server/extensions --exclude=sync-server/backups .
+      - name: Deploy Core and the sync service
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy-key
+          chmod 600 ~/.ssh/deploy-key
+          printf '%s\n' '62.234.12.149 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIODeLrS6Y1nDfE/7pPMqYVx6QSSzitlskCWq25z0gZBk' > ~/.ssh/known_hosts
+          remote="ubuntu@62.234.12.149"
+          archive="/tmp/coopanion-source-${RELEASE_COMMIT}.tar.gz"
+          scp -i ~/.ssh/deploy-key "$RUNNER_TEMP/coopanion-source.tar.gz" "$remote:$archive"
+          ssh -i ~/.ssh/deploy-key "$remote" "sudo bash -s -- '$RELEASE_COMMIT' '$archive'" < scripts/deploy-sync-release.sh

@@ -1,4 +1,4 @@
-<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs. -->
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs. -->
 # Coopanion 个人同步服务
 
 服务提供账户登录、设备连接、服务器 Core 网页控制台、加密快照和追加式共享变更日志。网页对话与模型配置保存在服务器 Core 的数据目录；已连接的桌面端同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据。扩展包按不可变版本保存并分发到已连接设备；扩展是否启用由每台设备本地决定。
@@ -25,7 +25,7 @@ Compose 会启动仅位于内部网络的 Core，以及作为唯一外部入口�
 
 根路径提供 Coopanion 控制台。使用配置的邮箱和密码登录后，网页控制台通过带会话和 CSRF 校验的代理访问服务器 Core 的 HTTP API 与 WebSocket。Core 不发布主机端口。旧版快照和冲突管理页面位于 `/manage`。
 
-「开始」页的 Windows 下载按钮只在 `/downloads/manifest.json` 和对应安装包存在且大小匹配时显示。运行仓库根目录的 `pnpm run publish:sync-download` 会从当前版本的 `dist/Coopanion-Setup-<version>.exe` 生成 `sync-server/downloads/` 中的安装包与清单。将此目录上传到服务器后，Docker Compose 会以只读卷挂载；安装包只允许已登录账户下载。该入口当前提供 Windows x64 安装版。
+「开始」页只有在 `/downloads/manifest.json` 与安装包的大小和 SHA-256 一致时才显示 Windows 下载按钮。通过校验的 `v<版本>-share.<序号>` Windows x64 Release 会原子替换服务器下载文件；上一版安装包和清单保留在 `downloads/.previous/`。只有已登录账户可以下载安装包。
 
 ## 连接桌面端
 
