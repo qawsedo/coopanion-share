@@ -102,6 +102,88 @@ describe('Coo Pet Provider', () => {
     expect(COO.accepts!(entry({ multimodal: false }), spec('deepseek-flash'), 'image/png')).toBe(false);
   });
 
+  it('opens image input for Ailzd models and lists the model catalog supplied by its endpoint', async () => {
+    const ailzd = VENDORS.find((vendor) => vendor.id === 'ailzd')!;
+    expect(vendorEntry(ailzd).multimodal).toBe(true);
+    expect(vendorEntry(ailzd, 'a-model-not-in-the-default-table').multimodal).toBe(true);
+    expect(COO.accepts!(vendorEntry(ailzd), { model: 'another-model', thinking: true }, 'image/png')).toBe(true);
+
+    server = createServer(async (req, res) => {
+      if (req.url === '/models') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [
+          { id: 'catalog-model-a', name: 'Catalog Model A' }, { id: 'catalog-model-b', name: 'Catalog Model B' },
+        ] }));
+        return;
+      }
+      for await (const _ of req) { /* drain the body */ }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        id: 'r1', object: 'response', model: 'catalog-model-a', status: 'completed', created_at: 1, output: [],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      }));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const instance = COO.create('ailzd-test', entry({ baseUrl: url, multimodal: true, spec: { model: 'catalog-model-a', thinking: true } }), host() as never);
+    await expect(instance.listModels!()).resolves.toMatchObject([
+      { id: 'catalog-model-a', displayName: 'Catalog Model A' }, { id: 'catalog-model-b', displayName: 'Catalog Model B' },
+    ]);
+  });
+
+  it('sends Ailzd reasoning, tools and image input through its Responses endpoint', async () => {
+    const sent: Array<{ path: string; body: Record<string, any> }> = [];
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=', 'base64');
+    server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      sent.push({ path: req.url ?? '', body: JSON.parse(raw) });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        id: 'r1', object: 'response', model: 'ailzd-model', status: 'completed', created_at: 1, output: [],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      }));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const image = { handle: 'blob:screen.png', mime: 'image/png', name: 'screen.png', fallbackText: 'screenshot' };
+    const context = [{ ...message('user', blobLine(image)), context: { blobs: [image] } }];
+    const instance = COO.create('ailzd-test', entry({ baseUrl: url, multimodal: true, spec: { model: 'ailzd-model', thinking: true } }), {
+      ...host(), readBlob: () => png,
+    } as never);
+    const request = {
+      model: 'ailzd-model', input: context.map((record) => record.item), reasoning: { effort: 'low' },
+      tools: [{ type: 'function', name: 'lookup', description: 'Lookup a value', parameters: { type: 'object', properties: {} } }],
+    } as unknown as Request;
+    await instance.client.respond(request, { context });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ path: '/responses', body: {
+      model: 'ailzd-model', store: false, reasoning: { effort: 'low' },
+      tools: [{ type: 'function', name: 'lookup' }],
+      input: [{ content: expect.arrayContaining([{ type: 'input_image', image_url: expect.stringContaining('data:image/png;base64,') }]) }],
+    } });
+  });
+
+  it('uses a non-streaming Responses fallback for Ailzd', async () => {
+    let body: Record<string, unknown> | undefined;
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      body = JSON.parse(init.body) as Record<string, unknown>;
+      return new Response(JSON.stringify({
+        id: 'r1', object: 'response', model: 'deepseek-v4.1-flash-1017', status: 'completed', created_at: 1,
+        output: [{ id: 'm1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok', annotations: [] }] }],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    try {
+      const ailzd = VENDORS.find((vendor) => vendor.id === 'ailzd')!;
+      const instance = COO.create('ailzd', vendorEntry(ailzd), host() as never);
+      const result = await instance.client.respond({ model: ailzd.model, input: [] } as unknown as Request, { onEvent: () => {} });
+
+      expect(result.response.output[0]).toMatchObject({ type: 'message', content: [{ text: 'ok' }] });
+      expect(body?.stream).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('sends each service the thinking level it takes, or none where it documents none', async () => {
     const bodies: Array<Record<string, unknown>> = [];
     const reply = { id: 'r', object: 'response', model: 'm', status: 'completed', created_at: 1, output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
@@ -445,6 +527,13 @@ describe('connecting a service through the WebUI routes', () => {
     const { call, calls } = fakeConsole([], false);
     expect(await connectVendor(call, qwen, 'bad')).toEqual({ ok: false, ms: null, why: '密钥无效' });
     expect(calls.some(([p]) => p.endsWith('/activate') || p === '/api/run/resume')).toBe(false);
+  });
+
+  it('keeps Ailzd image input enabled when connecting with a model outside its defaults', async () => {
+    const ailzd = VENDORS.find((vendor) => vendor.id === 'ailzd')!;
+    const { call, calls } = fakeConsole([], true);
+    await connectVendor(call, ailzd, 'sk-test', 'custom-model');
+    expect((calls[1]![1] as { entry: { multimodal: boolean } }).entry.multimodal).toBe(true);
   });
 });
 

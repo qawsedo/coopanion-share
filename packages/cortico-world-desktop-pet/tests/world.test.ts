@@ -151,6 +151,16 @@ describe('computer use', () => {
 });
 
 describe('with a pet page', () => {
+  it('includes the display roaming preference in its initial and live settings', async () => {
+    const { world, cfg } = await mounted();
+    const page = await FakePage.open(origin(world));
+    cleanup.push(() => page.close());
+    expect(page.init).toMatchObject({ roamAcrossDisplays: DESKTOP_PET_DEFAULTS.window.roamAcrossDisplays });
+
+    cfg.window.roamAcrossDisplays = false;
+    expect(await page.next((m) => m.t === 'prefs')).toMatchObject({ roamAcrossDisplays: false });
+  });
+
   it('sends the status from the run phase and tool calls, restores it in init and keeps it out of prefs changes', async () => {
     const { world, cfg } = await mounted();
     const page = await FakePage.open(origin(world));

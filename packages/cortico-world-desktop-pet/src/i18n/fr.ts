@@ -244,6 +244,7 @@ const fr: Translation<PetText> = {
     saidBubbleHoldSec: { title: 'Durée des bulles de saisie', description: "Secondes après l'envoi ou la fin de la reconnaissance vocale ; 0 = automatique, effacement après la réponse." },
     selfAdjust: { title: 'Autoréglage', description: "off : aucun changement de réglage ni mise au calme pour un moment à l'initiative de Coo. default : personnage, tenue, déplacements et ronflements changent directement ; taille, taille des bulles, taille du texte, sons, mode nuit, boutons au survol et la façon de vous appeler attendent votre accord. any : tout change directement. custom : selon les cases cochées sur la page Habitudes ; ce qui est coché change directement, le reste attend votre accord." },
     windowEnabled: { title: 'Ouvrir la fenêtre du compagnon au démarrage' },
+    displayRoaming: { title: 'Se déplacer entre les écrans', description: 'Les déplacements autonomes continuent sur les écrans qui partagent un bord. Un espace entre deux écrans empêche le passage.' },
     scale: { title: 'Taille' },
     bubbleSize: { title: 'Taille des bulles', description: 'Largeur, marges, coins et pointe des bulles du compagnon et des vôtres, 1 par défaut ; le texte garde sa taille.' },
     fontSize: { title: 'Taille du texte', description: 'Taille du texte dans les bulles, 1 par défaut ; les bulles gardent leur largeur.' },

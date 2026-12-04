@@ -272,6 +272,7 @@ export default {
     saidBubbleHoldSec: { title: '输入气泡停留时间', description: '从发出或识别完成时起停留的秒数；0 为自动，回复后淡出。' },
     selfAdjust: { title: '自主配置权限', description: 'off 禁止：不能自行修改设置，也不能临时安静；default 默认：形象、配色、走动和打呼直接修改，大小、气泡尺寸、字体尺寸、音效、夜间模式、悬停按钮和称呼先征得你同意；any 任意：都直接修改；custom 自定义：按「习惯」页里的勾选，勾上的直接修改，其余先征得你同意。' },
     windowEnabled: { title: '启动时打开桌宠窗口' },
+    displayRoaming: { title: '跨屏漫游', description: '启用后，Coo 自主行走时会进入边缘相接的显示器；显示器之间有空隙时不会跨越。' },
     scale: { title: '大小' },
     bubbleSize: { title: '气泡尺寸', description: '桌宠和你的气泡的宽度、留白、圆角和尾巴，1 为默认；字号不变。' },
     fontSize: { title: '字体尺寸', description: '气泡里文字的大小，1 为默认；气泡宽度不变。' },

@@ -29,6 +29,8 @@ const { createDeviceStore } = require('../app/sync/device-store.cjs') as {
 const { createDesktopSyncManager } = require('../app/sync/desktop-manager.cjs') as {
   createDesktopSyncManager(options: { dataDir: string; store: ReturnType<typeof createDeviceStore>; changeQueue?: ReturnType<typeof createChangeQueue>; tempDir?: string; fetcher?: typeof fetch; withCoreStopped<T>(run: () => Promise<T>): Promise<T> }): {
     connect(options: { serverUrl: string; pairingCode: string; deviceName: string }): Promise<Record<string, any>>;
+    retryConnection(): Promise<Record<string, any>>;
+    cancelPendingConnection(): void;
     checkRemote(): Promise<Record<string, any>>;
     status(): Record<string, any>;
     publish(): Promise<Record<string, any>>;
@@ -111,6 +113,76 @@ async function pairingCode(baseUrl: string) {
 }
 
 describe('desktop sync manager', () => {
+  it('retains an encrypted pending credential when the first device verification is rejected', async () => {
+    const fetcher: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/api/v1/snapshots/latest')) {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+      }
+      return fetch(input, init);
+    };
+    const { manager, baseUrl, dataDir, safeStorage } = await setup(fetcher);
+    await expect(manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' }))
+      .rejects.toMatchObject({ stage: 'device-verification', status: 401 });
+
+    expect(manager.status()).toMatchObject({ connected: false, pending: true });
+    expect(createDeviceStore({ filePath: join(dataDir, 'sync-local', 'connection.bin'), safeStorage }).read())
+      .toMatchObject({ phase: 'pending', token: expect.any(String), requestId: expect.any(String) });
+  });
+
+  it('retries the saved credential and promotes it without consuming another pairing code', async () => {
+    let failVerification = true;
+    const requestHeaders: Headers[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/devices/pair') || url.endsWith('/api/v1/snapshots/latest')) requestHeaders.push(new Headers(init?.headers));
+      if (url.endsWith('/api/v1/snapshots/latest') && failVerification) {
+        failVerification = false;
+        return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+      }
+      return fetch(input, init);
+    };
+    const { manager, baseUrl } = await setup(fetcher);
+    await expect(manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' })).rejects.toBeTruthy();
+
+    expect(await manager.retryConnection()).toMatchObject({ connected: true, pending: false });
+    expect(requestHeaders).toHaveLength(3);
+    expect(requestHeaders.map(headers => headers.get('x-request-id'))[0]).toBeTruthy();
+    expect(new Set(requestHeaders.map(headers => headers.get('x-request-id'))).size).toBe(1);
+    expect(requestHeaders[1].get('authorization')).toBe(requestHeaders[2].get('authorization'));
+    expect(manager.status()).toMatchObject({ connected: true, pending: false });
+  });
+
+  it('cancels only a pending pairing attempt', async () => {
+    let failVerification = true;
+    const fetcher: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/api/v1/snapshots/latest') && failVerification) {
+        failVerification = false;
+        return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+      }
+      return fetch(input, init);
+    };
+    const { manager, baseUrl, dataDir, safeStorage } = await setup(fetcher);
+    await expect(manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' })).rejects.toBeTruthy();
+    manager.cancelPendingConnection();
+    expect(manager.status()).toMatchObject({ connected: false, pending: false });
+    expect(createDeviceStore({ filePath: join(dataDir, 'sync-local', 'connection.bin'), safeStorage }).read()).toBeNull();
+    expect(() => manager.cancelPendingConnection()).toThrow('sync_device_not_pending');
+  });
+
+  it('does not verify a device before its credential is safely stored', async () => {
+    let verificationRequests = 0;
+    const fetcher: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/api/v1/snapshots/latest')) verificationRequests++;
+      return fetch(input, init);
+    };
+    const { manager, baseUrl, safeStorage } = await setup(fetcher);
+    safeStorage.encryptString = () => { throw new Error('sync_encryption_unavailable'); };
+
+    await expect(manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' }))
+      .rejects.toMatchObject({ stage: 'local-credential-storage' });
+    expect(verificationRequests).toBe(0);
+  });
+
   it('uploads Core Memory and transcript changes and restores them on a second device', async () => {
     const first = await setup();
     await first.manager.connect({ serverUrl: first.baseUrl, pairingCode: await pairingCode(first.baseUrl), deviceName: 'fixture desktop' });

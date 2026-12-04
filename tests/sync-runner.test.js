@@ -47,4 +47,20 @@ describe('desktop sync runner', () => {
       vi.useRealTimers();
     }
   });
+
+  it('returns a sync failure to the manual trigger', async () => {
+    const failure = new Error('server rejected the sync request');
+    let rejectSync;
+    const runner = createSyncRunner({ syncOnce: () => new Promise((_, reject) => { rejectSync = reject; }) });
+    try {
+      const background = runner.coreReady();
+      await Promise.resolve();
+      const manual = runner.syncNow();
+      rejectSync(failure);
+      await expect(manual).rejects.toBe(failure);
+      await expect(background).resolves.toBeNull();
+    } finally {
+      runner.stop();
+    }
+  });
 });

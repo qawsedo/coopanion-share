@@ -1027,6 +1027,7 @@ export class DesktopPetWorld implements World {
       speech: speechFor(this.cfg.speech),
       theme: this.cfg.theme,
       rememberPosition: this.cfg.rememberPosition,
+      roamAcrossDisplays: this.cfg.window.roamAcrossDisplays,
       // read by the page from `init` only
       startX: this.cfg.rememberPosition ? this.cfg.petX : null,
       startY: this.cfg.rememberPosition ? this.cfg.petY : null,

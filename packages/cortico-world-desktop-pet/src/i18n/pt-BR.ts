@@ -244,6 +244,7 @@ const ptBR: Translation<PetText> = {
     saidBubbleHoldSec: { title: 'Duração dos balões de entrada', description: 'Segundos após o envio ou o fim do reconhecimento de voz; 0 = automático, somem após a resposta.' },
     selfAdjust: { title: 'Autoajuste', description: 'off: Coo não pode mudar as configurações nem fazer silêncio por um tempo. default: personagem, visual, passeios e ronco mudam direto; tamanho, tamanho dos balões, tamanho do texto, sons, modo noturno, botões ao passar o mouse e como chama você esperam seu consentimento. any: tudo muda direto. custom: conforme marcado na página Hábitos; o que estiver marcado muda direto e o resto espera seu consentimento.' },
     windowEnabled: { title: 'Abrir a janela do pet ao iniciar' },
+    displayRoaming: { title: 'Circular entre telas', description: 'Os trajetos autônomos continuam em telas que compartilham uma borda. Se houver um espaço entre elas, não haverá travessia.' },
     scale: { title: 'Tamanho' },
     bubbleSize: { title: 'Tamanho dos balões', description: 'Largura, margens, cantos e ponta dos balões do pet e dos seus, 1 é o padrão; o texto mantém o tamanho.' },
     fontSize: { title: 'Tamanho do texto', description: 'Tamanho do texto nos balões, 1 é o padrão; os balões mantêm a largura.' },

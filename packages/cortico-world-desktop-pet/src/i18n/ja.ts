@@ -244,6 +244,7 @@ const ja: Translation<PetText> = {
     saidBubbleHoldSec: { title: '入力の吹き出しの表示時間', description: '送信または音声認識の完了からの秒数です。0 は自動で、返事に合わせて消えます。' },
     selfAdjust: { title: 'Coo が設定する権限', description: 'off 禁止：Coo は設定を変えられず、一時的に静かにすることもできません。default 標準：アバター、着せ替え、歩き回り、いびきは直接変え、サイズ、吹き出しのサイズ、文字サイズ、サウンド、ナイトモード、ホバーボタン、呼び名は先にあなたの同意を得ます。any すべて：どれも直接変えます。custom カスタム：「ふるまい」ページのチェックどおりで、チェックした項目は直接変え、ほかは先に同意を得ます。' },
     windowEnabled: { title: '起動時にペットのウィンドウを開く' },
+    displayRoaming: { title: 'ディスプレイ間を移動', description: '自律歩行中に、端が接しているディスプレイへ移動します。間に隙間があるディスプレイへは移動しません。' },
     scale: { title: 'サイズ' },
     bubbleSize: { title: '吹き出しのサイズ', description: 'ペットとあなたの吹き出しの幅、余白、角の丸み、しっぽ。1 が標準で、文字の大きさは変わりません。' },
     fontSize: { title: '文字サイズ', description: '吹き出しの文字の大きさ。1 が標準で、吹き出しの幅は変わりません。' },

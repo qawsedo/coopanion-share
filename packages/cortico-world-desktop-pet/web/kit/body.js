@@ -182,7 +182,7 @@ export function createPet(els, opts) {
     turnAcc: 0, dx: 0, dy: 0, jumpV: 700, jumpVx: 0, xf: null, blushK: 0,
     eyeSig: '', eyeCur: null, eyePrev: null, eyeDims: [[16, 16, 0, 0], [16, 16, 0, 0]], swapAge: 9,
     glance: [0, 0], glanceAt: 0, swing: 0, swingV: 0, prevA: null, velX: 0, talkK: 0, sfxAt: 0, skid: false, cue: 0,
-    pulse: null, walkId: 0, walkWord: null, listening: false, thinking: false, thoughtShown: false, placed: false, noteAt: 0, tearN: 0,
+    pulse: null, walkId: 0, walkWord: null, edgeWalk: false, edgeWait: false, listening: false, thinking: false, thoughtShown: false, placed: false, noteAt: 0, tearN: 0,
     cursor: '', status: null,
   };
   const pointer = { x: -1e4, y: -1e4, inside: false, vx: 0, samples: [] };
@@ -272,6 +272,7 @@ export function createPet(els, opts) {
 
   function setMode(m, o = {}) {
     const prev = pet.mode;
+    if (m !== 'idle') pet.edgeWait = false;
     // an arrival clears walkId before going idle, so anything else that ends a walk (a turn, a bow, listening) cuts it short
     if ((prev === 'walk' || prev === 'run') && pet.walkId) {
       onEvent('interrupted', { walkId: pet.walkId, ...at(), by: m });
@@ -383,6 +384,8 @@ export function createPet(els, opts) {
    */
   function walkTo(x, run, walkId, y) {
     if (busy()) return false;
+    pet.edgeWait = false;
+    pet.edgeWalk = false;
     if (pet.mode === 'sleep' || pet.mode === 'sit') setMode('wake', { startle: true });
     const targetY = freeGround && typeof y === 'number' && Number.isFinite(y) ? y : pet.gy;
     pet.expr = null;
@@ -392,6 +395,27 @@ export function createPet(els, opts) {
   }
   /** Where a walk's ground line target is reached: a free body's within its bounds as they are now. */
   const walkTarget = (y) => (freeGround ? clampY(y) : pet.gy);
+
+  function continueAcrossEdge(edge, position, run = false) {
+    if (!pet.edgeWait || !Number.isFinite(position)) return false;
+    const left = minX(), right = maxX(), top = minY();
+    let x = pet.x, y = pet.gy, targetX = pet.x, targetY = pet.gy;
+    if (edge === 'right') { x = left; y = clamp(position, top, floorY); targetX = W * .35; pet.facing = 1; }
+    else if (edge === 'left') { x = right; y = clamp(position, top, floorY); targetX = W * .65; pet.facing = -1; }
+    else if (edge === 'bottom' && freeGround) { x = clamp(position, left, right); y = top; targetY = lerp(top, floorY, .35); }
+    else if (edge === 'top' && freeGround) { x = clamp(position, left, right); y = floorY; targetY = lerp(top, floorY, .65); }
+    else return false;
+    pet.x = x; pet.gy = pet.fy = y;
+    pet.edgeWait = false;
+    pet.nextAt = Infinity;
+    return walkTo(targetX, run, 0, targetY);
+  }
+
+  function resumeRoaming() {
+    if (!pet.edgeWait) return;
+    pet.edgeWait = false;
+    pet.nextAt = T + rnd(1.2, 3.2);
+  }
 
   /** Stops the walk `walkId` where the pet stands; it reports the walk 'interrupted'. A finished walk is left alone. */
   function stopWalk(walkId) {
@@ -424,7 +448,15 @@ export function createPet(els, opts) {
     else if (pick === 'expr') { setExpr(['happy', 'wink', 'love', 'sleepy', 'surprised', 'shy'][Math.floor(Math.random() * 6)]); pet.lastAct = 'expr'; }
     // a sit she chose decides up front whether it ends in sleep, so she only gets drowsy when she will fall asleep
     else if (pick === 'sit') { setMode('sit', { dur: rnd(6, 9), willSleep: Math.random() < .6 }); pet.lastAct = 'sit'; }
-    else if (pick !== 'wait') act(pick);
+    else if (pick === 'walk' || pick === 'run') {
+      const edges = freeGround ? ['left', 'right', 'top', 'bottom'] : ['left', 'right'];
+      const edge = edges[Math.floor(Math.random() * edges.length)];
+      const x = edge === 'left' ? minX(-1) : edge === 'right' ? maxX(1) : pet.x;
+      const y = edge === 'top' ? minY() : edge === 'bottom' ? floorY : pet.gy;
+      const started = walkTo(x, pick === 'run', 0, y);
+      pet.edgeWalk = started && (pet.mode === 'walk' || pet.mode === 'run');
+      pet.lastAct = pick;
+    } else if (pick !== 'wait') act(pick);
     if (pet.mode === 'idle' && T >= pet.nextAt) pet.nextAt = T + rnd(2, 4);
   }
 
@@ -450,7 +482,7 @@ export function createPet(els, opts) {
     let sqT = 0, strideT = 0, liftT = 0, leanT = 0, sitT = 0, bobT = 0, rate = 0, lookT = [0, 0], tiltT = 0;
     let tk = 160, tc = 12, drowseT = 0;
     const still = !!opts.still?.();
-    const free = roam !== 'off' && T > hold && !opts.dialogOpen?.() && !still;
+    const free = roam !== 'off' && !pet.edgeWait && T > hold && !opts.dialogOpen?.() && !still;
 
     pet.blinkT -= dt; pet.blinkAge += dt;
     if (pet.blinkT <= 0) { pet.blinkAge = 0; pet.blinkT = Math.random() < .2 ? .28 : rnd(2.2, 5.2); }
@@ -507,8 +539,19 @@ export function createPet(els, opts) {
         if (dist < 1.5) {
           pet.speed = 0;
           const id = pet.walkId; pet.walkId = 0;
+          const edge = pet.edgeWalk
+            ? Math.abs(pet.target - minX(-1)) < 1 ? 'left'
+              : Math.abs(pet.target - maxX(1)) < 1 ? 'right'
+                : Math.abs(pet.targetY - minY()) < 1 ? 'top'
+                  : Math.abs(pet.targetY - floorY) < 1 ? 'bottom' : null
+            : null;
+          pet.edgeWalk = false;
           setMode('idle'); pet.nextAt = T + rnd(1.2, 3.2);
-          if (id) onEvent('arrived', { walkId: id, ...at() });
+          if (edge) {
+            pet.edgeWait = true;
+            pet.nextAt = Infinity;
+            onEvent('edge', { edge, position: edge === 'left' || edge === 'right' ? pet.gy : pet.x, run: m === 'run', ...at() });
+          } else if (id) onEvent('arrived', { walkId: id, ...at() });
         }
         break;
       }
@@ -1000,7 +1043,7 @@ export function createPet(els, opts) {
   resize();
   custom?.setSkin?.(skin);
   return {
-    pet, step, render, resize, act, setExpr, doWord, walkTo, stopWalk, toStage, hitPet, busy, layout,
+    pet, step, render, resize, act, setExpr, doWord, walkTo, stopWalk, continueAcrossEdge, resumeRoaming, toStage, hitPet, busy, layout,
     pointerDown, pointerMove, pointerUp, pointerLeave, dropAt, shiftDrag,
     get pressing() { return !!press; },
     /** Pressed, carried, airborne, walking, running, dancing, turning round, or in a short gesture (nod, wave, bow…): motion that frames far apart show as jumps. */
@@ -1030,7 +1073,7 @@ export function createPet(els, opts) {
     },
     get figure() { return custom; },
     get skin() { return skin; },
-    setRoam(r) { roam = r; if (r !== 'off') pet.nextAt = T + 1; },
+    setRoam(r) { roam = r; pet.edgeWait = false; if (r !== 'off') pet.nextAt = T + 1; },
     get roam() { return roam; },
     /** Outside orders keep free roaming quiet for `seconds`. */
     holdRoam(seconds) { hold = Math.max(hold, T + seconds); },
@@ -1070,7 +1113,8 @@ const SVGNS = 'http://www.w3.org/2000/svg';
  * null, or a target it does not name, answers the move `busy`.
  *
  * The body takes these calls from the page: step(dt, draw), layout(), do(word), walk(x, run, id), stopWalk(id), pointer(type, p),
- * drop(p), shift(dx, dy), place(x, facing, y), move(args, id), set({ roam, hold, dialogOpen, still, listening, thinking, thoughtShown, status, skin, theme }),
+ * drop(p), shift(dx, dy), place(x, facing, y), move(args, id), continueAcrossEdge(edge, position, run), resumeRoaming(),
+ * set({ roam, hold, dialogOpen, still, listening, thinking, thoughtShown, status, skin, theme }),
  * cue(kind), talk(), setScheme(id, o), dispose(); `words` lists every word its do() knows.
  */
 export function createBody(host, opts) {
@@ -1108,6 +1152,8 @@ export function createBody(host, opts) {
     do: ctl.doWord,
     words: [...KIT_EXPRESSIONS, ...KIT_MOTIONS, ...Object.keys(opts.words ?? {}).filter((w) => opts.words[w]?.expression || opts.words[w]?.motion)],
     walk: (x, run, id) => ctl.walkTo(x, run, id),
+    continueAcrossEdge: ctl.continueAcrossEdge,
+    resumeRoaming: ctl.resumeRoaming,
     stopWalk: (id) => ctl.stopWalk(id),
     move(args, id) {
       const to = opts.moves?.[args?.to];

@@ -27,9 +27,11 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
   function status() {
     const current = state();
     if (!current) return { connected: false, serverUrl: null, deviceId: null, deviceName: null,
-      baseRevision: null, needsRestore: false, lastSyncedAt: null };
+      baseRevision: null, needsRestore: false, lastSyncedAt: null, pending: false };
+    const phase = current.phase ?? 'authorized';
     return {
-      connected: true,
+      connected: phase === 'authorized',
+      pending: phase === 'pending',
       serverUrl: current.serverUrl,
       deviceId: current.deviceId,
       deviceName: current.deviceName,
@@ -134,24 +136,55 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
     },
 
     async connect({ serverUrl, pairingCode, deviceName }) {
-      const enrolled = await enrollSyncDevice({ baseUrl: serverUrl, pairingCode, label: deviceName, fetcher });
-      const client = createSyncClient({ baseUrl: serverUrl, deviceToken: enrolled.token, fetcher });
-      const latest = await client.latest();
-      const next = {
+      const requestId = randomUUID();
+      const enrolled = await enrollSyncDevice({ baseUrl: serverUrl, pairingCode, label: deviceName, fetcher, requestId });
+      const pending = {
         serverUrl: new URL(serverUrl).toString().replace(/\/$/u, ''),
         deviceId: enrolled.device.id,
         deviceName: enrolled.device.label,
         token: enrolled.token,
+        phase: 'pending',
+        requestId,
         baseRevision: null,
-        remoteRevision: latest?.snapshot.revision ?? null,
-        needsRestore: !!latest,
+        remoteRevision: null,
+        needsRestore: false,
         pendingUpload: null,
         changeCursor: 0,
         lastSnapshotSha256: null,
         lastSyncedAt: null,
       };
-      store.write(next);
+      try { store.write(pending); }
+      catch (error) {
+        if (error && typeof error === 'object') {
+          error.stage = 'local-credential-storage';
+          error.requestId = requestId;
+        }
+        throw error;
+      }
+      const client = createSyncClient({ baseUrl: pending.serverUrl, deviceToken: pending.token, fetcher,
+        requestId, errorStage: 'device-verification' });
+      const latest = await client.latest();
+      delete pending.requestId;
+      store.write({ ...pending, phase: 'authorized', remoteRevision: latest?.snapshot.revision ?? null, needsRestore: !!latest });
       return status();
+    },
+
+    async retryConnection() {
+      const current = state();
+      if (!current || current.phase !== 'pending') throw failure('sync_device_not_pending', 409);
+      const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher,
+        requestId: current.requestId, errorStage: 'device-verification' });
+      const latest = await client.latest();
+      const authorized = { ...current, phase: 'authorized', remoteRevision: latest?.snapshot.revision ?? null, needsRestore: !!latest };
+      delete authorized.requestId;
+      store.write(authorized);
+      return status();
+    },
+
+    cancelPendingConnection() {
+      const current = state();
+      if (!current || current.phase !== 'pending') throw failure('sync_device_not_pending', 409);
+      store.clear();
     },
 
     async checkRemote() {

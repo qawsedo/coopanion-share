@@ -274,6 +274,7 @@ const en: PetText = {
     saidBubbleHoldSec: { title: 'Input bubble duration', description: 'Seconds an input bubble stays from when it was sent or recognized; 0 = automatic, fading after the reply.' },
     selfAdjust: { title: 'Self-adjustment', description: 'off: Coo cannot change settings or keep quiet for a while. default: figure, dress, walking and snoring change directly; size, bubble size, text size, sounds, night mode, hover buttons and what Coo calls you wait for your consent. any: everything changes directly. custom: as ticked on the Habits page; ticked items change directly, the rest wait for your consent.' },
     windowEnabled: { title: 'Open the pet window at start' },
+    displayRoaming: { title: 'Roam across displays', description: 'Let autonomous walks continue onto displays that share an edge. Displays separated by a gap are not connected.' },
     scale: { title: 'Size' },
     bubbleSize: { title: 'Bubble size', description: "Width, padding, corners and tail of the pet's bubbles and yours, 1 being the default; the text keeps its size." },
     fontSize: { title: 'Text size', description: 'Size of the text in the bubbles, 1 being the default; the bubbles keep their width.' },

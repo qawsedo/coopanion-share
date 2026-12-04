@@ -12,6 +12,7 @@ Coo Pet Provider:[Cortico](https://github.com/Pal-AI-Lab/Cortico) 的一个 prov
 
 | id | 服务 | 平台 | 协议 | 默认模型 |
 |---|---|---|---|---|
+| `ailzd` | 安域 | `https://x.ailzd.com/v1` | responses | `deepseek-v4.1-flash-1017` |
 | `deepseek` | DeepSeek | `https://api.deepseek.com` | responses | `deepseek-flash` |
 | `qwen` | 通义千问 | 国内 `dashscope.aliyuncs.com`,国际 `dashscope-intl.aliyuncs.com`(新加坡) | responses | `qwen3.8-flash` |
 | `kimi` | Kimi | 国内 `api.moonshot.cn/v1`,国际 `api.moonshot.ai/v1` | responses | `kimi-k3` |
@@ -28,13 +29,14 @@ Coo Pet Provider:[Cortico](https://github.com/Pal-AI-Lab/Cortico) 的一个 prov
 | `xai` | xAI | `https://api.x.ai/v1` | responses | `grok-4.3` |
 
 表在 `src/vendors.ts`,数据取自各家文档(国内平台 2026-09-24,其余 2026-10-08,默认模型和智谱、OpenRouter 的思考档位 2026-10-09 复核，Gemini 4 四个型号 2026-11-19)。默认模型取每家快、便宜、能看图的那档(Gemini 取 `gemini-4-hydrogen`,能听音频);
-`Vendor.models` 是另外几个推荐的模型名,任何那一家接受的模型名都能填。**拿真实 Key 跑过的只有 DeepSeek、Anthropic 和阶跃 Step Plan**。
+`Vendor.models` 是另外几个推荐的模型名,任何那一家接受的模型名都能填。真实服务验证过 DeepSeek、Anthropic、阶跃 Step Plan；安域已检查模型列表、默认模型的 Responses 请求和非流式响应，其他模型与图片、工具能力未逐一验证。
 
 - **哪一家、哪个平台**:按 `baseUrl` 认(`locate` / `vendorOf`),端点里不另存字段。有国内、国际两个平台的服务账号和 Key 不通用,
   各自一个端点:国内用服务 id 作端点名,国际加 `-intl`(`endpointName`)。智谱国内的 Responses 端点在 `/api/v1` 下,不是对话接口的 `/api/paas/v4`。
 - **协议**:列出的服务按平台走(`Site.protocol`);`options.protocol` 可改;别的地址不填时走 `responses`。
   MiniMax 的 Responses 使用非流式兼容回退(`nonStreamingResponses`):流中可能提前结束工具项,最终响应也可能修订已结束项;
   等完整响应校验成功后再执行工具,避免空参数调用和已回复后的协议错误重试。工具开始执行前需等待整条响应返回。
+  安域也使用此回退:其流式响应会重复输出内容段,并可能在终态修订输出项;连接测试和生成请求读取完整的非流式响应后再处理工具。
 - **思考档位**:不思考 / 快 / 标准 / 最深,Responses 发 `reasoning.effort`、Chat 发 `reasoning_effort` = `none` / `low` / `high` / `max`;
   某家文档写明只收别的值时按 `effortOf` 换算(`Vendor.effort`、平台的 `Site.effort`、个别模型的 `Vendor.modelEffort`):千问 `high→medium`、`max→xhigh`;
   Kimi、智谱两个平台的 GLM-5.3 系列、OpenRouter 的 `z-ai/glm-5.3-flash` 没有 `none`,换成 `low`;MiniMax、阶跃星辰(两种计费)没有 `max`,换成 `high`;千帆、智谱的 GLM-4.6V 没写 effort,不发;
@@ -47,7 +49,7 @@ Coo Pet Provider:[Cortico](https://github.com/Pal-AI-Lab/Cortico) 的一个 prov
   DeepSeek 不补会回 400;OpenRouter 不补。端点因此回 400 时，桌宠的失败气泡请使用者反馈给开发者。
 - **空正文的 assistant 消息**:Kimi(`assistantTextRequired`)的输入里不带正文为空或只有空白的 assistant 消息;只调工具的一轮会在上下文里留下这样一条，
   带着它的请求被回 400 `text content is empty`。上下文里的记录不变，其余服务照发。
-- **图片与附件**:端点勾了「多模态」才发。新建端点和选模型时，按那一家列明能看图的模型(`Vendor.vision`)自动勾上或去掉「多模态」。
+- **图片与附件**:端点勾了「多模态」才发。新建端点和选模型时，按那一家列明能看图的模型(`Vendor.vision`)自动勾上或去掉「多模态」。安域新建端点默认允许所有模型名发送图片；这是客户端放开发送，不代表上游每个模型都接受图片。安域的模型列表来自 `/models`，上游拒绝图片、工具或推理请求时会显示服务端错误。
   Gemini 协议的端点还发音频、视频、PDF 和纯文本(`src/gemini/wire.ts` 的 `geminiInlineMime`),豆包还发音频(见下面「音频」),其余服务只发图片。
   上下文里的每份附件每次请求都发，直到交接。Chat 的工具结果不带图片,图片挪到紧跟其后的一条 user 消息里;
   千问、智谱国内、阶跃星辰、千帆的 Responses 文档写明 `function_call_output.output` 只收字符串(`toolOutputText`),也这样挪。

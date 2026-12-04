@@ -16,16 +16,25 @@ function serverOrigin(baseUrl) {
 }
 
 class SyncApiError extends Error {
-  constructor(status, code, details = {}) {
+  constructor(status, code, details = {}, { stage = null, requestId = null } = {}) {
     super(code);
     this.name = 'SyncApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.stage = stage;
+    this.requestId = requestId;
   }
 }
 
-function createSyncClient({ baseUrl, deviceToken, fetcher = fetch }) {
+function attachRequestContext(error, stage, requestId) {
+  const contextual = error instanceof Error ? error : new Error(String(error));
+  if (stage) contextual.stage = stage;
+  if (requestId) contextual.requestId = requestId;
+  return contextual;
+}
+
+function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = null, errorStage = null }) {
   const origin = serverOrigin(baseUrl);
   if (typeof deviceToken !== 'string' || !/^[A-Za-z0-9._~-]{16,256}$/u.test(deviceToken)) {
     throw new TypeError('invalid device token');
@@ -33,14 +42,20 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch }) {
   const auth = { authorization: `Bearer ${deviceToken}` };
 
   async function json(path, init = {}) {
-    const response = await fetcher(`${origin}${path}`, {
-      ...init,
-      headers: { ...auth, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }), ...init.headers },
-    });
+    let response;
+    try {
+      response = await fetcher(`${origin}${path}`, {
+        ...init,
+        headers: { ...auth, ...(init.body === undefined ? {} : { 'content-type': 'application/json' }), ...init.headers,
+          ...(requestId ? { 'x-request-id': requestId } : {}) },
+      });
+    } catch (error) { throw attachRequestContext(error, errorStage, requestId); }
     if (!response.ok) {
       let body = {};
       try { body = await response.json(); } catch { /* non-JSON error response */ }
-      throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body);
+      throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+        stage: errorStage, requestId: response.headers.get('x-request-id') ?? requestId,
+      });
     }
     return response.json();
   }
@@ -151,21 +166,24 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch }) {
   });
 }
 
-async function enrollSyncDevice({ baseUrl, pairingCode, label, fetcher = fetch }) {
+async function enrollSyncDevice({ baseUrl, pairingCode, label, fetcher = fetch, requestId = null }) {
   const origin = serverOrigin(baseUrl);
   if (typeof pairingCode !== 'string' || !/^[A-Fa-f0-9]{12}$/u.test(pairingCode.trim())) {
     throw new TypeError('invalid pairing code');
   }
   if (typeof label !== 'string' || !label.trim() || Buffer.byteLength(label.trim()) > 160) throw new TypeError('invalid device label');
-  const response = await fetcher(`${origin}/api/v1/devices/pair`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code: pairingCode.trim(), label: label.trim() }),
-  });
+  let response;
+  try {
+    response = await fetcher(`${origin}/api/v1/devices/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(requestId ? { 'x-request-id': requestId } : {}) },
+      body: JSON.stringify({ code: pairingCode.trim(), label: label.trim() }),
+    });
+  } catch (error) { throw attachRequestContext(error, 'pairing', requestId); }
   if (!response.ok) {
     let code = 'sync_request_failed';
     try { code = (await response.json()).error ?? code; } catch { /* non-JSON error response */ }
-    throw new SyncApiError(response.status, code);
+    throw new SyncApiError(response.status, code, {}, { stage: 'pairing', requestId: response.headers.get('x-request-id') ?? requestId });
   }
   return response.json();
 }
