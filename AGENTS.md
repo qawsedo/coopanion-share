@@ -61,9 +61,7 @@ is unavoidable.
    people also read exists in all eleven languages and changes in all of them in the same
    commit: UI text, and the personas in `core/seed/persona/`. Environment prompts, events and
    release notes exist in Chinese and English.
-5. **Third-party material is never committed**: character art, reference images, audio, model
-   weights. A precedent is not a permission.
-6. **Interface motion goes through the motion levels.** A new animation in the settings window or
+5. **Interface motion goes through the motion levels.** A new animation in the settings window or
    on the pet's pages takes its duration and easing from the motion variables, says what it does at
    medium and low, and lets a script ask `motionLevel()` instead of the system: docs/DEVELOPMENT.md
    「动画与动态效果」.
