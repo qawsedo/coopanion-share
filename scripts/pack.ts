@@ -31,6 +31,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unzipSync } from 'fflate';
+import { copyPackTree } from './pack-copy.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const OUT = join(ROOT, 'build', 'app');
@@ -136,10 +137,10 @@ const skip = (base: string) => (src: string) => {
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
-cpSync(join(ROOT, 'app'), join(OUT, 'app'), { recursive: true });
-cpSync(join(ROOT, 'core'), join(OUT, 'core'), { recursive: true });
+copyPackTree(join(ROOT, 'app'), join(OUT, 'app'));
+copyPackTree(join(ROOT, 'core'), join(OUT, 'core'));
 // the coopanion World (core/notice.ts) tells Coo these after an update
-cpSync(join(ROOT, 'docs', 'releases'), join(OUT, 'docs', 'releases'), { recursive: true });
+copyPackTree(join(ROOT, 'docs', 'releases'), join(OUT, 'docs', 'releases'));
 cpSync(join(ROOT, 'build', 'cortico'), join(OUT, 'build', 'cortico'), { recursive: true, filter: (src) => !src.endsWith('.map') && skip(join(ROOT, 'build', 'cortico'))(src) });
 // the settings window (app/main.cjs serves it)
 cpSync(join(ROOT, 'build', 'console'), join(OUT, 'build', 'console'), { recursive: true, filter: (src) => !src.endsWith('.map') });
