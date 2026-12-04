@@ -33,7 +33,10 @@ export class SyncStore {
         label TEXT NOT NULL,
         token_hash TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        revoked_at TEXT
+        revoked_at TEXT,
+        status TEXT NOT NULL DEFAULT 'authorized',
+        pending_expires_at TEXT,
+        last_authenticated_at TEXT
       );
       CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
@@ -200,6 +203,9 @@ export class SyncStore {
     `);
     const deviceColumns = new Set(this.db.prepare('PRAGMA table_info(devices)').all().map(column => column.name));
     if (!deviceColumns.has('account_id')) this.db.exec('ALTER TABLE devices ADD COLUMN account_id TEXT REFERENCES accounts(id)');
+    if (!deviceColumns.has('status')) this.db.exec("ALTER TABLE devices ADD COLUMN status TEXT NOT NULL DEFAULT 'authorized'");
+    if (!deviceColumns.has('pending_expires_at')) this.db.exec('ALTER TABLE devices ADD COLUMN pending_expires_at TEXT');
+    if (!deviceColumns.has('last_authenticated_at')) this.db.exec('ALTER TABLE devices ADD COLUMN last_authenticated_at TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS devices_account_id ON devices(account_id)');
     if (ownerEmail && ownerPasswordHash) {
       const existing = this.db.prepare('SELECT id, email, password_hash FROM accounts ORDER BY created_at, id LIMIT 1').get();
@@ -212,7 +218,7 @@ export class SyncStore {
       }
       this.db.prepare('UPDATE devices SET account_id = ? WHERE account_id IS NULL').run(accountId);
     }
-    this.byToken = this.db.prepare('SELECT id, label, revoked_at FROM devices WHERE token_hash = ?');
+    this.byToken = this.db.prepare('SELECT id, label, account_id, revoked_at, status, pending_expires_at FROM devices WHERE token_hash = ?');
     this.byIdempotency = this.db.prepare('SELECT * FROM revisions WHERE device_id = ? AND idempotency_key = ?');
     this.current = this.db.prepare("SELECT value FROM state WHERE key = 'latest_revision'");
   }
@@ -318,7 +324,9 @@ export class SyncStore {
   }
 
   createPairingCode(accountId, code, expiresAt) {
-    this.db.prepare('DELETE FROM pairing_codes WHERE consumed_at IS NOT NULL OR expires_at <= ?').run(new Date().toISOString());
+    const now = new Date(Date.now()).toISOString();
+    this.db.prepare('DELETE FROM pairing_codes WHERE consumed_at IS NOT NULL OR expires_at <= ?').run(now);
+    this.db.prepare("DELETE FROM devices WHERE status = 'pending' AND pending_expires_at <= ?").run(now);
     this.db.prepare('INSERT INTO pairing_codes (code_hash, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
       .run(sha256Hex(code), accountId, expiresAt, new Date().toISOString());
   }
@@ -334,7 +342,7 @@ export class SyncStore {
       }
       this.db.prepare('UPDATE pairing_codes SET consumed_at = ? WHERE code_hash = ? AND consumed_at IS NULL')
         .run(new Date().toISOString(), codeHash);
-      const device = this.createDevice(label, row.accountId);
+      const device = this.createDevice(label, row.accountId, { status: 'pending', pendingExpiresAt: row.expiresAt });
       this.db.exec('COMMIT');
       return device;
     } catch (error) {
@@ -344,9 +352,12 @@ export class SyncStore {
   }
 
   authenticateDevice(token) {
-    const match = this.db.prepare('SELECT id, label, account_id AS accountId, revoked_at AS revokedAt FROM devices WHERE token_hash = ?')
-      .get(tokenHash(token).toString('hex'));
-    return match && !match.revokedAt ? { id: match.id, label: match.label, accountId: match.accountId } : null;
+    const match = this.byToken.get(tokenHash(token).toString('hex'));
+    if (!match || match.revoked_at || match.status === 'pending' && Date.parse(match.pending_expires_at) <= Date.now()) return null;
+    const authenticatedAt = new Date().toISOString();
+    this.db.prepare("UPDATE devices SET status = 'authorized', pending_expires_at = NULL, last_authenticated_at = ? WHERE id = ?")
+      .run(authenticatedAt, match.id);
+    return { id: match.id, label: match.label, accountId: match.account_id };
   }
 
   appendChange({ device, operationId, objectId, objectType, baseVersion, payload, payloadDigest }) {
@@ -570,24 +581,29 @@ export class SyncStore {
     return true;
   }
 
-  createDevice(label, accountId = null) {
+  createDevice(label, accountId = null, { status = 'authorized', pendingExpiresAt = null } = {}) {
     const id = randomUUID();
     const token = randomBytes(32).toString('base64url');
-    this.db.prepare('INSERT INTO devices (id, label, token_hash, created_at, account_id) VALUES (?, ?, ?, ?, ?)')
-      .run(id, label, tokenHash(token).toString('hex'), new Date().toISOString(), accountId);
+    this.db.prepare('INSERT INTO devices (id, label, token_hash, created_at, account_id, status, pending_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, label, tokenHash(token).toString('hex'), new Date().toISOString(), accountId, status, pendingExpiresAt);
     return { device: { id, label }, token };
   }
 
   listDevices() {
-    return this.db.prepare('SELECT id, label, created_at AS createdAt, revoked_at AS revokedAt FROM devices ORDER BY created_at, id').all();
+    return this.db.prepare(`SELECT id, label, created_at AS createdAt, revoked_at AS revokedAt, status,
+      last_authenticated_at AS lastAuthenticatedAt FROM devices ORDER BY created_at, id`).all();
   }
 
   listAccountDevices(accountId) {
-    return this.db.prepare('SELECT id, label, created_at AS createdAt, revoked_at AS revokedAt FROM devices WHERE account_id = ? ORDER BY created_at, id').all(accountId);
+    const now = new Date(Date.now()).toISOString();
+    this.db.prepare("DELETE FROM devices WHERE account_id = ? AND status = 'pending' AND pending_expires_at <= ?")
+      .run(accountId, now);
+    return this.db.prepare(`SELECT id, label, created_at AS createdAt, revoked_at AS revokedAt, status,
+      last_authenticated_at AS lastAuthenticatedAt FROM devices WHERE account_id = ? ORDER BY created_at, id`).all(accountId);
   }
 
   revokeDevice(id, accountId = null) {
-    return this.db.prepare('UPDATE devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND (? IS NULL OR account_id = ?)')
+    return this.db.prepare("UPDATE devices SET revoked_at = COALESCE(revoked_at, ?), status = 'revoked' WHERE id = ? AND (? IS NULL OR account_id = ?)")
       .run(new Date().toISOString(), id, accountId, accountId).changes > 0;
   }
 

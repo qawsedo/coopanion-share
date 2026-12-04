@@ -244,6 +244,7 @@ const it: Translation<PetText> = {
     saidBubbleHoldSec: { title: 'Durata dei fumetti di input', description: "Secondi dall'invio o dalla fine del riconoscimento vocale; 0 = automatico, svaniscono dopo la risposta." },
     selfAdjust: { title: 'Autoregolazione', description: 'off: Coo non può cambiare le impostazioni né mettersi in silenzio per un po\'. default: personaggio, abiti, movimento e russare cambiano direttamente; dimensione, dimensione dei fumetti, dimensione del testo, suoni, modalità notte, pulsanti al passaggio e come ti chiama aspettano il tuo consenso. any: tutto cambia direttamente. custom: come spuntato nella pagina Abitudini; ciò che è spuntato cambia direttamente, il resto aspetta il tuo consenso.' },
     windowEnabled: { title: "Apri la finestra dell'animaletto all'avvio" },
+    displayRoaming: { title: 'Spostarsi tra gli schermi', description: 'I percorsi autonomi proseguono sugli schermi che condividono un bordo. Se c’è uno spazio tra loro, il passaggio non avviene.' },
     scale: { title: 'Dimensione' },
     bubbleSize: { title: 'Dimensione dei fumetti', description: "Larghezza, margini, angoli e punta dei fumetti dell'animaletto e dei tuoi, 1 è il valore predefinito; il testo mantiene la sua dimensione." },
     fontSize: { title: 'Dimensione del testo', description: 'Dimensione del testo nei fumetti, 1 è il valore predefinito; i fumetti mantengono la loro larghezza.' },

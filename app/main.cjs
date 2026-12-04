@@ -892,6 +892,18 @@ ipcMain.handle('settings:sync:connect', (event, input) => {
     return connected;
   })();
 });
+ipcMain.handle('settings:sync:retry', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return (async () => {
+    const connected = await runSyncOperation(() => syncManager.retryConnection());
+    await syncRunner.connected();
+    return connected;
+  })();
+});
+ipcMain.handle('settings:sync:cancel-pending', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  return runSyncOperation(() => syncManager.cancelPendingConnection());
+});
 ipcMain.handle('settings:sync:sync-now', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
   return syncRunner.syncNow();

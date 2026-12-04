@@ -45,7 +45,7 @@ cooStyle.textContent = COO_CSS;
 document.head.append(cooStyle, skinStyle, accentStyle, bubbleStyle);
 
 const prefs = {
-  roam: 'calm', sound: true, theme: document.documentElement.dataset.theme, scale: 1, bubbleSize: 1, fontSize: 1, bubbleSpeed: 1, sayBubbleHoldSec: 0, glow: 7, user: '', mic: false, micDevice: '', bot: null,
+  roam: 'calm', roamAcrossDisplays: true, sound: true, theme: document.documentElement.dataset.theme, scale: 1, bubbleSize: 1, fontSize: 1, bubbleSpeed: 1, sayBubbleHoldSec: 0, glow: 7, user: '', mic: false, micDevice: '', bot: null,
   /** Voice input: switched on, recognizer ready, why not, how to talk, and the mode in force. */
   voice: { enabled: false, ready: false, detail: null, hint: '', mode: 'hold' },
   /** The actions shown as buttons beside the pet on hover. */
@@ -443,6 +443,7 @@ function applyPrefs(p) {
   if (typeof p.bubbleSpeed === 'number') prefs.bubbleSpeed = p.bubbleSpeed;
   if (typeof p.sayBubbleHoldSec === 'number') prefs.sayBubbleHoldSec = p.sayBubbleHoldSec;
   if (typeof p.rememberPosition === 'boolean') { prefs.rememberPosition = p.rememberPosition; reportPosition(); }
+  if (typeof p.roamAcrossDisplays === 'boolean') prefs.roamAcrossDisplays = p.roamAcrossDisplays;
   if (typeof p.user === 'string') prefs.user = p.user;
   if (typeof p.micDevice === 'string' && p.micDevice !== prefs.micDevice) { prefs.micDevice = p.micDevice; stopMic(); }
   if (typeof p.mic === 'boolean') { prefs.mic = p.mic; p.mic && !watching ? startMic() : stopMic(); }
@@ -524,8 +525,26 @@ function setBody(change) {
 
 /* ---------- body events → World ---------- */
 const walkTargets = new Map();
+let crossingDisplay = false;
+async function crossDisplayEdge(d) {
+  if (crossingDisplay || !prefs.roamAcrossDisplays || !host?.crossEdge) { body?.resumeRoaming?.(); return; }
+  crossingDisplay = true;
+  document.body.style.opacity = '0';
+  try {
+    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+    const to = await host.crossEdge(d.edge, d.position).catch(() => null);
+    if (!to) { body?.resumeRoaming?.(); return; }
+    await settleSize(to);
+    if (!body?.continueAcrossEdge?.(d.edge, to.position, d.run === true)) body?.resumeRoaming?.();
+  } finally {
+    document.body.style.opacity = '';
+    crossingDisplay = false;
+  }
+}
 function onBody(kind, d) {
-  if (kind === 'arrived' || kind === 'interrupted') {
+  if (kind === 'edge') {
+    void crossDisplayEdge(d);
+  } else if (kind === 'arrived' || kind === 'interrupted') {
     if (!d.walkId || !walkTargets.has(d.walkId)) return;
     walkTargets.delete(d.walkId);
     const y = typeof d.y === 'number' ? d.y : at()?.y;

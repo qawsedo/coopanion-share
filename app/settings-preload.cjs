@@ -40,6 +40,8 @@ if (ipcRenderer.sendSync('settings:update').auto) {
 contextBridge.exposeInMainWorld('coopanionSync', {
   status: () => ipcRenderer.invoke('settings:sync:status'),
   connect: (connection) => ipcRenderer.invoke('settings:sync:connect', connection),
+  retryConnection: () => ipcRenderer.invoke('settings:sync:retry'),
+  cancelPendingConnection: () => ipcRenderer.invoke('settings:sync:cancel-pending'),
   syncNow: () => ipcRenderer.invoke('settings:sync:sync-now'),
   checkRemote: () => ipcRenderer.invoke('settings:sync:check-remote'),
   publish: () => ipcRenderer.invoke('settings:sync:publish'),

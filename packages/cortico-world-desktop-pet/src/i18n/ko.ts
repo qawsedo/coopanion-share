@@ -244,6 +244,7 @@ const ko: Translation<PetText> = {
     saidBubbleHoldSec: { title: '입력 말풍선 표시 시간', description: '전송하거나 음성 인식이 끝난 뒤 표시하는 시간(초)입니다. 0은 자동이며 답변에 맞춰 사라집니다.' },
     selfAdjust: { title: 'Coo가 설정하는 권한', description: 'off 금지: Coo가 설정을 바꿀 수 없고 잠시 조용히 하기도 쓸 수 없습니다. default 기본: 외형, 꾸미기, 걷기, 코골이는 직접 바꾸고, 크기, 말풍선 크기, 글자 크기, 효과음, 야간 모드, 호버 버튼, 부를 이름은 먼저 동의를 구합니다. any 모두: 전부 직접 바꿉니다. custom 사용자 지정: 「습관」 페이지에서 체크한 항목은 직접 바꾸고, 나머지는 먼저 동의를 구합니다.' },
     windowEnabled: { title: '시작할 때 펫 창 열기' },
+    displayRoaming: { title: '디스플레이 간 이동', description: '자율 보행 중 가장자리가 맞닿은 디스플레이로 이동합니다. 사이에 간격이 있는 디스플레이로는 이동하지 않습니다.' },
     scale: { title: '크기' },
     bubbleSize: { title: '말풍선 크기', description: '펫과 당신의 말풍선 너비, 여백, 모서리, 꼬리. 1이 기본이며 글자 크기는 그대로입니다.' },
     fontSize: { title: '글자 크기', description: '말풍선 안 글자 크기. 1이 기본이며 말풍선 너비는 그대로입니다.' },

@@ -32,6 +32,7 @@ const { capturePortrait } = require('./portrait.cjs');
 const { createWindowSource, ledgesFrom, windowsFrom } = require('./windows.cjs');
 const { createAppStoreRule } = require('./app-store.cjs');
 const { watchRenderer } = require('./renderer-gone.cjs');
+const { crossingForEdge } = require('./display-neighbor.cjs');
 
 /** A line the World logs as a warning (src/window-host.ts); other lines of this process are logged at debug. */
 const warn = (line) => console.log(`[warn] ${line}`);
@@ -603,6 +604,19 @@ function runPetHost({ url, parentPid = 0, tray: withTray = true }) {
     const { pt, d } = other, fromDisplay = display();
     const from = coverArea(fromDisplay, overTaskbar), wa = cover(d);
     return { x: pt.x - wa.x, y: pt.y - wa.y, w: wa.width, h: wa.height, dx: from.x - wa.x, dy: from.y - wa.y };
+  });
+  handlePet('pet:crossEdge', (_e, request) => {
+    if (!request || !['left', 'right', 'top', 'bottom'].includes(request.edge) || !Number.isFinite(request.position)) return null;
+    const displays = screen.getAllDisplays(), current = displays.find((d) => d.id === displayId);
+    if (!current) return null;
+    const verticalEdge = request.edge === 'left' || request.edge === 'right';
+    const from = coverArea(current, overTaskbar);
+    const currentOrigin = verticalEdge ? current.bounds.y - from.y : current.bounds.x - from.x;
+    const crossing = crossingForEdge(displays, current.id, request.edge, request.position - currentOrigin);
+    if (!crossing) return null;
+    const area = cover(crossing.display);
+    const origin = verticalEdge ? crossing.display.bounds.y - area.y : crossing.display.bounds.x - area.x;
+    return { edge: request.edge, position: crossing.position + origin, w: area.width, h: area.height };
   });
 
   // a pet is not an app to switch to

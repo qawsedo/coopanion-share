@@ -5,10 +5,18 @@
 import { describe, expect, it } from 'vitest';
 import { LANGUAGES, pick } from 'cortico/core/language.ts';
 import { PET_TEXT, petText } from '../src/i18n/index.ts';
-import { desktopPetConfigGroups } from '../src/config.ts';
+import { DESKTOP_PET_DEFAULTS, desktopPetConfigGroups } from '../src/config.ts';
 import { coerceGroupValues } from 'cortico/core/config-schema.ts';
 
 describe('the text table of a language', () => {
+  it('declares display roaming in every language as a hot boolean preference', () => {
+    const key = 'worlds.desktop-pet.window.roamAcrossDisplays';
+    for (const language of LANGUAGES) {
+      const group = desktopPetConfigGroups(language).find((g) => g.id === 'world:desktop-pet')!;
+      expect(group.schema.properties[key]).toMatchObject({ type: 'boolean', 'x-hot': true, title: petText(language).config.displayRoaming.title });
+      expect(coerceGroupValues(group, { [key]: DESKTOP_PET_DEFAULTS.window.roamAcrossDisplays }, language)).toEqual({ values: { [key]: DESKTOP_PET_DEFAULTS.window.roamAcrossDisplays } });
+    }
+  });
   it('declares the recognition service preference as a writable hot boolean in every language', () => {
     const key = 'worlds.desktop-pet.asr.serviceEnabled';
     for (const language of LANGUAGES) {

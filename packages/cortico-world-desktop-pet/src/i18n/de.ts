@@ -244,6 +244,7 @@ const de: Translation<PetText> = {
     saidBubbleHoldSec: { title: 'Anzeigedauer der Eingabeblasen', description: 'Sekunden ab dem Senden oder dem Ende der Spracherkennung; 0 = automatisch, ausgeblendet nach der Antwort.' },
     selfAdjust: { title: 'Selbsteinstellung', description: 'off: Coo kann die Einstellungen nicht ändern und auch nicht zeitweise still sein. default: Figur, Outfit, Herumlaufen und Schnarchen ändert Coo direkt; Größe, Blasengröße, Schriftgröße, Töne, Nachtmodus, Hover-Schaltflächen und dein Name warten auf deine Zustimmung. any: Alles ändert Coo direkt. custom: wie auf der Seite „Gewohnheiten“ angehakt; Angehaktes ändert Coo direkt, der Rest wartet auf deine Zustimmung.' },
     windowEnabled: { title: 'Haustier-Fenster beim Start öffnen' },
+    displayRoaming: { title: 'Zwischen Bildschirmen wechseln', description: 'Eigenständige Wege führen auf Bildschirme mit gemeinsamer Kante weiter. Bei einem Abstand dazwischen ist kein Wechsel möglich.' },
     scale: { title: 'Größe' },
     bubbleSize: { title: 'Blasengröße', description: 'Breite, Innenabstand, Ecken und Spitze der Blasen des Haustiers und deiner, 1 ist der Standard; die Schrift behält ihre Größe.' },
     fontSize: { title: 'Schriftgröße', description: 'Größe der Schrift in den Blasen, 1 ist der Standard; die Blasen behalten ihre Breite.' },

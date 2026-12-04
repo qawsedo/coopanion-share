@@ -244,6 +244,7 @@ const es419: Translation<PetText> = {
     saidBubbleHoldSec: { title: 'Duración de las burbujas de entrada', description: 'Segundos desde el envío o el fin del reconocimiento de voz; 0 = automático, se desvanecen tras la respuesta.' },
     selfAdjust: { title: 'Autoajuste', description: 'off: Coo no puede cambiar los ajustes ni quedarse en silencio un rato. default: personaje, atuendo, paseos y ronquidos cambian directamente; tamaño, tamaño de las burbujas, tamaño del texto, sonidos, modo nocturno, botones al pasar el cursor y cómo te llama esperan tu consentimiento. any: todo cambia directamente. custom: según lo marcado en la página Hábitos; lo marcado cambia directamente y lo demás espera tu consentimiento.' },
     windowEnabled: { title: 'Abrir la ventana de la mascota al iniciar' },
+    displayRoaming: { title: 'Moverse entre pantallas', description: 'Los recorridos autónomos continúan en pantallas que comparten un borde. Si hay un espacio entre ellas, no se cruzará.' },
     scale: { title: 'Tamaño' },
     bubbleSize: { title: 'Tamaño de las burbujas', description: 'Ancho, márgenes, esquinas y punta de las burbujas de la mascota y las tuyas, 1 es el valor predeterminado; el texto mantiene su tamaño.' },
     fontSize: { title: 'Tamaño del texto', description: 'Tamaño del texto en las burbujas, 1 es el valor predeterminado; las burbujas mantienen su ancho.' },

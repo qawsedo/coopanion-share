@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 
 const require = createRequire(import.meta.url);
 const { createSyncServer } = require('../sync-server/server.mjs') as {
@@ -22,6 +24,7 @@ const servers: Server[] = [];
 const passwordHash = await hashPassword('correct horse battery staple');
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -123,15 +126,39 @@ describe('account authentication and device pairing', () => {
     const created = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
     const { code } = await created.json() as { code: string };
 
+    const pairingRequestId = '1b5f75d9-5be7-4e10-b777-ea6908dfb49d';
+    const requestLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const generatedRequestId = await fetch(`${baseUrl}/healthz`, { headers: { 'x-request-id': 'invalid-fixture-id' } });
+    expect(generatedRequestId.headers.get('x-request-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu);
     const paired = await fetch(`${baseUrl}/api/v1/devices/pair`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': pairingRequestId },
       body: JSON.stringify({ code, label: 'fixture desktop' }),
     });
     expect(paired.status).toBe(201);
+    expect(paired.headers.get('x-request-id')).toBe(pairingRequestId);
     const credential = await paired.json() as { token: string; device: { id: string } };
     expect((await fetch(`${baseUrl}/api/v1/devices/pair`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, label: 'second desktop' }),
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': pairingRequestId }, body: JSON.stringify({ code, label: 'second desktop' }),
     })).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/v1/devices/pair`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-request-id': pairingRequestId },
+      body: JSON.stringify({ code: 'DEADBEEF0001', label: 'invalid desktop' }),
+    })).status).toBe(401);
+    expect(JSON.stringify(requestLog.mock.calls)).not.toContain(code);
+    expect(JSON.stringify(requestLog.mock.calls)).not.toContain(credential.token);
+    expect(JSON.stringify(requestLog.mock.calls)).not.toContain('fixture-invalid-device-token');
+    expect(JSON.stringify(requestLog.mock.calls)).toContain('pairing');
+    const pendingList = await fetch(`${baseUrl}/api/v1/auth/devices`, { headers: { cookie } });
+    expect(await pendingList.json()).toMatchObject({ devices: [{ id: credential.device.id, status: 'pending' }] });
+    const rejectedVerification = await fetch(`${baseUrl}/api/v1/snapshots/latest`, { headers: {
+      authorization: 'Bearer fixture-invalid-device-token', 'x-request-id': pairingRequestId,
+    } });
+    expect(rejectedVerification.status).toBe(401);
+    expect(rejectedVerification.headers.get('x-request-id')).toBe(pairingRequestId);
+    expect(JSON.stringify(requestLog.mock.calls)).toContain(pairingRequestId);
+    expect(JSON.stringify(requestLog.mock.calls)).toContain('device-verification');
+    expect(await (await fetch(`${baseUrl}/api/v1/auth/devices`, { headers: { cookie } })).json())
+      .toMatchObject({ devices: [{ id: credential.device.id, status: 'pending' }] });
     const expiring = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
     const expiredCode = await expiring.json() as { code: string };
     const now = Date.now();
@@ -146,13 +173,89 @@ describe('account authentication and device pairing', () => {
 
     const listed = await fetch(`${baseUrl}/api/v1/auth/devices`, { headers: { cookie } });
     const listedText = await listed.text();
-    expect(JSON.parse(listedText)).toMatchObject({ devices: [{ id: credential.device.id, label: 'fixture desktop' }] });
+    expect(JSON.parse(listedText)).toMatchObject({ devices: [{ id: credential.device.id, label: 'fixture desktop', status: 'authorized' }] });
     expect(listedText).not.toContain(credential.token);
     const revoke = await fetch(`${baseUrl}/api/v1/auth/devices/${credential.device.id}`, {
       method: 'DELETE', headers: { cookie, 'x-csrf-token': csrfToken },
     });
     expect(revoke.status).toBe(204);
+    expect(await (await fetch(`${baseUrl}/api/v1/auth/devices`, { headers: { cookie } })).json())
+      .toMatchObject({ devices: [{ id: credential.device.id, status: 'revoked' }] });
     expect((await fetch(`${baseUrl}/api/v1/snapshots/latest`, { headers: { authorization: `Bearer ${credential.token}` } })).status).toBe(401);
+  });
+
+  it('routes device sync requests past the Core WebUI proxy', async () => {
+    const baseUrl = await start({ coreOrigin: 'http://127.0.0.1:1' });
+    const accepted = await login(baseUrl);
+    const cookie = accepted.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+    const { csrfToken } = await accepted.json() as { csrfToken: string };
+    const created = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, {
+      method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken },
+    });
+    const { code } = await created.json() as { code: string };
+    const paired = await fetch(`${baseUrl}/api/v1/devices/pair`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, label: 'fixture desktop' }),
+    });
+    const credential = await paired.json() as { token: string };
+
+    const latest = await fetch(`${baseUrl}/api/v1/snapshots/latest`, {
+      headers: { authorization: `Bearer ${credential.token}` },
+    });
+    expect(latest.status).toBe(404);
+    expect(latest.headers.get('x-cortico-auth')).toBeNull();
+
+    const changes = await fetch(`${baseUrl}/api/v1/changes`, {
+      headers: { authorization: `Bearer ${credential.token}` },
+    });
+    expect(changes.status).toBe(200);
+    expect(changes.headers.get('x-cortico-auth')).toBeNull();
+  });
+
+  it('expires pending devices without authorizing them', async () => {
+    const baseUrl = await start();
+    const accepted = await login(baseUrl);
+    const cookie = accepted.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+    const { csrfToken } = await accepted.json() as { csrfToken: string };
+    const created = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
+    const { code } = await created.json() as { code: string };
+    const paired = await fetch(`${baseUrl}/api/v1/devices/pair`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, label: 'fixture desktop' }),
+    });
+    const credential = await paired.json() as { token: string; device: { id: string } };
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60_000);
+    try {
+      expect((await fetch(`${baseUrl}/api/v1/snapshots/latest`, { headers: { authorization: `Bearer ${credential.token}` } })).status).toBe(401);
+      expect(await (await fetch(`${baseUrl}/api/v1/auth/devices`, { headers: { cookie } })).json()).toEqual({ devices: [] });
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('migrates legacy devices as authorized and records authenticated requests', async () => {
+    const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-sync-auth-legacy-device-'));
+    roots.push(root);
+    const token = 'fixture-legacy-device-token';
+    const database = new DatabaseSync(join(root, 'sync.sqlite'));
+    database.exec(`CREATE TABLE devices (
+      id TEXT PRIMARY KEY, label TEXT NOT NULL, token_hash TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT
+    )`);
+    database.prepare('INSERT INTO devices (id, label, token_hash, created_at) VALUES (?, ?, ?, ?)')
+      .run('fixture-legacy-device', 'existing desktop', createHash('sha256').update(token).digest('hex'), new Date().toISOString());
+    database.close();
+
+    const server = createSyncServer({ dataDir: root, encryptionKey: Buffer.alloc(32, 31),
+      ownerEmail: 'owner@example.test', ownerPasswordHash: passwordHash });
+    servers.push(server);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('sync server did not bind a TCP port');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    expect((await fetch(`${baseUrl}/api/v1/snapshots/latest`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(404);
+    const accepted = await login(baseUrl);
+    const cookie = accepted.headers.get('set-cookie')?.split(';', 1)[0] ?? '';
+    const listed = await fetch(`${baseUrl}/api/v1/auth/devices`, { headers: { cookie } });
+    expect(await listed.json()).toMatchObject({ devices: [{ id: 'fixture-legacy-device', status: 'authorized', lastAuthenticatedAt: expect.any(String) }] });
   });
 
   it('assigns existing device rows to the configured owner during the forward migration', async () => {

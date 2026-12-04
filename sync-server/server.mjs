@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect as tcpConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
@@ -25,6 +25,9 @@ const CONTENT_TYPE = 'application/vnd.coopanion.snapshot+gzip';
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
 const DEVICE_ID = /^[0-9a-f-]{36}$/i;
 const SESSION_MS = 8 * 60 * 60 * 1000;
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const isSyncApiRoute = path => path === '/api/v1/changes' || path === '/api/v1/changes/ack'
+  || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
 const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url));
 const PUBLIC_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const CONSOLE_TYPES = { ...PUBLIC_TYPES, '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json; charset=utf-8' };
@@ -255,6 +258,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     return session;
   };
   const server = createServer(async (req, res) => {
+    const requestedId = String(req.headers['x-request-id'] ?? '');
+    const requestId = REQUEST_ID.test(requestedId) ? requestedId : randomUUID();
+    res.setHeader('x-request-id', requestId);
+    const logFailure = (route, status, stage) => console.warn('sync request rejected', { requestId, route, status, stage });
     try {
       const url = new URL(req.url ?? '/', 'http://sync.local');
       const path = url.pathname;
@@ -508,16 +515,21 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         }
         const attempts = pairingAttempts.get(ip) ?? [];
         const recent = attempts.filter(time => time > Date.now() - 60_000);
-        if (recent.length >= 30) return respond(res, 429, { error: 'pairing_rate_limited' }, { 'retry-after': '60' });
+        if (recent.length >= 30) {
+          logFailure('/api/v1/devices/pair', 429, 'pairing');
+          return respond(res, 429, { error: 'pairing_rate_limited' }, { 'retry-after': '60' });
+        }
         recent.push(Date.now());
         pairingAttempts.set(ip, recent);
         const body = await jsonBody(req);
         const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
         const label = typeof body.label === 'string' ? body.label.trim() : '';
         if (!/^[A-F0-9]{12}$/u.test(code) || !label || Buffer.byteLength(label) > 160 || /[\x00-\x1f\x7f]/u.test(label)) {
+          logFailure('/api/v1/devices/pair', 400, 'pairing');
           return respond(res, 400, { error: 'invalid_pairing_request' });
         }
         const enrolled = store.consumePairingCode(code, label);
+        if (!enrolled) logFailure('/api/v1/devices/pair', 401, 'pairing');
         return enrolled ? respond(res, 201, enrolled) : respond(res, 401, { error: 'invalid_pairing_code' });
       }
       if (path === '/api/v1/auth/devices' && req.method === 'GET') {
@@ -587,7 +599,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         } catch { return respond(res, 404, { error: 'not_found' }); }
       }
 
-      if (core && ((path.startsWith('/api/') && !path.startsWith('/api/v1/admin/')) || path.startsWith('/ws/'))) {
+      if (core && ((path.startsWith('/api/') && !path.startsWith('/api/v1/admin/') && !isSyncApiRoute(path)) || path.startsWith('/ws/'))) {
         const session = sessionFor(req);
         if (!session) return respond(res, 401, { error: 'unauthorized' }, { 'x-cortico-auth': 'required' });
         if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method ?? 'GET') && !validCsrf(req, session)) {
@@ -835,7 +847,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
 
       if (path === '/api/v1/snapshots/latest' && req.method === 'GET') {
         const device = store.authenticateDevice(bearer(req) ?? '');
-        if (!device) return respond(res, 401, { error: 'unauthorized' });
+        if (!device) {
+          logFailure('/api/v1/snapshots/latest', 401, 'device-verification');
+          return respond(res, 401, { error: 'unauthorized' });
+        }
         const revision = store.latestRevision();
         return revision ? respond(res, 200, { snapshot: store.revision(revision) }) : respond(res, 404, { error: 'snapshot_not_found' });
       }
@@ -880,6 +895,11 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       }
       return respond(res, 404, { error: 'not_found' });
     } catch (error) {
+      const requestPath = new URL(req.url ?? '/', 'http://sync.local').pathname;
+      if (requestPath === '/api/v1/devices/pair') {
+        const status = error?.status === 413 ? 413 : error?.status === 415 ? 415 : error?.status === 400 ? 400 : 500;
+        logFailure(requestPath, status, 'pairing');
+      }
       if (error?.status === 413) return respond(res, 413, { error: 'request_too_large' });
       if (error?.status === 415) return respond(res, 415, { error: 'unsupported_media_type' });
       if (error?.status === 400) return respond(res, 400, { error: 'invalid_request' });

@@ -63,7 +63,7 @@ export async function connectVendor(call: WebUiCall, vendor: Vendor, key: string
       const entry = { ...d.entry };
       if (typed) {
         entry.spec = { ...(d.entry.spec as Record<string, unknown> | undefined), model: typed };
-        entry.multimodal = (vendor.vision ?? []).includes(typed);
+        entry.multimodal = vendor.multimodalByDefault === true || (vendor.vision ?? []).includes(typed);
       }
       await call(`/api/providers/${encodeURIComponent(name)}/save`, { name: d.name, entry, expectedRevision: d.revision, secretValue });
     } else {

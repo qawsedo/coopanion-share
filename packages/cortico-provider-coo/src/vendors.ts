@@ -65,6 +65,8 @@ export interface Vendor {
   models?: readonly string[];
   /** Models that read images: creating an endpoint, or typing its model in the normal mode, marks it multimodal exactly when the model is listed here. */
   vision?: readonly string[];
+  /** New endpoints send image inputs for any model name; this does not assert upstream support. */
+  multimodalByDefault?: true;
   /** Context windows the service states, where its model list does not report them. */
   contextWindows?: Readonly<Record<string, number>>;
   /** Responses and Chat: the `reasoning.effort` / `reasoning_effort` value for each level where the service takes another one. */
@@ -133,6 +135,11 @@ export const VENDORS: readonly Vendor[] = [
     vision: ['deepseek-flash'], contextWindows: { 'deepseek-flash': 1_000_000, 'deepseek-v4-pro': 1_000_000 },
     // the endpoint answers 400 when a tool call in the input has no reasoning before it
     syntheticReasoning: true,
+  },
+  {
+    id: 'ailzd', names: brand('安域'), keyHint: hint('sk-'), secret: 'AILZD_API_KEY',
+    sites: { global: { baseUrl: 'https://x.ailzd.com/v1', protocol: 'responses', keyUrl: 'https://x.ailzd.com' } },
+    model: 'deepseek-v4.1-flash-1017', multimodalByDefault: true, nonStreamingResponses: true,
   },
   {
     // Qwen3.8 takes none / low / medium / xhigh; qwen3.7-flash is cheaper up to 32K input. Both
@@ -330,8 +337,8 @@ export const vendorOf = (baseUrl: string | undefined): Vendor | null => locate(b
 /** Mainland China for Chinese, the international platforms for every other language. */
 export const defaultRegion = (language: Language): Region => (language === 'zh' ? 'cn' : 'intl');
 
-const ORDER_ZH = ['deepseek', 'qwen', 'kimi', 'glm', 'doubao', 'minimax', 'stepfun', 'stepfun-plan', 'qianfan', 'openrouter', 'openai', 'chatgpt', 'anthropic', 'gemini', 'xai'];
-const ORDER_OTHER = ['openai', 'chatgpt', 'anthropic', 'gemini', 'xai', 'openrouter', 'deepseek', 'kimi', 'qwen', 'minimax', 'glm'];
+const ORDER_ZH = ['deepseek', 'ailzd', 'qwen', 'kimi', 'glm', 'doubao', 'minimax', 'stepfun', 'stepfun-plan', 'qianfan', 'openrouter', 'openai', 'chatgpt', 'anthropic', 'gemini', 'xai'];
+const ORDER_OTHER = ['openai', 'chatgpt', 'anthropic', 'gemini', 'xai', 'openrouter', 'deepseek', 'ailzd', 'kimi', 'qwen', 'minimax', 'glm'];
 /** Services that take mainland China accounts only. */
 const MAINLAND_ONLY = ['doubao', 'qianfan', 'stepfun', 'stepfun-plan'];
 
@@ -369,7 +376,7 @@ export function vendorEntry(v: Vendor, model = v.model, region: Region = 'cn') {
     baseUrl: siteOf(v, region).baseUrl,
     secret: v.secret,
     spec: { model, thinking: true, reasoningEffort: v.defaultEffort ?? 'high', maxTokens: 8192 },
-    multimodal: (v.vision ?? []).includes(model),
+    multimodal: v.multimodalByDefault === true || (v.vision ?? []).includes(model),
     pricing: [],
     options: {},
   };

@@ -244,6 +244,7 @@ const zhHant: Translation<PetText> = {
     saidBubbleHoldSec: { title: '輸入氣泡停留時間', description: '從送出或辨識完成時起停留的秒數；0 為自動，回覆後淡出。' },
     selfAdjust: { title: '自主設定權限', description: 'off 禁止：不能自行修改設定，也不能臨時安靜；default 預設：形象、配色、走動和打呼直接修改，大小、氣泡尺寸、字體尺寸、音效、夜間模式、懸停按鈕和稱呼先徵得你同意；any 任意：都直接修改；custom 自訂：照「習慣」頁裡的勾選，勾上的直接修改，其餘先徵得你同意。' },
     windowEnabled: { title: '啟動時開啟桌寵視窗' },
+    displayRoaming: { title: '跨螢幕漫遊', description: '啟用後，Coo 自主行走時會進入邊緣相接的顯示器；顯示器之間有空隙時不會跨越。' },
     scale: { title: '大小' },
     bubbleSize: { title: '氣泡尺寸', description: '桌寵和你的氣泡的寬度、留白、圓角和尾巴，1 為預設；字級不變。' },
     fontSize: { title: '字體尺寸', description: '氣泡裡文字的大小，1 為預設；氣泡寬度不變。' },
