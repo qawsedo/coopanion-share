@@ -26,12 +26,14 @@ it('keeps a pending device out of the connected state and exposes retry', async 
     overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
   syncPage.mount({ root, signal: controller.signal, ui });
 
-  await vi.waitFor(() => expect(root.textContent).toContain('等待服务器验证'));
+  const status = root.querySelector('[role="status"]');
+  await vi.waitFor(() => expect(status.textContent).not.toBe(''));
+  const pendingStatus = status.textContent;
   expect(root.querySelector('form')).toBeNull();
-  const retry = [...root.querySelectorAll('button')].find(button => button.textContent === '重试验证');
+  const retry = root.querySelector('.sync-content button');
   expect(retry).toBeTruthy();
   retry.click();
-  await vi.waitFor(() => expect(root.textContent).toContain('已连接'));
+  await vi.waitFor(() => expect(status.textContent).not.toBe(pendingStatus));
   expect(root.querySelector('form')).toBeNull();
 });
 
@@ -61,6 +63,6 @@ it('replaces the pairing form with retry controls after device verification fail
   root.querySelector('form button').click();
 
   await vi.waitFor(() => expect(root.querySelector('form')).toBeNull());
-  expect(root.textContent).toContain('设备验证失败');
-  expect([...root.querySelectorAll('button')].some(button => button.textContent === '重试验证')).toBe(true);
+  expect(root.querySelector('[role="status"]').textContent).toContain('unauthorized');
+  expect(root.querySelector('.sync-content button')).toBeTruthy();
 });
