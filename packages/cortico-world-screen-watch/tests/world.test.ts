@@ -61,7 +61,7 @@ describe('screen-watch World lifecycle', () => {
     const cfg: ScreenWatchConfigSection = structuredClone(SCREEN_WATCH_DEFAULTS);
     cfg.observation.enabled = true;
     const events: Array<{ event: Record<string, unknown>; options?: { trigger?: string } }> = [];
-    const world = new ScreenWatchWorld({ cfg, timezone: 'UTC', runtimeDir: root, spawnWorker: fixtureWorker() });
+    const world = new ScreenWatchWorld({ cfg, timezone: 'UTC', platform: 'win32', runtimeDir: root, spawnWorker: fixtureWorker() });
     await world.start(makeHost(events));
     await vi.waitFor(() => expect(events).toHaveLength(1));
 
@@ -98,7 +98,7 @@ describe('screen-watch World lifecycle', () => {
     const cfg: ScreenWatchConfigSection = structuredClone(SCREEN_WATCH_DEFAULTS);
     cfg.observation.enabled = true;
     const events: Array<{ event: Record<string, unknown>; options?: { trigger?: string } }> = [];
-    const world = new ScreenWatchWorld({ cfg, timezone: 'UTC', runtimeDir: root, spawnWorker: fixtureWorker() });
+    const world = new ScreenWatchWorld({ cfg, timezone: 'UTC', platform: 'win32', runtimeDir: root, spawnWorker: fixtureWorker() });
     await world.start(makeHost(events, () => { cfg.observation.framesPerDisplay = 7; }));
     await vi.waitFor(() => expect(events).toHaveLength(2));
     expect(events[0].event.text).toContain('DISPLAY-A-3');
@@ -111,7 +111,7 @@ describe('screen-watch World lifecycle', () => {
     const cfg: ScreenWatchConfigSection = structuredClone(SCREEN_WATCH_DEFAULTS);
     cfg.observation.enabled = true;
     const events: Array<{ event: Record<string, unknown>; options?: { trigger?: string } }> = [];
-    const world = new ScreenWatchWorld({ cfg, timezone: 'UTC', runtimeDir: root, spawnWorker: fixtureWorker() });
+    const world = new ScreenWatchWorld({ cfg, timezone: 'UTC', platform: 'win32', runtimeDir: root, spawnWorker: fixtureWorker() });
     await world.start(makeHost(events));
     await vi.waitFor(() => expect(events).toHaveLength(1));
     cfg.observation.enabled = false;

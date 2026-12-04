@@ -18,6 +18,7 @@ type SpawnWorker = (outputDir: string, config: ObservationConfig, scriptPath: st
 export interface ScreenWatchWorldOptions {
   cfg: ScreenWatchConfigSection;
   timezone: string;
+  platform?: NodeJS.Platform;
   packageDir?: string;
   runtimeDir?: string;
   pollIntervalMs?: number;
@@ -78,7 +79,7 @@ export class ScreenWatchWorld implements World {
   }
 
   async start(host: WorldHost): Promise<void> {
-    if (process.platform !== 'win32' && this.options.cfg.observation.enabled) {
+    if ((this.options.platform ?? process.platform) !== 'win32' && this.options.cfg.observation.enabled) {
       throw new Error('Screen watch observation requires Windows');
     }
     this.host = host;
