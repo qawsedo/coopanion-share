@@ -152,5 +152,3 @@ export class MemeManagerWorld implements World {
     return first;
   }
 }
-
-\n
