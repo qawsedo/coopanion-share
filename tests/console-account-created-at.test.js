@@ -8,7 +8,7 @@ import { accountPage } from '../console/features/account.ts';
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
 it('shows each connected device creation date and keeps revoked devices read-only', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+vi.stubGlobal('fetch', vi.fn(async (path) => {
     if (path !== '/api/v1/auth/devices') throw new Error(`Unexpected request: ${path}`);
     return new Response(JSON.stringify({ devices: [
       { id: 'device-active', label: 'Office desktop', createdAt: '2026-12-05T00:00:00Z', revokedAt: null },
@@ -19,10 +19,10 @@ it('shows each connected device creation date and keeps revoked devices read-onl
   const controller = new AbortController();
   const root = document.createElement('main');
   const ui = createConsoleUi({ doc: document, overlayHost: document.body, signal: controller.signal, memo: { get: (_, fallback) => fallback, set() {} } });
-  await accountPage.mount({ root, signal: controller.signal, ui } as any);
+  await accountPage.mount({ root, signal: controller.signal, ui });
   await vi.waitFor(() => expect(root.textContent).toContain('Office desktop'));
 
-  const rows = Array.from(root.querySelectorAll<HTMLElement>('tbody tr'));
+  const rows = Array.from(root.querySelectorAll('tbody tr'));
   const activeRow = rows.find(row => row.textContent?.includes('device-active'));
   const revokedRow = rows.find(row => row.textContent?.includes('device-revoked'));
   expect(root.textContent).toContain('Office desktop');
