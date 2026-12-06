@@ -1,13 +1,17 @@
-import type { ScreenWatchText } from './types.ts';
+import type { ScreenWatchText } from './index.ts';
 
 const es419: ScreenWatchText = {
-  group: 'Observación de pantallas', observation: 'Observación continua',
-  observationDescription: 'Captura todas las pantallas localmente. Las capturas individuales no usan el modelo; el consumo de las imágenes de resumen aumenta con la cantidad de pantallas e imágenes.',
-  sampleIntervalSec: 'Intervalo de captura', sampleIntervalDescription: 'Captura localmente con este intervalo. Las capturas individuales no se envían al modelo.',
-  batchDurationSec: 'Intervalo del resumen', batchDurationDescription: 'Duración de captura de cada lote; al terminar se crea una imagen de resumen por pantalla.',
-  framesPerDisplay: 'Imágenes por pantalla', framesPerDisplayDescription: 'Cantidad de capturas incluidas en el resumen de cada pantalla.',
-  envPromptTitle: 'Instrucciones de observación', envPromptDescription: 'Describe los eventos de actividad y sus imágenes adjuntas.',
-  seconds: 's', frames: 'imágenes',
+  group: 'Observación de pantalla',
+  enabled: 'Observar continuamente',
+  enabledDescription: 'Al activarlo, captura periódicamente todas las pantallas conectadas y envía las imágenes al modelo.',
+  sampleInterval: 'Intervalo de captura',
+  sampleIntervalDescription: 'Segundos entre capturas locales de pantalla.',
+  batchDuration: 'Frecuencia de resumen',
+  batchDurationDescription: 'Segundos entre los grupos de imágenes enviados al modelo.',
+  framesPerDisplay: 'Fotogramas por pantalla',
+  framesPerDisplayDescription: 'Cantidad de fotogramas enviados por pantalla en cada grupo.',
+  promptTitle: 'Screen Watch · Instrucciones de contexto',
+  promptDescription: 'Instrucciones para interpretar los grupos de observación de pantalla.',
 };
 
 export default es419;

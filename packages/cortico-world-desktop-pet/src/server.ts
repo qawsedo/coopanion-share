@@ -46,6 +46,10 @@ const MIME: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.json': 'application/json; charset=utf-8',
   '.ogg': 'audio/ogg',
   '.mp3': 'audio/mpeg',
@@ -108,6 +112,7 @@ export class PetServer {
   /** The pet window process sending the overlay's frames, and the overlay pages watching. */
   private overlaySource: WebSocket | null = null;
   private readonly overlayViewers = new Set<WebSocket>();
+  private meme: { id: string; token: string; bytes: Buffer; mime: string } | null = null;
   /** What the source was last told. */
   private overlayTold: boolean | null = null;
   private boundPort = 0;
@@ -177,6 +182,7 @@ export class PetServer {
   }
 
   async stop(): Promise<void> {
+    this.meme = null;
     for (const ws of [this.pet, ...this.dressers, this.overlaySource, ...this.overlayViewers]) ws?.close();
     this.pet = null;
     this.dressers.clear();
@@ -197,6 +203,30 @@ export class PetServer {
   sendPet(msg: PageMessage): boolean {
     if (!this.petConnected) return false;
     this.pet!.send(JSON.stringify(msg));
+    return true;
+  }
+
+  /** Keeps one in-memory attachment and serves it only while the pet page owns its token. */
+  showMeme(bytes: Uint8Array, mime: string, displayMs: number): { id: string; imageUrl: string } | null {
+    if (!this.petConnected) return null;
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mime) || bytes.byteLength > 8 * 1024 * 1024) return null;
+    const id = randomUUID();
+    const token = randomUUID();
+    const imageUrl = `${this.origin}/meme-image/${token}`;
+    this.meme = { id, token, bytes: Buffer.from(bytes), mime };
+    if (!this.sendPet({ t: 'meme-show', id, imageUrl, displayMs })) {
+      this.meme = null;
+      return null;
+    }
+    return { id, imageUrl };
+  }
+
+  /** Expires the current image. A stale page receipt cannot clear a newer image. */
+  clearMeme(id?: string, notifyPage = true): boolean {
+    const current = this.meme;
+    if (!current || (id !== undefined && current.id !== id)) return false;
+    this.meme = null;
+    if (notifyPage) this.sendPet({ t: 'meme-clear', id: current.id });
     return true;
   }
 
@@ -262,6 +292,7 @@ export class PetServer {
       ws.on('close', () => {
         if (this.pet !== ws) return;
         this.pet = null;
+        this.clearMeme(undefined, false);
         this.opts.onPetDisconnect();
       });
       return;
@@ -306,6 +337,19 @@ export class PetServer {
     if (!this.allowed(req, req.method !== 'GET' && req.method !== 'HEAD')) { res.writeHead(421).end(); return; }
     const url = new URL(req.url ?? '/', 'http://x');
     const path = url.pathname;
+    if (req.method === 'GET' && path.startsWith('/meme-image/')) {
+      const token = path.slice('/meme-image/'.length);
+      const image = this.meme;
+      if (!image || image.token !== token) { res.writeHead(404).end(); return; }
+      res.writeHead(200, {
+        'content-type': image.mime,
+        'content-length': image.bytes.byteLength,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(image.bytes);
+      return;
+    }
     if (req.method === 'GET' && path === '/api/figures') {
       const importer = this.opts.importer;
       return json(res, 200, (this.opts.packs?.() ?? []).map((pack) => {

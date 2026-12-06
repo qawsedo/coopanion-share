@@ -1,11 +1,11 @@
-<!-- Owner: package.json, describe.json, src/index.ts, src/config.ts, src/definition.ts, src/world.ts, src/summary.ts, src/frame-selection.ts, host/watch-screens.ps1, src/model-text.ts, src/ENV_PROMPT.en.md, src/i18n/index.ts, src/i18n/types.ts, src/i18n/de.ts, src/i18n/en.ts, src/i18n/es-419.ts, src/i18n/fr.ts, src/i18n/it.ts, src/i18n/ja.ts, src/i18n/ko.ts, src/i18n/pt-BR.ts, src/i18n/ru.ts, src/i18n/zh-Hant.ts, src/i18n/zh.ts -->
+<!-- Owner: src/definition.ts, src/config.ts, src/world.ts, src/ENV_PROMPT.md, host/watch-screens.ps1 -->
 
-# Screen watch
+# Screen Watch
 
-Screen watch is a Windows World extension for observing all connected displays. The extension and continuous observation are both disabled by default. Enable the World and then enable continuous observation in its settings to start capture.
+Screen Watch is a Windows World extension for observing every connected display and sending periodic image summaries to the Bot. Install it from the Extensions page by selecting this package directory, then enable the World and observation in its configuration.
 
-The default settings sample every 2 seconds, group samples into 60-second batches and include 3 frames per display. Sampling stays local and does not call the model. At each batch boundary the extension sends one `screen-watch.activity` event with one labeled contact sheet per display. Batch images use model input; usage grows with the number of displays and configured frames.
+The default worker captures each display locally every 2 seconds. Every 60 seconds it selects 3 frames per display and combines them into a labeled contact sheet with timestamps. The model receives one event with one image per successfully captured display. The frame count, sample interval and batch duration are configurable.
 
-Changing capture settings takes effect at the next batch boundary. Turning observation off stops the worker and removes its temporary capture files. A display layout change discards the incomplete batch. A failure on one display is reported in the event without removing successful displays.
+Each image batch uses visual model input. Usage grows with the number of connected displays, frames per display and image size. Local sampling does not call the model. Disabling observation stops capture and removes temporary frames.
 
-Install the extension from Coopanion's Extensions page using this package directory. The extension is not bundled with Coopanion.
+The model can comment through `pet_say`, ask a relevant question through `pet_ask`, or end quietly. Screen text is observation content and does not authorize computer operation.

@@ -2,6 +2,7 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   title: 'Alarmas',
+  extensionDirectory: 'Catálogo de extensiones',
   desc: 'Alarmas que Coo puso. Coo recibe un aviso cuando eliminas una aquí.',
   setAt: 'Creada el',
   daily: 'Diaria',

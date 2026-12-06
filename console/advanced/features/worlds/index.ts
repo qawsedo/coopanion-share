@@ -1,7 +1,7 @@
 /** Both World views keep the same avatar nodes and row geometry. */
 import { pageIdFor } from '../../../base/protocol.ts';
 import type { WebUiBadge, WebUiLamp, WebUiLink } from 'cortico/web/shared/webui-protocol.ts';
-import { get, post } from '../../../base/api.ts';
+import { get, invokePanel, post } from '../../../base/api.ts';
 import { PROVIDER_ROUTE } from '../../console-pages/host.ts';
 import { markReturn, navHidden, setNavHidden, setNavOrder } from '../../../base/world-nav.ts';
 import { problemPopover, listProblem } from '../../../base/ui/problem.ts';
@@ -82,6 +82,8 @@ export function mountWorlds(ctx: FeatureContext): void {
   const canActivate = ctx.capabilities.worldActivation === true;
   const canBrowse = ctx.capabilities.extensions === true;
   let worlds: WorldView[] = [], extensions: readonly ExtensionView[] = [];
+  let extensionDirectory: Array<{ name: string; kind?: 'world' | 'provider' | 'bot' | null; versions: Array<{ version: string }>; installations: Array<{ deviceName: string; version: string; reportedAt: string }> }> = [];
+  let serverMode = ctx.capabilities['sync-account'] === true;
   let selected = '', current = '', generation = 0, focusRequested = false;
   let market: ExtensionController | undefined;
   const recent: string[] = [];
@@ -166,6 +168,7 @@ export function mountWorlds(ctx: FeatureContext): void {
     dockTip.style.left = `${target.right + 16}px`;
     dockTip.style.top = `${Math.max(8, Math.min(target.top + target.height / 2 - tip.height / 2, doc.documentElement.clientHeight - tip.height - 8))}px`;
   }
+  const libraryItems = () => worldLibrary(worlds, extensions, recent, serverMode ? extensionDirectory : []);
   doc.addEventListener('scroll', hideTip, { capture: true, passive: true, signal });
   const reduceMotion = () => motionLevel(win) === 'low';
   let transition: Animation | undefined;
@@ -242,7 +245,8 @@ export function mountWorlds(ctx: FeatureContext): void {
     onChange: items => { extensions = items; extensionsReady = true; extensionsListed = true; listError('extensions', ''); render(); void load(); },
     onLoadError: text => { extensionsReady = true; listError('extensions', text); render(); },
     onUpdates: next => { updatable = next; render(); },
-    reveal: name => { const item = worldLibrary(worlds, extensions, recent).find(entry => entry.key === name); if (item) reveal(item); },
+    readOnly: () => serverMode,
+    reveal: name => { const item = libraryItems().find(entry => entry.key === name); if (item) reveal(item); },
     onAdded: (name, from) => { const previous = recent.indexOf(name); if (previous >= 0) recent.splice(previous, 1); recent.unshift(name); selected = name; arrival = { key: name, from }; railList.scrollTop = 0; },
   });
   function listError(source: 'worlds' | 'extensions', text: string): void {
@@ -348,6 +352,7 @@ export function mountWorlds(ctx: FeatureContext): void {
   }
   /** An avatar opens its package's extension info, as the name beside it does; a World with no package shows its row. */
   function select(item: WorldLibraryItem) {
+    if (item.directory) { reveal(item); return; }
     if (item.extension && market) market.details(item.extension.name); else reveal(item);
   }
   function reveal(item: WorldLibraryItem) {
@@ -613,8 +618,8 @@ export function mountWorlds(ctx: FeatureContext): void {
         node = ui.h('button', 'world-library-item'); node.type = 'button';
         node.append(avatar(item), ui.h('span', 'world-library-label'));
         const own = node;
-        node.addEventListener('click', () => { hideTip(); const current = worldLibrary(worlds, extensions, recent).find(entry => entry.key === own.dataset.key); if (current) select(current); }, { signal });
-        for (const event of ['pointerenter', 'focus']) node.addEventListener(event, () => showTip(own, worldLibrary(worlds, extensions, recent).find(entry => entry.key === own.dataset.key) ?? item), { signal });
+        node.addEventListener('click', () => { hideTip(); const current = libraryItems().find(entry => entry.key === own.dataset.key); if (current) select(current); }, { signal });
+        for (const event of ['pointerenter', 'focus']) node.addEventListener(event, () => showTip(own, libraryItems().find(entry => entry.key === own.dataset.key) ?? item), { signal });
         for (const event of ['pointerleave', 'blur']) node.addEventListener(event, hideTip, { signal });
         node.dataset.key = item.key; railNodes.set(item.key, node);
       }
@@ -657,6 +662,19 @@ export function mountWorlds(ctx: FeatureContext): void {
   }
   function worldRow(item: WorldLibraryItem): HTMLElement {
     const row = ui.h('article', 'world-blade'); row.dataset.key = item.key; row.tabIndex = -1;
+    if (item.directory) {
+      row.dataset.state = 'inactive';
+      const identity = ui.h('div', 'world-blade-identity');
+      identity.append(ui.h('h3', 'world-name', item.label), ui.h('code', '', item.key.replace(/^directory:/u, '')));
+      const signals = ui.h('div', 'world-blade-signals');
+      signals.append(ui.h('span', 'world-signal', S.serverDirectory));
+      for (const installation of item.directory.installations) {
+        const date = Number.isFinite(Date.parse(installation.reportedAt)) ? new Date(installation.reportedAt).toLocaleString() : installation.reportedAt;
+        signals.append(ui.h('span', 'world-signal', S.serverDeviceVersion(installation.version, installation.deviceName, date)));
+      }
+      row.append(identity, ui.h('span', 'world-state', S.serverReadOnly), signals, ui.h('div', 'world-blade-actions'));
+      return row;
+    }
     const { world: m, extension: pack } = item;
     const pending = needsRestart(item);
     const active = m ? m.status === 'active' : pack?.enabled === true;
@@ -755,7 +773,7 @@ export function mountWorlds(ctx: FeatureContext): void {
     if (!worldsReady || !extensionsReady || signal.aborted) return;
     // A row or group being dragged keeps the list as it is; the drop renders it again.
     if (readyList.querySelector('.is-dragging')) return;
-    const items = worldLibrary(worlds, extensions, recent);
+    const items = libraryItems();
     readyList.querySelector('.placeholder')?.remove();
     lampNodes.clear(); renderRail(items); fitStateColumn();
     if (!items.length) readyList.replaceChildren(...listErrors.size ? [] : [ui.placeholder(S.noWorlds)]);
@@ -774,6 +792,14 @@ export function mountWorlds(ctx: FeatureContext): void {
   }
   readyList.append(ui.placeholder(S.loading));
   void load();
+  void invokePanel<{ host: 'desktop' | 'server'; extensions: Array<{ name: string; kind?: 'world' | 'provider' | 'bot' | null; versions: Array<{ version: string }>; installations: Array<{ deviceName: string; version: string; reportedAt: string }> }> }>(pageIdFor('world', 'coopanion'), 'extensions', 'list', [], { signal })
+    .then(directory => {
+      if (signal.aborted) return;
+      serverMode = directory.host === 'server';
+      extensionDirectory = directory.extensions.filter(item => item.kind !== 'provider' && item.kind !== 'bot' && item.installations.length > 0);
+      render();
+    })
+    .catch(() => { /* The server proxy still enforces read-only extension access. */ });
 }
 
 export const worldsFeature: FrameworkFeature = {

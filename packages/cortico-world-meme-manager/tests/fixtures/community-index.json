@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-06T00:00:00Z",
+  "maintainer": "Synthetic index maintainer",
+  "repository": "fixture-owner/fixture-index",
+  "packs": [
+    {
+      "id": "synthetic-root-pack",
+      "name": "Synthetic root pack",
+      "maintainer": "Synthetic pack maintainer",
+      "description": "A local fixture for the versioned community index schema.",
+      "license": "CC0-1.0",
+      "tags": ["synthetic"],
+      "previews": ["https://raw.githubusercontent.com/fixture-owner/fixture-pack/main/preview.png"],
+      "source": {
+        "type": "github",
+        "repo": "fixture-owner/fixture-pack",
+        "ref": "main",
+        "subpath": "."
+      }
+    }
+  ]
+}

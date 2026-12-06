@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { archiveExtension, createExtensionPublisher, installedExtensionDirectory } = require('../app/sync/extension-publisher.cjs');
+const { archiveExtension, createExtensionPublisher, installedExtensionDirectory, installedPackages } = require('../app/sync/extension-publisher.cjs');
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
@@ -27,5 +27,15 @@ it('rejects unavailable devices before publishing', async () => {
   await expect(publisher.publishInstalled('fixture-tools')).rejects.toThrow('sync_device_not_connected');
 });
 
+it('reports packages declared as installed in the extension root', () => {
+  const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-publisher-')); roots.push(root);
+  const dir = join(root, 'node_modules', 'fixture-world'); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { 'fixture-world': '1.0.0' } }));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fixture-world', version: '1.0.0' }));
+  writeFileSync(join(dir, 'index.js'), 'module.exports = {}');
+  expect(installedPackages(root)).toMatchObject([{ name: 'fixture-world', version: '1.0.0', sha256: expect.any(String) }]);
+});
+
 expect(archiveExtension).toBeTypeOf('function');
 expect(installedExtensionDirectory).toBeTypeOf('function');
+expect(installedPackages).toBeTypeOf('function');

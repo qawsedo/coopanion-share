@@ -1,13 +1,17 @@
-import type { ScreenWatchText } from './types.ts';
+import type { ScreenWatchText } from './index.ts';
 
 const ru: ScreenWatchText = {
-  group: 'Наблюдение за экранами', observation: 'Непрерывное наблюдение',
-  observationDescription: 'Снимайте все дисплеи локально. Отдельные снимки не используют модель; расход на сводные изображения растёт с числом экранов и кадров.',
-  sampleIntervalSec: 'Интервал снимков', sampleIntervalDescription: 'Делайте снимки локально с этим интервалом. Отдельные снимки модели не отправляются.',
-  batchDurationSec: 'Интервал сводки', batchDurationDescription: 'Длительность сбора снимков; по завершении создаётся сводное изображение для каждого дисплея.',
-  framesPerDisplay: 'Кадры на дисплей', framesPerDisplayDescription: 'Количество снимков в сводном изображении каждого дисплея.',
-  envPromptTitle: 'Подсказка наблюдения', envPromptDescription: 'Описывает события активности и приложенные изображения.',
-  seconds: 'с', frames: 'кадров',
+  group: 'Наблюдение за экраном',
+  enabled: 'Наблюдать постоянно',
+  enabledDescription: 'При включении периодически снимает все подключённые дисплеи и отправляет изображения модели.',
+  sampleInterval: 'Интервал снимков',
+  sampleIntervalDescription: 'Интервал между локальными снимками экрана в секундах.',
+  batchDuration: 'Период сводки',
+  batchDurationDescription: 'Интервал между наборами изображений, отправляемыми модели, в секундах.',
+  framesPerDisplay: 'Кадров на дисплей',
+  framesPerDisplayDescription: 'Количество кадров с каждого дисплея в одном наборе.',
+  promptTitle: 'Screen Watch · Контекстная подсказка',
+  promptDescription: 'Инструкции по интерпретации наборов наблюдений экрана.',
 };
 
 export default ru;

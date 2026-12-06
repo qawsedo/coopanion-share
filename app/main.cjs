@@ -40,6 +40,7 @@
  */
 const { app, crashReporter, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, net, safeStorage, screen, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const { Readable } = require('node:stream');
 const { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
@@ -309,14 +310,17 @@ const core = new CoreHost({
 });
 const { createDeviceStore } = require('./sync/device-store.cjs');
 const { createChangeQueue } = require('./sync/change-queue.cjs');
+const { createSyncHistoryStore } = require('./sync/history-store.cjs');
 const { createDesktopSyncManager } = require('./sync/desktop-manager.cjs');
 const { createSyncSourceAdapter } = require('./sync/source-adapter.cjs');
 const { createSyncSourceState, createSyncCoordinator } = require('./sync/source-coordinator.cjs');
 const { createSyncRunner } = require('./sync/runner.cjs');
 const { createExtensionPublisher } = require('./sync/extension-publisher.cjs');
 const { createExtensionAgent } = require('./sync/extension-agent.cjs');
+const { createExtensionSync } = require('./sync/extension-sync.cjs');
 const { createSyncClient } = require('./sync/client.cjs');
 const changeQueue = createChangeQueue({ filePath: join(DATA, 'sync-local', 'changes.bin'), safeStorage });
+const syncHistoryStore = createSyncHistoryStore({ filePath: join(DATA, 'sync-local', 'history.bin'), safeStorage });
 const syncDeviceStore = createDeviceStore({ filePath: join(DATA, 'sync-local', 'connection.bin'), safeStorage });
 const syncFetch = (url, options) => net.fetch(url, options);
 const syncManager = createDesktopSyncManager({
@@ -363,6 +367,7 @@ const extensionAgent = createExtensionAgent({
     }
   },
 });
+const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent: extensionAgent, fetcher: syncFetch });
 const syncCoordinator = createSyncCoordinator({
   source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions') }),
   state: createSyncSourceState({ filePath: join(DATA, 'sync-local', 'sources.bin'), safeStorage }),
@@ -371,18 +376,43 @@ const syncCoordinator = createSyncCoordinator({
 });
 const syncRunner = createSyncRunner({
   syncOnce: async () => {
-    const result = await runSyncOperation(() => syncCoordinator.syncOnce());
     const connection = syncDeviceStore.read();
-    if (connection) {
-      try { await extensionAgent.syncFromServer({ serverUrl: connection.serverUrl, deviceToken: connection.token }); }
+    if (connection && !syncManager.status().needsRestore) {
+      try {
+        await extensionSync.sync({ serverUrl: connection.serverUrl, deviceToken: connection.token });
+      }
       catch (error) { console.warn('[sync] extension synchronization failed', error?.code ?? error?.message ?? error); }
     }
-    return result;
+    return runSyncOperation(() => syncCoordinator.syncOnce());
   },
   onResult: ({ result }) => {
     if (result?.restartRequired && core.state === 'running') return core.restart();
   },
+  historyStore: syncHistoryStore,
+  reportHistory: reportSyncHistoryEvent,
 });
+async function reportSyncHistoryEvent(event) {
+  const connection = syncDeviceStore.read();
+  if (!connection) throw new Error('sync_device_not_connected');
+  return createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch })
+    .reportHistoryEvent(event);
+}
+async function recordSnapshotHistory(kind, result) {
+  const revision = result?.snapshot?.revision;
+  if (!revision || result.unchanged) return;
+  const now = new Date().toISOString();
+  const event = { eventId: randomUUID(), kind, startedAt: now, finishedAt: now, status: 'success',
+    counts: { uploaded: kind === 'snapshot-publish' ? 1 : 0, applied: kind === 'snapshot-restore' ? 1 : 0, conflicts: 0, skipped: 0, failed: 0 },
+    requestId: randomUUID(), errorCode: null,
+    items: [{ objectId: revision, objectType: 'snapshot', direction: kind === 'snapshot-publish' ? 'upload' : 'download',
+      ...(Number.isSafeInteger(result.snapshot.formatVersion) ? { version: result.snapshot.formatVersion } : {}),
+      status: kind === 'snapshot-publish' ? 'uploaded' : 'applied', errorCode: null }] };
+  try {
+    syncHistoryStore.enqueue(event);
+    await reportSyncHistoryEvent(event);
+    syncHistoryStore.acknowledge(event.eventId);
+  } catch { /* The encrypted queue retries the event during the next sync. */ }
+}
 core.on('ready', () => { void syncRunner.coreReady(); });
 app.on('before-quit', () => syncRunner.stop());
 let syncOperation = false;
@@ -884,6 +914,31 @@ ipcMain.handle('settings:sync:status', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
   return syncManager.status();
 });
+ipcMain.handle('settings:sync:history', (event, filters) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  const connection = syncDeviceStore.read();
+  if (!connection) throw new Error('sync_device_not_connected');
+  return createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch }).listHistory(filters);
+});
+ipcMain.handle('settings:sync:history-preview', (event, reference, options) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  const connection = syncDeviceStore.read();
+  if (!connection) throw new Error('sync_device_not_connected');
+  return createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch })
+    .previewHistory(reference, options);
+});
+ipcMain.handle('settings:sync:history-download', async (event, reference) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  const connection = syncDeviceStore.read();
+  if (!connection) throw new Error('sync_device_not_connected');
+  const client = createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch });
+  const bytes = await client.downloadHistory(reference);
+  const fileName = require('node:path').basename(reference.path ?? `${reference.objectId ?? 'sync-data'}.json`);
+  const choice = await dialog.showSaveDialog(settings, { defaultPath: fileName });
+  if (choice.canceled || !choice.filePath) return null;
+  writeFileSync(choice.filePath, bytes, { flag: 'wx' });
+  return { path: choice.filePath };
+});
 ipcMain.handle('settings:sync:connect', (event, input) => {
   if (!isSettingsFrame(event) || !input || typeof input !== 'object' || Array.isArray(input)) throw new Error('sync_ipc_denied');
   return (async () => {
@@ -914,11 +969,19 @@ ipcMain.handle('settings:sync:check-remote', (event) => {
 });
 ipcMain.handle('settings:sync:publish', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
-  return runSyncOperation(() => syncManager.publish());
+  return runSyncOperation(async () => {
+    const result = await syncManager.publish();
+    await recordSnapshotHistory('snapshot-publish', result);
+    return result;
+  });
 });
 ipcMain.handle('settings:sync:restore', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
-  return runSyncOperation(() => syncManager.restore());
+  return runSyncOperation(async () => {
+    const result = await syncManager.restore();
+    await recordSnapshotHistory('snapshot-restore', result);
+    return result;
+  });
 });
 ipcMain.handle('settings:sync:disconnect', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');

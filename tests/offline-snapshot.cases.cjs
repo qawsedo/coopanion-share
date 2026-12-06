@@ -192,6 +192,24 @@ test('rebuildable caches are excluded without excluding a Memory directory named
   assert.ok(snapshot.excluded.every(entry => entry.category === 'runtime' && entry.recovery === 'rebuildable'));
 });
 
+test('Electron profile data is excluded while Coopanion data remains in the snapshot', t => {
+  const f = fixture(t);
+  f.put('Local Storage/leveldb/LOCK', 'browser lock');
+  f.put('Network/Cookies', 'browser database');
+  f.put('blob_storage/1/1', 'browser blob');
+  f.put('pet-window/Partitions/settings/LOCK', 'window lock');
+  f.put('Local State', '{}');
+  f.put('home/companion/workspace/PARTNER.md', 'fixture memory');
+  f.exportFile();
+
+  const snapshot = api.readSnapshot(f.archiveFile);
+  const paths = new Set(snapshot.entries.map(entry => entry.path));
+  assert.ok(![...paths].some(value => /^(?:local storage|network|blob_storage|pet-window)(?:\/|$)/iu.test(value)));
+  assert.ok(!paths.has('Local State'));
+  assert.ok(paths.has('home/companion/workspace/PARTNER.md'));
+  assert.ok(snapshot.excluded.some(entry => entry.path === 'Network' && entry.category === 'runtime'));
+});
+
 test('local extension dependencies are reported as requiring source recovery', t => {
   const f = fixture(t);
   f.put('extensions/package.json', '{"dependencies":{"fixture-extension":"link:../fixture-source"}}');

@@ -33,6 +33,7 @@ export const S: Partial<typeof en> = {
   updateCheckFailed: (detail: string) => `업데이트 확인 실패: ${detail}`,
   noteWebUiMissing: '브라우저 빌드 결과물이 없습니다. 확장 디렉터리에서 빌드한 뒤 프로세스를 재시작하세요.',
   listLoadFailed: (msg: string) => `설치된 확장 목록을 읽을 수 없어 최신 설치 상태를 확인할 수 없습니다. 원인: ${msg}`,
+  serverReadOnly: '서버의 확장은 보기만 할 수 있습니다.',
   remove: '확장 삭제',
   removeInUse: 'Coo가 사용 중입니다. 비활성화한 뒤 삭제하세요.',
   removeInUseProvider: '이 공급자를 쓰는 모델 연결이 남아 있습니다. 먼저 그 연결을 삭제하세요.',

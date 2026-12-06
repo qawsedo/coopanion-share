@@ -18,6 +18,11 @@ declare global {
   interface Window {
     coopanionSync?: {
       status(): Promise<SyncStatus>;
+      listHistory(filters?: { cursor?: string | null; limit?: number; deviceId?: string; status?: string; objectType?: string; direction?: string; keyword?: string }): Promise<{ events: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
+      listSnapshots(filters?: { deviceId?: string; cursor?: string | null; limit?: number }): Promise<{ snapshots: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
+      listSnapshotEntries(revision: string, filters?: { cursor?: string | null; limit?: number }): Promise<{ entries: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
+      previewHistory(reference: Record<string, unknown>, options?: { reveal?: boolean }): Promise<{ content: unknown; redacted: boolean }>;
+      downloadHistory(reference: Record<string, unknown>): Promise<{ path: string } | null>;
       connect(input: { serverUrl: string; pairingCode: string; deviceName: string }): Promise<SyncStatus>;
       retryConnection(): Promise<SyncStatus>;
       cancelPendingConnection(): Promise<void>;
@@ -89,6 +94,31 @@ const syncResultText = {
   ru: { done: 'Синхронизация завершена.', offline: 'Сервер недоступен; ожидающие изменения сохранены.', conflict: 'Обнаружен конфликт; локальное изменение осталось в очереди.', restart: 'Общие настройки применятся после перезапуска Core.' },
 } as const;
 const R = syncResultText[LANGUAGE];
+const historyCopy = {
+  zh: ['同步历史', '搜索对象路径', '类型', '状态', '方向', '搜索', '下一页', '快照内容', '预览', '显示原文', '显示原文会绕过自动脱敏，是否继续？', '下载文件', '暂无同步记录', '选择一条记录查看内容', '上传', '下载', '成功', '部分完成', '冲突', '失败', '已上传', '已应用', '跳过', '待处理', '未知', '文件', '目录', '开始时间', '结束时间'],
+  en: ['Sync history', 'Search object path', 'Type', 'Status', 'Direction', 'Search', 'Next page', 'Snapshot contents', 'Preview', 'Reveal content', 'Automatic redaction may miss secrets in free text. Reveal this content?', 'Download file', 'No sync records', 'Select a record to view its content', 'Upload', 'Download', 'Success', 'Partial', 'Conflict', 'Failed', 'Uploaded', 'Applied', 'Skipped', 'Pending', 'Unknown', 'File', 'Folder', 'From', 'To'],
+  'zh-Hant': ['同步歷史', '搜尋物件路徑', '類型', '狀態', '方向', '搜尋', '下一頁', '快照內容', '預覽', '顯示原文', '自動遮蔽可能無法辨識自由文字中的所有密鑰。要顯示原文嗎？', '下載檔案', '沒有同步記錄', '選擇一筆記錄查看內容', '上傳', '下載', '成功', '部分完成', '衝突', '失敗', '已上傳', '已套用', '已略過', '待處理', '未知', '檔案', '資料夾', '開始時間', '結束時間'],
+  ja: ['同期履歴', 'オブジェクトのパスを検索', '種類', '状態', '方向', '検索', '次のページ', 'スナップショットの内容', 'プレビュー', '内容を表示', '自動マスクは自由文の秘密情報をすべて検出できない場合があります。表示しますか？', 'ファイルをダウンロード', '同期記録はありません', '内容を表示する記録を選択', 'アップロード', 'ダウンロード', '成功', '一部完了', '競合', '失敗', 'アップロード済み', '適用済み', 'スキップ', '保留中', '不明', 'ファイル', 'フォルダー', '開始', '終了'],
+  ko: ['동기화 기록', '개체 경로 검색', '유형', '상태', '방향', '검색', '다음 페이지', '스냅샷 내용', '미리보기', '원문 표시', '자동 마스킹은 자유 텍스트의 모든 비밀을 찾지 못할 수 있습니다. 표시할까요?', '파일 다운로드', '동기화 기록이 없습니다', '내용을 볼 기록을 선택하세요', '업로드', '다운로드', '성공', '부분 완료', '충돌', '실패', '업로드됨', '적용됨', '건너뜀', '대기 중', '알 수 없음', '파일', '폴더', '시작', '종료'],
+  fr: ['Historique de synchronisation', 'Rechercher un chemin', 'Type', 'État', 'Sens', 'Rechercher', 'Page suivante', 'Contenu de l’instantané', 'Aperçu', 'Afficher le contenu', 'Le masquage automatique peut manquer des secrets dans le texte libre. Afficher ce contenu ?', 'Télécharger le fichier', 'Aucun enregistrement', 'Sélectionnez un enregistrement pour voir son contenu', 'Envoi', 'Réception', 'Réussite', 'Partiel', 'Conflit', 'Échec', 'Envoyé', 'Appliqué', 'Ignoré', 'En attente', 'Inconnu', 'Fichier', 'Dossier', 'Depuis', 'Jusqu’à'],
+  de: ['Synchronisierungsverlauf', 'Objektpfad suchen', 'Typ', 'Status', 'Richtung', 'Suchen', 'Nächste Seite', 'Snapshot-Inhalt', 'Vorschau', 'Inhalt anzeigen', 'Die automatische Maskierung erkennt möglicherweise nicht alle Geheimnisse in Freitext. Inhalt anzeigen?', 'Datei herunterladen', 'Keine Synchronisierungen', 'Eintrag für die Vorschau auswählen', 'Upload', 'Download', 'Erfolgreich', 'Teilweise', 'Konflikt', 'Fehlgeschlagen', 'Hochgeladen', 'Angewendet', 'Übersprungen', 'Ausstehend', 'Unbekannt', 'Datei', 'Ordner', 'Von', 'Bis'],
+  'es-419': ['Historial de sincronización', 'Buscar ruta del objeto', 'Tipo', 'Estado', 'Dirección', 'Buscar', 'Página siguiente', 'Contenido de la instantánea', 'Vista previa', 'Mostrar contenido', 'El ocultamiento automático puede pasar por alto secretos en texto libre. ¿Mostrar este contenido?', 'Descargar archivo', 'Sin registros de sincronización', 'Selecciona un registro para ver su contenido', 'Subida', 'Descarga', 'Correcto', 'Parcial', 'Conflicto', 'Error', 'Subido', 'Aplicado', 'Omitido', 'Pendiente', 'Desconocido', 'Archivo', 'Carpeta', 'Desde', 'Hasta'],
+  'pt-BR': ['Histórico de sincronização', 'Buscar caminho do objeto', 'Tipo', 'Status', 'Direção', 'Buscar', 'Próxima página', 'Conteúdo do snapshot', 'Prévia', 'Mostrar conteúdo', 'A ocultação automática pode não encontrar segredos em texto livre. Mostrar este conteúdo?', 'Baixar arquivo', 'Nenhum registro de sincronização', 'Selecione um registro para ver o conteúdo', 'Envio', 'Download', 'Sucesso', 'Parcial', 'Conflito', 'Falha', 'Enviado', 'Aplicado', 'Ignorado', 'Pendente', 'Desconhecido', 'Arquivo', 'Pasta', 'De', 'Até'],
+  it: ['Cronologia sincronizzazioni', 'Cerca percorso oggetto', 'Tipo', 'Stato', 'Direzione', 'Cerca', 'Pagina successiva', 'Contenuto snapshot', 'Anteprima', 'Mostra contenuto', 'La mascheratura automatica potrebbe non rilevare segreti nel testo libero. Mostrare il contenuto?', 'Scarica file', 'Nessuna sincronizzazione', 'Seleziona un record per visualizzarne il contenuto', 'Caricamento', 'Download', 'Riuscito', 'Parziale', 'Conflitto', 'Non riuscito', 'Caricato', 'Applicato', 'Ignorato', 'In attesa', 'Sconosciuto', 'File', 'Cartella', 'Da', 'A'],
+  ru: ['История синхронизации', 'Поиск пути объекта', 'Тип', 'Статус', 'Направление', 'Найти', 'Следующая страница', 'Содержимое снимка', 'Предпросмотр', 'Показать содержимое', 'Автоматическая маскировка может пропустить секреты в тексте. Показать содержимое?', 'Скачать файл', 'Записей синхронизации нет', 'Выберите запись для просмотра содержимого', 'Загрузка', 'Скачивание', 'Успешно', 'Частично', 'Конфликт', 'Ошибка', 'Загружено', 'Применено', 'Пропущено', 'Ожидает', 'Неизвестно', 'Файл', 'Папка', 'С', 'По'],
+} as const;
+const H = historyCopy[LANGUAGE];
+const historyTypes = {
+  zh: ['Memory', '对话', '共享配置', '扩展数据', '设备配置', '快照'], en: ['Memory', 'Conversation', 'Shared config', 'Extension data', 'Device config', 'Snapshot'],
+  'zh-Hant': ['Memory', '對話', '共享設定', '擴充資料', '裝置設定', '快照'], ja: ['Memory', '会話', '共有設定', '拡張データ', 'デバイス設定', 'スナップショット'],
+  ko: ['Memory', '대화', '공유 설정', '확장 데이터', '기기 설정', '스냅샷'], fr: ['Memory', 'Conversation', 'Configuration partagée', 'Données d’extension', 'Configuration appareil', 'Instantané'],
+  de: ['Memory', 'Unterhaltung', 'Gemeinsame Einstellungen', 'Erweiterungsdaten', 'Geräteeinstellungen', 'Snapshot'],
+  'es-419': ['Memory', 'Conversación', 'Configuración compartida', 'Datos de extensión', 'Configuración del dispositivo', 'Instantánea'],
+  'pt-BR': ['Memory', 'Conversa', 'Configuração compartilhada', 'Dados da extensão', 'Configuração do dispositivo', 'Snapshot'],
+  it: ['Memory', 'Conversazione', 'Configurazione condivisa', 'Dati estensione', 'Configurazione dispositivo', 'Snapshot'],
+  ru: ['Memory', 'Беседа', 'Общие настройки', 'Данные расширения', 'Настройки устройства', 'Снимок'],
+} as const;
+const historyTypeLabel = (type: string) => historyTypes[LANGUAGE][['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'].indexOf(type)] ?? type;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 async function mount({ root, signal }: PageContext): Promise<void> {
@@ -123,6 +153,126 @@ async function mount({ root, signal }: PageContext): Promise<void> {
     el.className = danger ? 'sync-action sync-action-danger' : 'sync-action';
     el.addEventListener('click', () => { void action(); }, { signal });
     return el;
+  };
+  const addHistoryPanel = () => {
+    const panel = root.ownerDocument.createElement('section');
+    panel.className = 'sync-history';
+    const title = root.ownerDocument.createElement('h2'); title.textContent = H[0];
+    const filters = root.ownerDocument.createElement('div'); filters.className = 'sync-history-filters';
+    const keyword = root.ownerDocument.createElement('input'); keyword.type = 'search'; keyword.placeholder = H[1]; keyword.setAttribute('aria-label', H[1]);
+    const makeFilter = (label: string, values: Array<[string, string]>) => {
+      const select = root.ownerDocument.createElement('select'); select.setAttribute('aria-label', label);
+      for (const [value, caption] of values) { const option = root.ownerDocument.createElement('option'); option.value = value; option.textContent = caption; select.append(option); }
+      return select;
+    };
+    const device = makeFilter(S.device, [['', '—']]);
+    const type = makeFilter(H[2], [['', '—'], ['memory', historyTypeLabel('memory')], ['conversation', historyTypeLabel('conversation')],
+      ['shared-config', historyTypeLabel('shared-config')], ['extension-data', historyTypeLabel('extension-data')],
+      ['device-config', historyTypeLabel('device-config')], ['snapshot', H[7]]]);
+    const result = makeFilter(H[3], [['', '—'], ['success', H[16]], ['partial', H[17]], ['conflict', H[18]], ['failed', H[19]]]);
+    const direction = makeFilter(H[4], [['', '—'], ['upload', H[14]], ['download', H[15]]]);
+    const from = root.ownerDocument.createElement('input'); from.type = 'datetime-local'; from.setAttribute('aria-label', H[27]);
+    const to = root.ownerDocument.createElement('input'); to.type = 'datetime-local'; to.setAttribute('aria-label', H[28]);
+    const search = root.ownerDocument.createElement('button'); search.type = 'button'; search.className = 'sync-action'; search.textContent = H[5];
+    const results = root.ownerDocument.createElement('div'); results.className = 'sync-history-results'; results.setAttribute('aria-live', 'polite');
+    const details = root.ownerDocument.createElement('div'); details.className = 'sync-history-details';
+    let cursor: string | null = null;
+    let events: Array<Record<string, any>> = [];
+    let selected: Record<string, any> | null = null;
+    const loadEntries = async (revision: string, after: string | null = null) => {
+      if (!bridge.listSnapshotEntries) return;
+      const page = await bridge.listSnapshotEntries(revision, { cursor: after, limit: 100 });
+      const entries = root.ownerDocument.createElement('div'); entries.className = 'sync-history-entries';
+      for (const entry of page.entries) {
+        const depth = entry.path.split('/').length - 1;
+        const row = root.ownerDocument.createElement(entry.kind === 'directory' ? 'div' : 'button');
+        row.className = entry.kind === 'directory' ? 'sync-history-folder' : 'sync-history-entry';
+        row.textContent = `${entry.path} · ${entry.kind === 'directory' ? H[26] : H[25]} · ${entry.bytes ?? 0} B`;
+        (row as HTMLElement).style.paddingInlineStart = `${Math.min(depth, 12) * 12}px`;
+        if (entry.kind === 'file') {
+          (row as HTMLButtonElement).type = 'button';
+          row.addEventListener('click', () => { selected = { kind: 'snapshot-entry', revision, path: entry.path }; void loadPreview(selected); }, { signal });
+        }
+        entries.append(row);
+      }
+      details.replaceChildren(entries);
+      if (page.cursor) details.append(button(H[6], async () => loadEntries(revision, page.cursor)));
+    };
+    const loadPreview = async (reference: Record<string, unknown>, reveal = false) => {
+      details.replaceChildren();
+      if (!bridge.previewHistory) return;
+      const output = root.ownerDocument.createElement('pre'); output.className = 'sync-history-preview';
+      try {
+        const preview = await bridge.previewHistory(reference, { reveal });
+        output.textContent = typeof preview.content === 'string' ? preview.content : JSON.stringify(preview.content, null, 2);
+        details.append(output);
+        if (preview.redacted) details.append(button(H[9], async () => {
+          if (root.ownerDocument.defaultView?.confirm(H[10])) await loadPreview(reference, true);
+        }));
+        if (reference.kind === 'snapshot-entry' && bridge.downloadHistory) details.append(button(H[11], async () => {
+          const saved = await bridge.downloadHistory(reference);
+          if (saved) status.textContent = saved.path;
+        }));
+      } catch (error) { output.textContent = `${S.failed}: ${errorText(error)}`; details.append(output); }
+    };
+    const renderEvents = () => {
+      results.replaceChildren();
+      if (!events.length) { const empty = root.ownerDocument.createElement('p'); empty.textContent = H[12]; results.append(empty); return; }
+      for (const event of events) {
+        const group = root.ownerDocument.createElement('article'); group.className = 'sync-history-event';
+        const summary = root.ownerDocument.createElement('p');
+        const statusLabel = event.status === 'success' ? H[16] : event.status === 'partial' ? H[17] : event.status === 'conflict' ? H[18] : H[19];
+        summary.textContent = `${event.finishedAt ?? event.startedAt} · ${event.deviceName ?? ''} · ${statusLabel}`;
+        group.append(summary);
+        for (const [itemIndex, item] of (event.items ?? []).entries()) {
+          const row = root.ownerDocument.createElement('button'); row.type = 'button'; row.className = 'sync-history-row';
+          const itemStatus = item.status === 'uploaded' ? H[20] : item.status === 'applied' ? H[21] : item.status === 'conflict' ? H[18]
+            : item.status === 'skipped' ? H[22] : item.status === 'pending' ? H[23] : item.status === 'unknown' ? H[24] : H[19];
+          row.textContent = `${item.objectId} · ${historyTypeLabel(item.objectType)} · ${item.direction === 'upload' ? H[14] : H[15]} · ${itemStatus}`;
+          row.addEventListener('click', () => {
+            selected = item.objectType === 'snapshot'
+              ? { kind: 'snapshot-entry', revision: item.objectId }
+              : { kind: 'change', eventId: event.eventId, itemIndex };
+            details.replaceChildren();
+            if (item.objectType === 'snapshot') void loadEntries(item.objectId);
+            else void loadPreview(selected);
+          }, { signal });
+          group.append(row);
+        }
+        results.append(group);
+      }
+      if (cursor) results.append(button(H[6], async () => loadHistory(false)));
+    };
+    const loadHistory = async (reset: boolean) => {
+      if (!bridge.listHistory) return;
+      if (reset) { cursor = null; events = []; details.replaceChildren(); selected = null; }
+      const query: Record<string, unknown> = { limit: 100, cursor };
+      if (device.value) query.deviceId = device.value;
+      if (type.value) query.objectType = type.value;
+      if (result.value) query.status = result.value;
+      if (direction.value) query.direction = direction.value;
+      if (from.value) query.from = new Date(from.value).toISOString();
+      if (to.value) query.to = new Date(to.value).toISOString();
+      if (keyword.value.trim()) query.keyword = keyword.value.trim();
+      try {
+        const page = await bridge.listHistory(query);
+        if (reset) {
+          const labels = new Map<string, string>();
+          for (const event of page.events) labels.set(event.deviceId, event.deviceName ?? event.deviceId);
+          device.replaceChildren();
+          const any = root.ownerDocument.createElement('option'); any.value = ''; any.textContent = '—'; device.append(any);
+          for (const [id, name] of labels) { const option = root.ownerDocument.createElement('option'); option.value = id; option.textContent = name; device.append(option); }
+        }
+        events = reset ? page.events : [...events, ...page.events];
+        cursor = page.cursor;
+        renderEvents();
+      } catch (error) { results.textContent = `${S.failed}: ${errorText(error)}`; }
+    };
+    search.addEventListener('click', () => { void loadHistory(true); }, { signal });
+    filters.append(keyword, device, type, result, direction, from, to, search);
+    panel.append(title, filters, results, details);
+    void loadHistory(true);
+    return panel;
   };
   const render = (value: SyncStatus) => {
     content.replaceChildren();
@@ -187,6 +337,7 @@ async function mount({ root, signal }: PageContext): Promise<void> {
       content.append(actions);
     }
     content.append(button(S.disconnect, async () => perform(async () => { await bridge.disconnect(); render(await bridge.status()); }, S.okDisconnect), true));
+    content.append(addHistoryPanel());
   };
   const perform = async (run: () => Promise<void>, success: string) => {
     status.textContent = S.loading;

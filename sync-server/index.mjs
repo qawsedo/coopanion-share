@@ -41,6 +41,7 @@ server = createSyncServer({
   ...(bootstrapToken ? { bootstrapToken } : {}),
   ownerEmail,
   ownerPasswordHash,
+  ...(process.env.SYNC_CORE_SERVICE_TOKEN ? { coreServiceToken: process.env.SYNC_CORE_SERVICE_TOKEN } : {}),
   encryptionKey: encryptionKey(process.env.SYNC_ENCRYPTION_KEY),
   mailer,
   consoleDir: process.env.SYNC_CONSOLE_DIR ? resolve(process.env.SYNC_CONSOLE_DIR) : null,

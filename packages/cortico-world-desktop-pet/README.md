@@ -1,4 +1,4 @@
-<!-- Owner: package.json, src/definition.ts, src/webui/client.ts, src/cua/cua.ts, src/cua/engine/user-activity.ts, src/cua/engine/wait-idle.ts, src/cua/engine/foreground.ts, src/world.ts, src/config.ts, src/asr/hotkey.ts, src/asr/system-recognizer.ts, src/asr/transcription-api.ts, web/mic.js, web/kit/body.js, host/display-neighbor.cjs, host/electron-main.cjs, host/preload.cjs, host/app-store.cjs -->
+<!-- Owner: package.json, src/definition.ts, src/tools.ts, src/server.ts, src/webui/client.ts, src/cua/cua.ts, src/cua/engine/user-activity.ts, src/cua/engine/wait-idle.ts, src/cua/engine/foreground.ts, src/world.ts, src/config.ts, src/asr/hotkey.ts, src/asr/system-recognizer.ts, src/asr/transcription-api.ts, web/mic.js, web/pet-app.js, web/pet.css, web/pet.html, web/meme-layout.js, host/display-neighbor.cjs, host/electron-main.cjs, host/preload.cjs, host/app-store.cjs -->
 
 <p align="center">
   <picture>
@@ -27,6 +27,9 @@ bot 在屏幕底边有一个小身体,由一个形象包提供(见下文):内置
 | `pet_set(…)` | 改自己的外观和习惯,见「自己调整」 | 自己能改的立即返回;要问的等对方回答 |
 | `pet_quiet(minutes, sound, roam)` | 临时安静:默认关音效、站着不动,到点恢复,设置不变 | 立即返回 |
 | `pet_see_self()` | 取一张调用那一刻桌宠身体在屏幕上的图:当前形象、打扮、姿态和表情,灰色底,不含气泡和桌面 | 图和一行形象与打扮的名字;桌宠窗口隐藏、没连接,或桌宠页开在浏览器里时失败并写明原因,见「身体图片」 |
+| `pet_show_meme(imageHandle)` | 显示表情包扩展返回的图片附件,在头部右上方停留 4 秒并避开当前气泡和可见聊天文字 | 图片加载后返回成功;桌宠窗口未连接或图片无法加载时失败 |
+
+`pet_show_meme` 接收表情包 World 扩展 `meme_show` 返回的图片附件句柄。先安装并启用 `cortico-world-meme-manager`，再从它的 World 页面安装资源包；Coo 选择分类并调用 `meme_show` 后,把回执中的附件句柄传给 `pet_show_meme`。市场不可用时,已安装的图片仍可离线使用。图片作为临时内存附件提供给桌宠页,不会写入桌宠 World 的资源目录。
 
 表情和动作的词表是当前形象包的 `vocab`(解析在 `src/script.ts`),词的 id 与各语言的名字都认;环境提示词 `src/ENV_PROMPT.md`(英文版 `src/ENV_PROMPT.en.md`)把它渲染成表格,前缀重建时更新。
 运行中换了形象,`[figure]` 事件或 `pet_set` 的回执写明词表相对 bot 上次得知的变化:用不了的词,以及新增或样子变了的词的表格行。

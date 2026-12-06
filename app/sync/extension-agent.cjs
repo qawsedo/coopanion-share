@@ -13,6 +13,15 @@ function createExtensionAgent({ extensionsDir, stateFile, fetcher = fetch, insta
   const writeState = value => { mkdirSync(join(stateFile, '..'), { recursive: true, mode: 0o700 }); writeFileSync(stateFile, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 }); };
   const safeName = name => { if (typeof name !== 'string' || !/^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u.test(name)) throw new TypeError('invalid extension name'); return name; };
   const safeVersion = version => { if (typeof version !== 'string' || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(version)) throw new TypeError('invalid extension version'); return version; };
+  const diskVersion = name => {
+    for (const directory of [join(extensionsDir, 'node_modules', ...name.split('/')), join(extensionsDir, ...name.split('/'))]) {
+      const manifestFile = join(directory, 'package.json');
+      if (!existsSync(manifestFile)) continue;
+      const manifest = JSON.parse(readFileSync(manifestFile, 'utf8').replace(/^\uFEFF/u, ''));
+      if (manifest.name === name && typeof manifest.version === 'string') return manifest.version;
+    }
+    return null;
+  };
   return Object.freeze({
     state: readState,
     async sync({ serverUrl, deviceToken, packages }) {
@@ -23,6 +32,11 @@ function createExtensionAgent({ extensionsDir, stateFile, fetcher = fetch, insta
         const current = state[name] ?? { installedVersion: null, enabled: true, autoUpdate: true, lockedVersion: null, lastError: null };
         if (current.lockedVersion && current.lockedVersion !== version) { results.push({ name, skipped: 'locked' }); continue; }
         if (!current.autoUpdate && current.installedVersion && current.installedVersion !== version) { results.push({ name, skipped: 'auto-update-disabled' }); continue; }
+        if (diskVersion(name) === version) {
+          state[name] = { ...current, installedVersion: version, lastError: null };
+          results.push({ name, version, enabled: current.enabled, installed: false });
+          continue;
+        }
         try {
           const response = await fetcher(`${serverUrl.replace(/\/$/u, '')}/api/v1/extensions/${extensionPath(name, version)}`, { headers: { authorization: `Bearer ${deviceToken}` } });
           if (!response.ok) throw new Error(`extension_download_${response.status}`);

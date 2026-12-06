@@ -1,7 +1,9 @@
-<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs. -->
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, core/companion.ts, core/notice.ts, console/advanced/features/worlds/index.ts. -->
 # Coopanion 个人同步服务
 
 服务提供账户登录、设备连接、服务器 Core 网页控制台、加密快照和追加式共享变更日志。网页对话与模型配置保存在服务器 Core 的数据目录；已连接的桌面端同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据。扩展包按不可变版本保存并分发到已连接设备；扩展是否启用由每台设备本地决定。
+
+已连接的桌面端会在自动同步时发布本机已安装扩展及安装记录。服务器 Core 通过私有只读接口读取账户扩展目录；网页「World 扩展 → 我的 World」按包名去重，显示上报设备、版本和最近上报时间。服务器上的扩展市场仅供浏览，Core 代理会拒绝安装和卸载请求。
 
 ## 运行
 
@@ -54,6 +56,10 @@ SMTP URL 中的用户名和密码按 URL 规则编码。三项必须同时配置
 通过 `GET /healthz` 检查服务。网页通过 `POST /api/v1/auth/session` 使用 `{ "email", "password" }` 登录。登录后通过带 CSRF 校验的 `POST /api/v1/auth/pairing-codes` 生成一次性连接码。桌面端通过 `POST /api/v1/devices/pair` 提交 `{ "code", "label" }`，服务器仅在配对时返回设备凭据。`GET /api/v1/auth/devices` 列出当前账户设备，`DELETE /api/v1/auth/devices/<device-id>` 撤销设备。
 
 服务不开放公开注册。登录失败按来源地址限流。账户数据库只保存密码哈希，不保存明文密码。
+
+已登录账户可通过 `GET /api/v1/auth/data/snapshots?deviceId=<device-id>&cursor=<cursor>&limit=<count>` 列出设备快照版本，并通过 `GET /api/v1/auth/data/snapshots/<revision>/entries?cursor=<cursor>&limit=<count>` 分页读取某个版本的清单。响应只包含元数据；旧版本会在首次读取时建立索引。内容预览和二进制下载使用单独接口。
+
+账户网页和桌面设置页通过 `GET /api/v1/auth/data/history` 分页读取同步历史，可按设备、事件状态、对象类型、上传或下载方向、单项状态、时间范围和对象路径关键词筛选。`POST /api/v1/auth/data/preview` 默认对文本和 JSON 中疑似密钥脱敏；用户确认后可查看原文。`POST /api/v1/auth/data/download` 返回原始字节。查看原文和下载都会生成访问审计记录。二进制快照条目需下载查看。读取快照清单时会为旧版本建立索引；历史功能启用前导入的事件状态为 `unknown`，旧对象载荷不可预览。
 
 设备凭据可访问 `GET /api/v1/snapshots/latest`、`GET /api/v1/snapshots/<revision>` 和 `POST /api/v1/snapshots`。上传 gzip 快照字节时设置 `Content-Type: application/vnd.coopanion.snapshot+gzip`、基础版本 `If-Match`（首次使用 `none`，之后使用当前版本 ID），并为重试复用同一个 `Idempotency-Key`。版本信息包含 `formatVersion`、明文 SHA-256 和字节数。新版本返回 `201`；相同请求重试返回同一版本和 `200`；基础版本过期或同一请求键对应不同内容时返回 `409`。
 

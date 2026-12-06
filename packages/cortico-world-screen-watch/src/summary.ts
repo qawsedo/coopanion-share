@@ -1,67 +1,50 @@
 import { readFile } from 'node:fs/promises';
+import type { BlobInput } from 'cortico/core/types.ts';
+import { SCREEN_WATCH_MODEL_TEXT as text } from './model-text.ts';
 
-export interface ScreenWatchBlob {
-  bytes: Uint8Array;
-  mime: 'image/png';
-  name: string;
-  fallbackText: string;
-}
-
-export interface ScreenWatchSummary {
-  text: string;
-  blobs: ScreenWatchBlob[];
-}
-
-interface DisplayRecord {
+export interface DisplayBatchRecord {
   id: string;
   name: string;
   width: number;
   height: number;
-  fromAt: string;
-  toAt: string;
   imagePath?: string;
   error?: string;
 }
 
-function displayRecord(value: unknown): DisplayRecord {
-  if (!value || typeof value !== 'object') throw new Error('Invalid display record');
-  const record = value as Partial<DisplayRecord>;
-  if (typeof record.id !== 'string' || typeof record.name !== 'string'
-    || !Number.isFinite(record.width) || !Number.isFinite(record.height)
-    || typeof record.fromAt !== 'string' || typeof record.toAt !== 'string') {
-    throw new Error('Invalid display record');
-  }
-  return record as DisplayRecord;
+export interface CompletedBatchRecord {
+  startedAt: string;
+  endedAt: string;
+  displays: DisplayBatchRecord[];
 }
 
-export async function loadBatchSummary(recordPath: string): Promise<ScreenWatchSummary> {
-  const parsed: unknown = JSON.parse(await readFile(recordPath, 'utf8'));
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray((parsed as { displays?: unknown }).displays)) {
-    throw new Error('Invalid screen-watch batch record');
-  }
-  const records = (parsed as { displays: unknown[] }).displays.map(displayRecord);
-  const blobs: ScreenWatchBlob[] = [];
-  const lines: string[] = [];
+export interface ScreenWatchSummary {
+  text: string;
+  blobs: Extract<BlobInput, { bytes: Uint8Array }>[];
+}
 
-  for (const display of records) {
-    if (display.error) {
-      lines.push(`${display.name}: ${display.error}`);
-      continue;
-    }
+export async function loadScreenWatchSummary(batch: CompletedBatchRecord): Promise<ScreenWatchSummary> {
+  const lines = [text.batch(batch.startedAt, batch.endedAt)];
+  const blobs: ScreenWatchSummary['blobs'] = [];
+  for (const display of batch.displays) {
     if (!display.imagePath) {
-      lines.push(`${display.name}: no summary image was produced`);
+      lines.push(text.unavailable(display.id, display.name, display.error ?? 'no image was produced'));
       continue;
     }
     try {
       const bytes = await readFile(display.imagePath);
-      const name = `${display.name}.png`;
-      const fallbackText = `${display.name}, ${display.width} x ${display.height}, sampled from ${display.fromAt} to ${display.toAt}`;
-      blobs.push({ bytes, mime: 'image/png', name, fallbackText });
-      lines.push(`${fallbackText}.`);
+      const fallbackText = text.contactSheet(display.id, display.name, display.width, display.height);
+      blobs.push({
+        bytes,
+        mime: 'image/png',
+        name: `screen-${display.id}.png`,
+        fallbackText,
+      });
+      lines.push(text.captured(display.id, display.name, display.width, display.height));
+      if (display.error) lines.push(text.partialFailure(display.id, display.name, display.error));
     } catch (error) {
-      lines.push(`${display.name}: ${error instanceof Error ? error.message : String(error)}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      lines.push(text.imageUnreadable(display.id, display.name, reason));
     }
   }
-
   return { text: lines.join('\n'), blobs };
 }

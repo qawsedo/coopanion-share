@@ -1,4 +1,4 @@
-<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, console/index.ts, console/features/release.ts. -->
+<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -234,6 +234,8 @@ On a World's settings page, click the circled **i** beside its title to open the
 
 A running World can't be deleted; stop it first. A deleted World stays under **Applies on restart**, marked in red, until you restart the process.
 
+When a desktop is connected to a personal sync server, its installed extension packages and installation report sync automatically. The server's **My Worlds** shows one entry per package with each device's reported version and time; server pages can browse the market but cannot install packages. Shared data is limited to paths declared by the installed package, and each desktop chooses which Worlds to enable locally.
+
 <p align="center"><img src="image/README/worlds-en.png" alt="World extensions: installed Worlds, status and grouping controls" width="960"></p>
 
 Provider extensions are under **Advanced mode → Model connections → Extension market**; one that a connection still uses can't be deleted until you delete that connection. Installed extensions live in the data folder and survive a reinstall of the app.
@@ -278,7 +280,7 @@ node app/sync-snapshot.cjs verify --archive "D:\backups\coo.coo.gz"
 node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D:\restored\Coopanion-data"
 ```
 
-The archive retains file bytes and empty directories, including Memory and its Git history, attachments, conversation records, configuration, credentials, extension data and figure files. Top-level `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `GrShaderCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `tmp`, `pnpm` and `.pnpm-store`, plus `extensions/node_modules`, are excluded. A Memory subdirectory named `Cache` is retained. Symbolic links, Git directory pointers and external Git object stores are refused, as are configured Memory or data paths outside the data root or inside excluded directories.
+The archive retains file bytes and empty directories, including Memory and its Git history, attachments, conversation records, configuration, credentials, extension data and figure files. Top-level `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `GrShaderCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `blob_storage`, `Crashpad`, `Dictionaries`, `GPUPersistentCache`, `Local Storage`, `Network`, `Partitions`, `Shared Dictionary`, `pet-window`, `tmp`, `pnpm` and `.pnpm-store`, plus Electron profile files and `extensions/node_modules`, are excluded. A Memory subdirectory named `Cache` is retained. Symbolic links, Git directory pointers and external Git object stores are refused, as are configured Memory or data paths outside the data root or inside excluded directories.
 
 Limits are 16 MiB per file, 64 MiB of file bytes, 50,000 entries, 96 MiB compressed and 128 MiB of manifest JSON. A downloaded speech model may exceed these limits. Export refuses an existing archive or an archive inside the source. Verification checks paths, byte lengths and SHA-256 values before restore writes begin. Restore stages files beside a new target directory; the parent must already exist. It refuses an existing target and does not activate the restored data. File permissions and timestamps are not preserved.
 
@@ -288,10 +290,11 @@ Local archives are **unencrypted and contain credentials**; protect them as you 
 
 ### Personal sync server
 
-The Docker service in [`sync-server/`](sync-server/README.md) stores encrypted snapshots, shared changes and immutable extension packages. Connected desktops automatically sync Memory, transcripts, allowlisted shared settings and declared extension data; extension enablement remains local. The browser console includes device, extension, backup and remote-request management. Daily encrypted backups default to 03:00 Asia/Shanghai with 30-day retention and can use S3-compatible storage. The service records remote action requests and grants, but desktop execution still needs the Cortico CUA bridge.
+The Docker service in [`sync-server/`](sync-server/README.md) stores encrypted snapshots, shared changes and immutable extension packages. Connected desktops automatically sync Memory, transcripts, allowlisted shared settings and declared extension data; extension enablement remains local. The browser console includes device, extension, backup and remote-request management. Server backups include the sync database, objects, Core data, shared extensions and downloads. Daily encrypted backups default to 03:00 Asia/Shanghai with 30-day retention and can use S3-compatible storage. Moving the server requires an offline restore on the destination with the same encryption key and environment configuration. The service records remote action requests and grants, but desktop execution still needs the Cortico CUA bridge.
+
+The account console and desktop settings window also show searchable, paginated sync history with per-object status and content previews. Snapshot manifests list their files and directories; likely secrets are redacted in previews by default. Revealing original text or downloading a file records an access audit. Events imported from before history tracking show an unknown status, and their old object contents are unavailable.
 
 After signing in, the Start page shows a Windows x64 installer download when the server has one. A verified Windows x64 release updates the GitHub release and the server download together. The service reads the installer and version metadata from its download directory. Once a connected desktop installs an extension from the built-in market, manifest-declared shared data paths are synchronized; other devices download the package and choose enablement locally.
-
 ## FAQ
 
 <details>

@@ -396,19 +396,23 @@ export function createPet(els, opts) {
   /** Where a walk's ground line target is reached: a free body's within its bounds as they are now. */
   const walkTarget = (y) => (freeGround ? clampY(y) : pet.gy);
 
-  function continueAcrossEdge(edge, position, run = false) {
+  function continueAcrossEdge(entryEdge, position, run = false) {
     if (!pet.edgeWait || !Number.isFinite(position)) return false;
     const left = minX(), right = maxX(), top = minY();
     let x = pet.x, y = pet.gy, targetX = pet.x, targetY = pet.gy;
-    if (edge === 'right') { x = left; y = clamp(position, top, floorY); targetX = W * .35; pet.facing = 1; }
-    else if (edge === 'left') { x = right; y = clamp(position, top, floorY); targetX = W * .65; pet.facing = -1; }
-    else if (edge === 'bottom' && freeGround) { x = clamp(position, left, right); y = top; targetY = lerp(top, floorY, .35); }
-    else if (edge === 'top' && freeGround) { x = clamp(position, left, right); y = floorY; targetY = lerp(top, floorY, .65); }
+    if (entryEdge === 'left') { x = left; y = clamp(position, top, floorY); targetX = W * .35; pet.facing = 1; }
+    else if (entryEdge === 'right') { x = right; y = clamp(position, top, floorY); targetX = W * .65; pet.facing = -1; }
+    else if (entryEdge === 'top' && freeGround) { x = clamp(position, left, right); y = top; targetY = lerp(top, floorY, .35); }
+    else if (entryEdge === 'bottom' && freeGround) { x = clamp(position, left, right); y = floorY; targetY = lerp(top, floorY, .65); }
     else return false;
     pet.x = x; pet.gy = pet.fy = y;
     pet.edgeWait = false;
     pet.nextAt = Infinity;
     return walkTo(targetX, run, 0, targetY);
+  }
+
+  function turnInAtEdge(edge, position, run = false) {
+    return continueAcrossEdge(edge, position, run);
   }
 
   function resumeRoaming() {
@@ -1043,7 +1047,7 @@ export function createPet(els, opts) {
   resize();
   custom?.setSkin?.(skin);
   return {
-    pet, step, render, resize, act, setExpr, doWord, walkTo, stopWalk, continueAcrossEdge, resumeRoaming, toStage, hitPet, busy, layout,
+    pet, step, render, resize, act, setExpr, doWord, walkTo, stopWalk, continueAcrossEdge, turnInAtEdge, resumeRoaming, toStage, hitPet, busy, layout,
     pointerDown, pointerMove, pointerUp, pointerLeave, dropAt, shiftDrag,
     get pressing() { return !!press; },
     /** Pressed, carried, airborne, walking, running, dancing, turning round, or in a short gesture (nod, wave, bow…): motion that frames far apart show as jumps. */
@@ -1113,7 +1117,7 @@ const SVGNS = 'http://www.w3.org/2000/svg';
  * null, or a target it does not name, answers the move `busy`.
  *
  * The body takes these calls from the page: step(dt, draw), layout(), do(word), walk(x, run, id), stopWalk(id), pointer(type, p),
- * drop(p), shift(dx, dy), place(x, facing, y), move(args, id), continueAcrossEdge(edge, position, run), resumeRoaming(),
+ * drop(p), shift(dx, dy), place(x, facing, y), move(args, id), continueAcrossEdge(entryEdge, position, run), turnInAtEdge(edge, position, run), resumeRoaming(),
  * set({ roam, hold, dialogOpen, still, listening, thinking, thoughtShown, status, skin, theme }),
  * cue(kind), talk(), setScheme(id, o), dispose(); `words` lists every word its do() knows.
  */
@@ -1153,6 +1157,7 @@ export function createBody(host, opts) {
     words: [...KIT_EXPRESSIONS, ...KIT_MOTIONS, ...Object.keys(opts.words ?? {}).filter((w) => opts.words[w]?.expression || opts.words[w]?.motion)],
     walk: (x, run, id) => ctl.walkTo(x, run, id),
     continueAcrossEdge: ctl.continueAcrossEdge,
+    turnInAtEdge: ctl.turnInAtEdge,
     resumeRoaming: ctl.resumeRoaming,
     stopWalk: (id) => ctl.stopWalk(id),
     move(args, id) {

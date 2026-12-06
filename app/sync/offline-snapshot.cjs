@@ -10,7 +10,11 @@ const {
 const { createInventory } = require('./data-inventory.cjs');
 
 const REBUILDABLE = new Set(['Cache', 'Code Cache', 'GPUCache', 'ShaderCache', 'GrShaderCache',
-  'DawnGraphiteCache', 'DawnWebGPUCache', 'tmp', 'pnpm', '.pnpm-store', 'sync-local']);
+  'DawnGraphiteCache', 'DawnWebGPUCache', 'tmp', 'pnpm', '.pnpm-store', 'sync-local',
+  'blob_storage', 'Crashpad', 'Dictionaries', 'GPUPersistentCache', 'Local Storage', 'Network',
+  'Partitions', 'Shared Dictionary', 'pet-window']);
+const REBUILDABLE_FILES = new Set(['.updaterId', 'declarative_performance_observer.db',
+  'declarative_performance_observer.db-journal', 'Local State', 'lockfile', 'Preferences']);
 
 function exists(file) {
   try { fs.lstatSync(file); return true; }
@@ -55,7 +59,7 @@ function createOfflineSnapshot({ sourceDir, stopped, limits = SNAPSHOT_LIMITS })
     const stat = fs.lstatSync(absolute);
     if (stat.isSymbolicLink()) fail('snapshot_symlink');
     if (path.posix.basename(relative).toLowerCase() === 'instance.lock') fail('snapshot_source_locked');
-    if (REBUILDABLE.has(relative) || relative === 'extensions/node_modules') {
+    if (REBUILDABLE.has(relative) || REBUILDABLE_FILES.has(relative) || relative === 'extensions/node_modules') {
       excluded.push({ path: relative, kind: stat.isDirectory() ? 'directory' : 'file',
         bytes: stat.isFile() ? stat.size : 0, reason: 'rebuildable_cache_or_dependencies', category: 'runtime', recovery: 'rebuildable' });
       return;

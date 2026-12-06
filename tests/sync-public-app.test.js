@@ -39,3 +39,53 @@ it('shows pending pairing separately from authorized devices in the browser port
   expect(rows[0]).not.toContain('可用');
   expect(rows[1]).toContain('已授权');
 });
+
+it('opens an authenticated data browser with on-demand previews', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', {
+    url: 'https://sync.example.test/', runScripts: 'outside-only',
+  });
+  windows.push(dom);
+  Object.defineProperty(dom.window.navigator, 'language', { value: 'en' });
+  const requests = [];
+  dom.window.fetch = async (path, init = {}) => {
+    requests.push(String(path));
+    const body = String(path).includes('/auth/session') ? { authenticated: true, csrfToken: 'fixture' }
+      : String(path).includes('/auth/devices') ? { devices: [{ id: 'device-1', label: 'desktop', status: 'authorized', createdAt: '2026-12-01T00:00:00Z' }] }
+        : String(path).includes('/auth/data/history') ? { events: [], cursor: null, hasMore: false }
+          : String(path).includes('/auth/data/snapshots') ? { snapshots: [], entries: [], cursor: null, hasMore: false }
+            : { snapshots: [], latestRevision: null, conflicts: [] };
+    return { ok: true, status: 200, json: async () => body };
+  };
+  dom.window.eval(source);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const nav = [...dom.window.document.querySelectorAll('.nav button')].find(button => button.textContent === 'Data');
+  expect(nav).toBeTruthy();
+  nav.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(dom.window.document.querySelector('h1').textContent).toBe('Data');
+  expect(requests.some(path => path.startsWith('/api/v1/auth/data/history'))).toBe(true);
+  expect(source).not.toMatch(/innerHTML\s*=/u);
+});
+
+it('keeps the data navigation label present in every supported locale', async () => {
+  const locales = ['zh-CN', 'en-US', 'zh-TW', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-419', 'pt-BR', 'it-IT', 'ru-RU'];
+  for (const language of locales) {
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', {
+      url: 'https://sync.example.test/', runScripts: 'outside-only',
+    });
+    windows.push(dom);
+    Object.defineProperty(dom.window.navigator, 'language', { value: language });
+    dom.window.fetch = async path => {
+      const body = String(path).includes('/auth/session') ? { authenticated: true, csrfToken: 'fixture' }
+        : String(path).includes('/auth/devices') ? { devices: [] }
+          : String(path).includes('/admin/snapshots') ? { snapshots: [], latestRevision: null }
+            : { conflicts: [] };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    dom.window.eval(source);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const label = [...dom.window.document.querySelectorAll('.nav button')].find(button => button.dataset.view === 'data')?.textContent;
+    expect(label).toBeTruthy();
+    expect(label).not.toBe('undefined');
+  }
+});

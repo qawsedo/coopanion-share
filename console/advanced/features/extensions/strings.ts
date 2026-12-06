@@ -62,6 +62,7 @@ const zh = {
   completed: (action: string, name: string) => `${action}成功：${name}。`,
   restartNeeded: '扩展需重启进程后生效。',
   worldActivateHint: '未激活的 World 要到 World 总览里激活。',
+  serverReadOnly: '服务器上的扩展仅供查看。',
 
   filterPlaceholder: '筛选：包名、描述、关键字',
   sortLabel: {
@@ -276,6 +277,7 @@ export const en: typeof zh = {
   completed: (action: string, name: string) => `${action} completed: ${name}.`,
   restartNeeded: 'Extensions take effect after the process restarts.',
   worldActivateHint: 'If the World is not active, activate it in World overview.',
+  serverReadOnly: 'Extensions on the server are view only.',
 
   filterPlaceholder: 'Filter: name, description, keywords',
   sortLabel: {

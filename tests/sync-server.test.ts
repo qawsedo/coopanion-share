@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const { createSyncServer } = require('../sync-server/server.mjs') as {
   createSyncServer(options: { dataDir: string; bootstrapToken: string; encryptionKey: Buffer; downloadsDir?: string; maxArchiveBytes?: number; mailer?: (message: unknown) => Promise<void> }): Server;
 };
+const { hashPassword } = require('../sync-server/auth.mjs') as { hashPassword(password: string): Promise<string> };
 const snapshots = require('../app/sync/offline-snapshot.cjs') as {
   SNAPSHOT_VERSION: number;
   writeOfflineSnapshot(options: { sourceDir: string; archiveFile: string; stopped: boolean }): unknown;
@@ -22,7 +23,8 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function start(maxArchiveBytes?: number, mailer?: (message: unknown) => Promise<void>, downloadsDir?: string) {
+async function start(maxArchiveBytes?: number, mailer?: (message: unknown) => Promise<void>, downloadsDir?: string,
+  ownerPasswordHash?: string) {
   const scratch = join(process.cwd(), 'scratch');
   mkdirSync(scratch, { recursive: true });
   const dataDir = mkdtempSync(join(scratch, 'coo-sync-server-'));
@@ -31,6 +33,7 @@ async function start(maxArchiveBytes?: number, mailer?: (message: unknown) => Pr
     dataDir,
     bootstrapToken: 'fixture-bootstrap-token-32-characters',
     encryptionKey: Buffer.alloc(32, 23),
+    ...(ownerPasswordHash ? { ownerEmail: 'owner@example.test', ownerPasswordHash } : {}),
     ...(downloadsDir ? { downloadsDir } : {}),
     ...(maxArchiveBytes === undefined ? {} : { maxArchiveBytes }),
     ...(mailer ? { mailer } : {}),
@@ -39,7 +42,7 @@ async function start(maxArchiveBytes?: number, mailer?: (message: unknown) => Pr
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('sync server did not bind a TCP port');
-  return { baseUrl: `http://127.0.0.1:${address.port}` };
+  return { baseUrl: `http://127.0.0.1:${address.port}`, dataDir };
 }
 
 function snapshot(marker: string) {
@@ -150,6 +153,47 @@ describe('sync server device credentials', () => {
       body: JSON.stringify({ label: 'fixture desktop' }),
     });
     expect(response.status).toBe(401);
+  });
+
+  it('replaces a corrupt unreferenced change object with verified content', async () => {
+    const password = 'fixture-account-password';
+    const { baseUrl, dataDir } = await start(undefined, undefined, undefined, await hashPassword(password));
+    const login = await fetch(`${baseUrl}/api/v1/auth/session`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'owner@example.test', password }),
+    });
+    const cookie = login.headers.get('set-cookie')?.split(';', 1)[0];
+    if (!cookie) throw new Error('account session cookie was not set');
+    const { csrfToken } = await login.json() as { csrfToken: string };
+    const pairingCode = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, {
+      method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken },
+    });
+    const { code } = await pairingCode.json() as { code: string };
+    const enrolled = await fetch(`${baseUrl}/api/v1/devices/pair`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, label: 'fixture desktop' }),
+    });
+    const { token } = await enrolled.json() as { token: string };
+    const payload = { text: 'fixture shared change' };
+    const payloadDigest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+    const send = (operationId: string, baseVersion: number | null = null) => fetch(`${baseUrl}/api/v1/changes`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'idempotency-key': operationId },
+      body: JSON.stringify({ objectId: 'memory/fixture', objectType: 'memory', baseVersion,
+        operationId, payload, payloadDigest }),
+    });
+
+    expect((await send('fixture-change-0001')).status).toBe(201);
+    writeFileSync(join(dataDir, 'objects', `${payloadDigest}.bin`), 'corrupt orphan');
+
+    const retried = await send('fixture-change-0002', 1);
+    expect(retried.status).toBe(201);
+    const listed = await fetch(`${baseUrl}/api/v1/changes?after=0&limit=20`, { headers: { authorization: `Bearer ${token}` } });
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject({ changes: [
+      { objectId: 'memory/fixture', payload },
+      { objectId: 'memory/fixture', payload },
+    ] });
   });
 
   it('publishes encrypted snapshot revisions and makes retries idempotent', async () => {

@@ -2,14 +2,24 @@
   "name": "cortico-world-screen-watch",
   "version": "0.1.0",
   "type": "module",
-  "description": "Windows World extension that summarizes activity across displays",
+  "description": "Cortico World: observes connected Windows displays and sends periodic image summaries",
   "license": "AGPL-3.0-or-later",
+  "keywords": ["cortico-world", "cortico", "screen-observation"],
+  "os": ["win32"],
   "engines": { "node": ">=22" },
   "packageManager": "pnpm@11.28.6",
   "main": "./src/index.ts",
-  "exports": { ".": "./src/index.ts" },
-  "cortico": { "kind": "world", "api": 6, "describe": "describe.json", "os": ["win32"] },
-  "keywords": ["cortico-world", "screen-watch", "multi-display", "screen-capture"],
+  "cortico": { "kind": "world", "api": 6, "displayName": "Screen Watch", "describe": "describe.json", "tags": ["sensitive-data", "high-cost", "experimental"] },
   "files": ["src", "host", "README.md", "README_zh.md", "CHANGELOG.md", "describe.json"],
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" }
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.4",
+    "cortico": "^0.2.19",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
 }

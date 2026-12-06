@@ -447,6 +447,8 @@ export interface ExtensionWorkspace {
   reveal(name: string): void;
   /** The installed packages that have an update, by name, each time that set changes. */
   onUpdates(updates: ReadonlyMap<string, { installedVersion: string; latestVersion: string }>): void;
+  /** Server catalogs are readable while all package mutations remain unavailable. */
+  readOnly?: () => boolean;
 }
 /** Resolves the control an operation's error popover points at; the control may be re-rendered meanwhile. */
 export type Anchor = () => Element | null | undefined;
@@ -480,6 +482,7 @@ const COMMENT_CLAMP_PX = 240, COMMENT_SLACK_PX = 64;
 function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionContext, kind: Category, root?: HTMLElement, workspace?: ExtensionWorkspace) {
   const { signal } = lifecycle;
   const win = doc.defaultView!;
+  const readOnly = () => workspace?.readOnly?.() ?? false;
   let restartRoot: HTMLElement;
   const canRestart = capabilities.restart === true;
   const supervised = capabilities.supervised === true;
@@ -1361,12 +1364,13 @@ function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionC
     }
     button.append(icon(doc, update ? 'update' : 'download'));
     if (update) {
-      button.disabled = !!update.problems.length; attachHint(button, label, update.problems.join('\n') || undefined);
+      button.disabled = readOnly() || !!update.problems.length; attachHint(button, readOnly() ? S.serverReadOnly : label, update.problems.join('\n') || undefined);
       button.addEventListener('click', event => { event.stopPropagation(); void operate('install', { name: hit.name, version: update.latestVersion }, owner, anchor); }, { signal });
       return button;
     }
     attachHint(button, label);
-    button.disabled = !!opts.blocked || !osSupported(hit.os ?? []);
+    button.disabled = readOnly() || !!opts.blocked || !osSupported(hit.os ?? []);
+    if (readOnly()) attachHint(button, S.serverReadOnly);
     button.addEventListener('click', async event => {
       event.stopPropagation(); button.disabled = true;
       const warnings = (hit.tags ?? []).filter(id => marketIndex.tags[id]?.style === 'warning');
@@ -1703,6 +1707,7 @@ function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionC
    * Catalog operations show progress on the action button and errors beside `anchor`.
    */
   async function operate(action: 'install' | 'delete', target: Target, owner: Category, anchor: Anchor, onFeedback?: (text: string) => void) {
+    if (readOnly()) throw new Error('extension_mutation_unavailable');
     const identity = 'name' in target ? target.name : target.path; if (busy.has(identity)) return;
     const actionLabel = action === 'delete' ? S.deletedAction : installed.some(item => item.name === identity && item.state !== 'removed') ? S.updatedAction : S.installedAction;
     pendingProblems.delete('operation:' + identity); problems.hide();
@@ -1738,6 +1743,7 @@ function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionC
     }, problem);
   }
   async function remove(name: string, anchor: Anchor) {
+    if (readOnly()) return;
     if (busy.has(name) || !await ui.confirm({ title: S.remove, body: S.removeBody, danger: true }) || signal.aborted) return;
     if (!await load() || signal.aborted) return;
     const item = installed.find(entry => entry.name === name);
@@ -1920,6 +1926,7 @@ function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionC
   }
   /** 历史版本复用安装流程，保留评论草稿和展开的版本记录。 */
   async function installRelease(box: HTMLElement, data: PackageDetailView, version: string, owner: Category) {
+    if (readOnly()) return;
     const current = installed.find(entry => entry.name === data.name && entry.state !== 'removed');
     if (busy.has(data.name) || !await ui.confirm({ title: S.versionConfirmTitle, body: S.versionConfirmBody(data.name, current?.installedVersion ?? current?.version ?? null, version), danger: true })) return;
     if (signal.aborted || busy.has(data.name)) return;
@@ -1932,7 +1939,7 @@ function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionC
     const latest = installed.find(entry => entry.name === data.name && entry.state !== 'removed');
     for (const button of box.querySelectorAll<HTMLButtonElement>('.extension-version-action')) {
       const release = data.history.find(entry => entry.version === button.dataset.version)!;
-      button.disabled = (latest?.installedVersion ?? latest?.version) === release.version || !!release.problems?.length || /^(link:|file:)/.test(latest?.spec ?? '');
+      button.disabled = readOnly() || (latest?.installedVersion ?? latest?.version) === release.version || !!release.problems?.length || /^(link:|file:)/.test(latest?.spec ?? '');
     }
     if (result) {
       const installedVersion = latest?.installedVersion ?? latest?.version;
@@ -2072,6 +2079,7 @@ function createExtensionContent({ doc, ui, lifecycle, capabilities }: ExtensionC
       finally { lock.dispose(); }
     } });
     install.classList.add('extension-manual-install');
+    install.disabled = readOnly();
     const manualActions = ui.rowbar(); manualActions.classList.add('extension-manual-actions'); manualActions.append(check, install, messageNodes.manual);
     const installHelp = ui.h('div', 'sh-desc extension-install-help');
     const help = { npm: ui.h('span', '', S.npmHelp), local: ui.h('span', '', S.localHelp) };

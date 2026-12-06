@@ -2,6 +2,9 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   myWorlds: "내 World",
+  serverDirectory: "서버 목록",
+  serverReadOnly: "보기 전용",
+  serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
   marketTab: "확장 마켓",
   extensionList: "확장 목록",
   filterByName: "이름으로 필터",

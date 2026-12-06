@@ -63,9 +63,18 @@ function mount(ctx: PageContext): void {
       logout.disabled = false;
     }
   } });
-  const hint = ui.msgline(S.expires);
+  const actions = root.ownerDocument.createElement('div');
+  actions.className = 'account-actions';
+  actions.append(logout, generate);
+  const pairing = root.ownerDocument.createElement('section');
+  pairing.className = 'account-pairing';
+  pairing.append(ui.msgline(S.expires), codeOutput, status);
+  const devices = root.ownerDocument.createElement('section');
+  devices.className = 'account-devices';
   const heading = ui.h('h2', '', S.devices);
-  sheet.body.append(logout, generate, hint, codeOutput, status, heading, deviceTable);
+  devices.append(heading, deviceTable);
+  sheet.body.classList.add('account-body');
+  sheet.body.append(actions, pairing, devices);
   root.append(sheet.el);
 
   async function csrfToken(): Promise<string> {

@@ -33,6 +33,7 @@ export const S: Partial<typeof en> = {
   updateCheckFailed: (detail: string) => `Échec de la vérification des mises à jour : ${detail}`,
   noteWebUiMissing: "Bundle navigateur manquant. Compilez dans le répertoire de l'extension et redémarrez le processus.",
   listLoadFailed: (msg: string) => `Impossible de lire les extensions installées ; leur état d’installation actuel ne peut pas être confirmé. Motif : ${msg}`,
+  serverReadOnly: 'Les extensions du serveur sont consultables uniquement.',
   remove: "Supprimer l'extension",
   removeInUse: 'Utilisée par Coo. Désactivez-la avant de la supprimer.',
   removeInUseProvider: 'Une connexion de modèle utilise encore ce fournisseur. Supprimez d’abord cette connexion.',

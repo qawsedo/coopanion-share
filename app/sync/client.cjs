@@ -1,9 +1,11 @@
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 
 const CONTENT_TYPE = 'application/vnd.coopanion.snapshot+gzip';
 const DEVICE_ID = /^[0-9a-f-]{36}$/iu;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{8,128}$/u;
 const CHANGE_TYPES = new Set(['memory', 'conversation', 'shared-config', 'extension-data', 'device-config']);
+const HISTORY_ITEM_TYPES = new Set([...CHANGE_TYPES, 'snapshot']);
+const HISTORY_STATUSES = new Set(['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending', 'unknown']);
 const extensionSegment = value => encodeURIComponent(value).replace(/^%40/u, '@');
 const extensionPath = (name, version) => `${name.split('/').map(extensionSegment).join('/')}/${encodeURIComponent(version)}`;
 
@@ -17,7 +19,7 @@ function serverOrigin(baseUrl) {
 
 class SyncApiError extends Error {
   constructor(status, code, details = {}, { stage = null, requestId = null } = {}) {
-    super(code);
+    super(status >= 500 && requestId ? `${code} (${requestId})` : code);
     this.name = 'SyncApiError';
     this.status = status;
     this.code = code;
@@ -34,7 +36,38 @@ function attachRequestContext(error, stage, requestId) {
   return contextual;
 }
 
-function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = null, errorStage = null }) {
+function validHistoryEvent(event) {
+  const keys = ['eventId', 'kind', 'startedAt', 'finishedAt', 'status', 'counts', 'requestId', 'errorCode', 'items'];
+  const itemKeys = ['objectId', 'objectType', 'direction', 'version', 'status', 'errorCode'];
+  return !!event && typeof event === 'object' && !Array.isArray(event)
+    && Object.keys(event).every(key => keys.includes(key))
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(event.eventId ?? '')
+    && ['incremental', 'snapshot-publish', 'snapshot-restore'].includes(event.kind)
+    && ['success', 'partial', 'conflict', 'failed'].includes(event.status)
+    && Number.isFinite(Date.parse(event.startedAt)) && Number.isFinite(Date.parse(event.finishedAt))
+    && Date.parse(event.finishedAt) >= Date.parse(event.startedAt)
+    && !!event.counts && typeof event.counts === 'object' && !Array.isArray(event.counts)
+    && Object.keys(event.counts).every(key => ['uploaded', 'applied', 'conflicts', 'skipped', 'failed'].includes(key))
+    && ['uploaded', 'applied', 'conflicts', 'skipped', 'failed'].every(key => Number.isSafeInteger(event.counts[key]) && event.counts[key] >= 0 && event.counts[key] <= 50000)
+    && (event.requestId == null || /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(event.requestId))
+    && (event.errorCode == null || /^[a-z0-9_-]{1,80}$/u.test(event.errorCode))
+    && Array.isArray(event.items) && event.items.length <= 500 && event.items.every(item => item && typeof item === 'object'
+      && !Array.isArray(item) && Object.keys(item).every(key => itemKeys.includes(key))
+      && typeof item.objectId === 'string' && item.objectId.length > 0 && item.objectId.length <= 240
+      && HISTORY_ITEM_TYPES.has(item.objectType) && ['upload', 'download'].includes(item.direction)
+      && (item.version == null || Number.isSafeInteger(item.version) && item.version >= 1)
+      && HISTORY_STATUSES.has(item.status) && (item.errorCode == null || /^[a-z0-9_-]{1,80}$/u.test(item.errorCode)));
+}
+
+function validHistoryReference(reference) {
+  if (!reference || typeof reference !== 'object' || Array.isArray(reference)) return false;
+  if (reference.kind === 'snapshot-entry') return DEVICE_ID.test(reference.revision ?? '')
+    && typeof reference.path === 'string' && reference.path.length > 0 && reference.path.length <= 1024;
+  return reference.kind === 'change' && /^[A-Za-z0-9:._-]{1,128}$/u.test(reference.eventId ?? '')
+    && Number.isSafeInteger(reference.itemIndex) && reference.itemIndex >= 0 && reference.itemIndex < 500;
+}
+
+function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = randomUUID(), errorStage = null }) {
   const origin = serverOrigin(baseUrl);
   if (typeof deviceToken !== 'string' || !/^[A-Za-z0-9._~-]{16,256}$/u.test(deviceToken)) {
     throw new TypeError('invalid device token');
@@ -71,11 +104,15 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = n
 
     async download(revision) {
       if (typeof revision !== 'string' || !DEVICE_ID.test(revision)) throw new TypeError('invalid revision');
-      const response = await fetcher(`${origin}/api/v1/snapshots/${revision}`, { headers: auth });
+      const response = await fetcher(`${origin}/api/v1/snapshots/${revision}`, {
+        headers: { ...auth, 'x-request-id': requestId },
+      });
       if (!response.ok) {
         let body = {};
         try { body = await response.json(); } catch { /* non-JSON error response */ }
-        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body);
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          requestId: response.headers.get('x-request-id') ?? requestId,
+        });
       }
       const archive = Buffer.from(await response.arrayBuffer());
       const sha256 = createHash('sha256').update(archive).digest('hex');
@@ -91,13 +128,16 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = n
       if (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey)) throw new TypeError('invalid idempotency key');
       const response = await fetcher(`${origin}/api/v1/snapshots`, {
         method: 'POST',
-        headers: { ...auth, 'content-type': CONTENT_TYPE, 'if-match': baseRevision, 'idempotency-key': idempotencyKey },
+        headers: { ...auth, 'content-type': CONTENT_TYPE, 'if-match': baseRevision, 'idempotency-key': idempotencyKey,
+          'x-request-id': requestId },
         body: archive,
       });
       if (!response.ok) {
         let body = {};
         try { body = await response.json(); } catch { /* non-JSON error response */ }
-        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body);
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          requestId: response.headers.get('x-request-id') ?? requestId,
+        });
       }
       return response.json();
     },
@@ -134,32 +174,113 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = n
       return json('/api/v1/changes/ack', { method: 'POST', body: JSON.stringify({ cursor }) });
     },
 
+    async reportHistoryEvent(event) {
+      if (!validHistoryEvent(event)) throw new TypeError('invalid sync history event');
+      return json('/api/v1/history/events', { method: 'POST', body: JSON.stringify(event) });
+    },
+
+    async listHistory(filters = {}) {
+      const allowed = ['cursor', 'limit', 'deviceId', 'kind', 'status', 'objectType', 'direction', 'itemStatus', 'from', 'to', 'keyword'];
+      if (!filters || typeof filters !== 'object' || Array.isArray(filters) || Object.keys(filters).some(key => !allowed.includes(key))) {
+        throw new TypeError('invalid history filters');
+      }
+      const limit = filters.limit ?? 100;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
+        || filters.cursor != null && (typeof filters.cursor !== 'string' || filters.cursor.length > 2048)
+        || filters.deviceId != null && !DEVICE_ID.test(filters.deviceId)
+        || filters.kind != null && !['incremental', 'snapshot-publish', 'snapshot-restore'].includes(filters.kind)
+        || filters.status != null && !['success', 'partial', 'conflict', 'failed'].includes(filters.status)
+        || filters.objectType != null && !HISTORY_ITEM_TYPES.has(filters.objectType)
+        || filters.direction != null && !['upload', 'download'].includes(filters.direction)
+        || filters.itemStatus != null && !HISTORY_STATUSES.has(filters.itemStatus)
+        || filters.from != null && !Number.isFinite(Date.parse(filters.from))
+        || filters.to != null && !Number.isFinite(Date.parse(filters.to))
+        || filters.keyword != null && (typeof filters.keyword !== 'string' || Buffer.byteLength(filters.keyword) > 200)) {
+        throw new TypeError('invalid history filters');
+      }
+      const query = new URLSearchParams({ limit: String(limit) });
+      for (const key of allowed) if (filters[key] != null) query.set(key, String(filters[key]));
+      return json(`/api/v1/history?${query}`);
+    },
+
+    async listSnapshots({ deviceId = null, cursor = null, limit = 100 } = {}) {
+      if (!(deviceId === null || DEVICE_ID.test(deviceId)) || !(cursor === null || typeof cursor === 'string' && cursor.length <= 2048)
+        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('invalid snapshot query');
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (deviceId) query.set('deviceId', deviceId);
+      if (cursor) query.set('cursor', cursor);
+      return json(`/api/v1/history/snapshots?${query}`);
+    },
+
+    async listSnapshotEntries(revision, { cursor = null, limit = 100 } = {}) {
+      if (!DEVICE_ID.test(revision ?? '') || !(cursor === null || typeof cursor === 'string' && cursor.length <= 2048)
+        || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('invalid snapshot entry query');
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (cursor) query.set('cursor', cursor);
+      return json(`/api/v1/history/snapshots/${revision}/entries?${query}`);
+    },
+
+    async previewHistory(reference, { reveal = false } = {}) {
+      if (!validHistoryReference(reference) || typeof reveal !== 'boolean') throw new TypeError('invalid history preview reference');
+      return json('/api/v1/history/preview', { method: 'POST', body: JSON.stringify({ ...reference, reveal }) });
+    },
+
+    async downloadHistory(reference) {
+      if (!validHistoryReference(reference)) throw new TypeError('invalid history download reference');
+      let response;
+      try {
+        response = await fetcher(`${origin}/api/v1/history/download`, {
+          method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'x-request-id': requestId },
+          body: JSON.stringify(reference),
+        });
+      } catch (error) { throw attachRequestContext(error, errorStage, requestId); }
+      if (!response.ok) {
+        let body = {};
+        try { body = await response.json(); } catch {}
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          requestId: response.headers.get('x-request-id') ?? requestId,
+        });
+      }
+      return Buffer.from(await response.arrayBuffer());
+    },
+
     async publishExtension({ name, version, source = 'import', archive, idempotencyKey }) {
       if (typeof name !== 'string' || typeof version !== 'string' || !Buffer.isBuffer(archive)
         || typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey)) throw new TypeError('invalid extension publication');
       const response = await fetcher(`${origin}/api/v1/extensions/packages`, {
         method: 'POST',
         headers: { ...auth, 'content-type': 'application/zip', 'x-extension-name': name, 'x-extension-version': version,
-          'x-extension-source': source, 'idempotency-key': idempotencyKey },
+          'x-extension-source': source, 'idempotency-key': idempotencyKey, 'x-request-id': requestId },
         body: archive,
       });
       if (!response.ok) {
         let body = {};
         try { body = await response.json(); } catch { /* non-JSON error response */ }
-        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body);
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          requestId: response.headers.get('x-request-id') ?? requestId,
+        });
       }
       return response.json();
     },
 
     async listExtensions() { return json('/api/v1/extensions'); },
 
+    async reportExtensionInstallations(installations) {
+      if (!Array.isArray(installations)) throw new TypeError('invalid extension installations');
+      return json('/api/v1/extensions/installations', { method: 'PUT', body: JSON.stringify({ installations }) });
+    },
+
     async downloadExtension(name, version) {
       if (typeof name !== 'string' || typeof version !== 'string') throw new TypeError('invalid extension version');
-      const response = await fetcher(`${origin}/api/v1/extensions/${extensionPath(name, version)}`, { headers: auth });
+      const response = await fetcher(`${origin}/api/v1/extensions/${extensionPath(name, version)}`, {
+        headers: { ...auth, 'x-request-id': requestId },
+      });
       if (!response.ok) {
         let body = {};
         try { body = await response.json(); } catch { /* non-JSON error response */ }
-        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body);
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          requestId: response.headers.get('x-request-id') ?? requestId,
+        });
       }
       return { archive: Buffer.from(await response.arrayBuffer()), sha256: response.headers.get('x-extension-sha256') };
     },

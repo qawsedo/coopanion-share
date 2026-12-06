@@ -70,6 +70,60 @@ export class SyncStore {
         created_at TEXT NOT NULL,
         UNIQUE(device_id, idempotency_key)
       );
+      CREATE TABLE IF NOT EXISTS revision_entries (
+        revision_id TEXT NOT NULL REFERENCES revisions(id),
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        path TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        category TEXT,
+        bytes INTEGER,
+        sha256 TEXT,
+        PRIMARY KEY (revision_id, path)
+      );
+      CREATE INDEX IF NOT EXISTS revision_entries_device_revision
+        ON revision_entries(device_id, revision_id, path);
+      CREATE TABLE IF NOT EXISTS revision_entry_indexes (
+        revision_id TEXT PRIMARY KEY REFERENCES revisions(id),
+        indexed_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sync_history_events (
+        event_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        kind TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL,
+        status TEXT NOT NULL,
+        counts_json TEXT NOT NULL,
+        request_id TEXT,
+        error_code TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(device_id, event_id)
+      );
+      CREATE INDEX IF NOT EXISTS sync_history_account_time
+        ON sync_history_events(account_id, created_at DESC, event_id DESC);
+      CREATE TABLE IF NOT EXISTS sync_history_items (
+        event_id TEXT NOT NULL REFERENCES sync_history_events(event_id) ON DELETE CASCADE,
+        item_index INTEGER NOT NULL,
+        object_id TEXT NOT NULL,
+        object_type TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        version INTEGER,
+        status TEXT NOT NULL,
+        error_code TEXT,
+        PRIMARY KEY(event_id, item_index)
+      );
+      CREATE TABLE IF NOT EXISTS sync_access_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        device_id TEXT REFERENCES devices(id),
+        object_kind TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS sync_access_audit_account_time
+        ON sync_access_audit(account_id, created_at DESC, id DESC);
       CREATE TABLE IF NOT EXISTS state (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -218,6 +272,7 @@ export class SyncStore {
       }
       this.db.prepare('UPDATE devices SET account_id = ? WHERE account_id IS NULL').run(accountId);
     }
+    this._backfillLegacyHistory();
     this.byToken = this.db.prepare('SELECT id, label, account_id, revoked_at, status, pending_expires_at FROM devices WHERE token_hash = ?');
     this.byIdempotency = this.db.prepare('SELECT * FROM revisions WHERE device_id = ? AND idempotency_key = ?');
     this.current = this.db.prepare("SELECT value FROM state WHERE key = 'latest_revision'");
@@ -411,6 +466,18 @@ export class SyncStore {
         this.db.prepare('INSERT INTO account_change_conflict_branches (conflict_id, sequence) VALUES (?, ?)')
           .run(group.id, sequence);
       }
+      const historyEvent = {
+        eventId: `change:${device.id}:${operationId}`,
+        kind: 'incremental',
+        startedAt: createdAt,
+        finishedAt: createdAt,
+        status: conflict ? 'conflict' : 'success',
+        counts: { uploaded: conflict ? 0 : 1, applied: 0, conflicts: conflict ? 1 : 0, skipped: 0, failed: 0 },
+        requestId: null,
+        errorCode: null,
+        items: [{ objectId, objectType, direction: 'upload', version, status: conflict ? 'conflict' : 'uploaded', errorCode: null }],
+      };
+      this._insertHistoryEvent({ accountId: device.accountId, deviceId: device.id, event: historyEvent });
       this.db.exec('COMMIT');
       return { kind: 'appended', duplicate: false, change: { sequence, operationId, objectId, objectType, baseVersion,
         version, payloadDigest: digest, conflict, ...(conflictId ? { conflictId } : {}), createdAt, payload } };
@@ -418,6 +485,167 @@ export class SyncStore {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  recordHistoryEvent({ accountId, deviceId, event }) {
+    this._validateHistoryEvent(event);
+    const device = this.db.prepare('SELECT account_id AS accountId FROM devices WHERE id = ?').get(deviceId);
+    if (!device || device.accountId !== accountId) throw new Error('history_device_scope_mismatch');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = this.db.prepare(`SELECT account_id AS accountId, kind, started_at AS startedAt,
+        finished_at AS finishedAt, status, counts_json AS countsJson, request_id AS requestId, error_code AS errorCode
+        FROM sync_history_events WHERE event_id = ?`).get(event.eventId);
+      if (prior) {
+        const items = this.db.prepare(`SELECT object_id AS objectId, object_type AS objectType, direction, version,
+          status, error_code AS errorCode FROM sync_history_items WHERE event_id = ? ORDER BY item_index`).all(event.eventId);
+        if (prior.accountId === accountId && prior.kind === event.kind && prior.startedAt === event.startedAt
+          && prior.finishedAt === event.finishedAt && prior.status === event.status
+          && prior.countsJson === JSON.stringify(event.counts) && prior.requestId === (event.requestId ?? null)
+          && prior.errorCode === (event.errorCode ?? null) && JSON.stringify(items) === JSON.stringify(event.items.map(item => ({
+            objectId: item.objectId, objectType: item.objectType, direction: item.direction,
+            version: item.version ?? null, status: item.status, errorCode: item.errorCode ?? null,
+          })))) {
+          this.db.exec('COMMIT');
+          return { accepted: true, duplicate: true };
+        }
+        throw new Error('history_event_id_reused');
+      }
+      this._insertHistoryEvent({ accountId, deviceId, event });
+      this.db.exec('COMMIT');
+      return { accepted: true, duplicate: false };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  _validateHistoryEvent(event) {
+    const eventKeys = ['eventId', 'kind', 'startedAt', 'finishedAt', 'status', 'counts', 'requestId', 'errorCode', 'items'];
+    const itemKeys = ['objectId', 'objectType', 'direction', 'version', 'status', 'errorCode'];
+    if (!event || typeof event !== 'object' || Array.isArray(event)
+      || Object.keys(event).some(key => !eventKeys.includes(key))
+      || typeof event.eventId !== 'string' || !event.eventId || event.eventId.length > 128
+      || !['incremental', 'snapshot-publish', 'snapshot-restore'].includes(event.kind)
+      || !['success', 'partial', 'conflict', 'failed'].includes(event.status)
+      || !Number.isFinite(Date.parse(event.startedAt)) || !Number.isFinite(Date.parse(event.finishedAt))
+      || Date.parse(event.finishedAt) < Date.parse(event.startedAt)
+      || !event.counts || typeof event.counts !== 'object' || Array.isArray(event.counts)
+      || Object.keys(event.counts).some(key => !['uploaded', 'applied', 'conflicts', 'skipped', 'failed'].includes(key))
+      || ['uploaded', 'applied', 'conflicts', 'skipped', 'failed'].some(key => !Number.isSafeInteger(event.counts[key]) || event.counts[key] < 0 || event.counts[key] > 50000)
+      || (event.requestId != null && (typeof event.requestId !== 'string' || event.requestId.length > 128))
+      || (event.errorCode != null && (typeof event.errorCode !== 'string' || !/^[a-z0-9_-]{1,80}$/u.test(event.errorCode)))
+      || !Array.isArray(event.items) || event.items.length > 500) throw new Error('invalid_history_event');
+    for (const item of event.items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !itemKeys.includes(key))
+        || typeof item.objectId !== 'string' || !item.objectId || item.objectId.length > 240
+        || typeof item.objectType !== 'string' || !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'].includes(item.objectType)
+        || !['upload', 'download'].includes(item.direction)
+        || (item.version != null && (!Number.isSafeInteger(item.version) || item.version < 1))
+        || !['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending', 'unknown'].includes(item.status)
+        || (item.errorCode != null && (typeof item.errorCode !== 'string' || !/^[a-z0-9_-]{1,80}$/u.test(item.errorCode)))) {
+        throw new Error('invalid_history_item');
+      }
+    }
+  }
+
+  _insertHistoryEvent({ accountId, deviceId, event, createdAt = new Date().toISOString() }) {
+    this.db.prepare(`INSERT INTO sync_history_events
+      (event_id, account_id, device_id, kind, started_at, finished_at, status, counts_json, request_id, error_code, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(event.eventId, accountId, deviceId, event.kind, event.startedAt, event.finishedAt, event.status,
+        JSON.stringify(event.counts), event.requestId ?? null, event.errorCode ?? null, createdAt);
+    const insertItem = this.db.prepare(`INSERT INTO sync_history_items
+      (event_id, item_index, object_id, object_type, direction, version, status, error_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    event.items.forEach((item, index) => insertItem.run(event.eventId, index, item.objectId, item.objectType,
+      item.direction, item.version ?? null, item.status, item.errorCode ?? null));
+  }
+
+  _backfillLegacyHistory() {
+    const revisions = this.db.prepare(`SELECT r.id, r.device_id AS deviceId, d.account_id AS accountId,
+      r.format_version AS formatVersion, r.created_at AS createdAt FROM revisions r
+      JOIN devices d ON d.id = r.device_id WHERE d.account_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM sync_history_events h WHERE h.event_id = r.id)`).all();
+    for (const revision of revisions) this._insertHistoryEvent({ accountId: revision.accountId, deviceId: revision.deviceId,
+      createdAt: revision.createdAt, event: { eventId: revision.id, kind: 'snapshot-publish', startedAt: revision.createdAt,
+        finishedAt: revision.createdAt, status: 'success', counts: { uploaded: 1, applied: 0, conflicts: 0, skipped: 0, failed: 0 },
+        requestId: null, errorCode: null, items: [{ objectId: revision.id, objectType: 'snapshot', direction: 'upload',
+          version: revision.formatVersion, status: 'uploaded', errorCode: null }] } });
+    const changes = this.db.prepare(`SELECT c.sequence, c.device_id AS deviceId, c.account_id AS accountId,
+      c.object_id AS objectId, c.object_type AS objectType, c.version, c.conflict, c.created_at AS createdAt
+      FROM account_changes c WHERE EXISTS (SELECT 1 FROM devices d WHERE d.id = c.device_id AND d.account_id IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM sync_history_items i JOIN sync_history_events h ON h.event_id = i.event_id
+          WHERE h.device_id = c.device_id AND i.object_id = c.object_id AND i.version = c.version)
+      ORDER BY c.sequence`).all();
+    for (const change of changes) this._insertHistoryEvent({ accountId: change.accountId, deviceId: change.deviceId,
+      createdAt: change.createdAt, event: { eventId: `legacy-change-${change.sequence}`, kind: 'incremental',
+        startedAt: change.createdAt, finishedAt: change.createdAt, status: 'partial',
+        counts: { uploaded: 0, applied: 0, conflicts: 0, skipped: 0, failed: 0 }, requestId: null, errorCode: null,
+        items: [{ objectId: change.objectId, objectType: change.objectType, direction: 'upload', version: change.version,
+          status: 'unknown', errorCode: null }] } });
+  }
+
+  listAccountHistory({ accountId, filters = {}, cursor = null, limit }) {
+    const clauses = ['h.account_id = ?'];
+    const params = [accountId];
+    if (filters.deviceId) { clauses.push('h.device_id = ?'); params.push(filters.deviceId); }
+    if (filters.kind) { clauses.push('h.kind = ?'); params.push(filters.kind); }
+    if (filters.status) { clauses.push('h.status = ?'); params.push(filters.status); }
+    if (filters.from) { clauses.push('h.started_at >= ?'); params.push(filters.from); }
+    if (filters.to) { clauses.push('h.started_at <= ?'); params.push(filters.to); }
+    const itemFilters = [];
+    const itemParams = [];
+    if (filters.objectType) { itemFilters.push('i.object_type = ?'); itemParams.push(filters.objectType); }
+    if (filters.direction) { itemFilters.push('i.direction = ?'); itemParams.push(filters.direction); }
+    if (filters.itemStatus) { itemFilters.push('i.status = ?'); itemParams.push(filters.itemStatus); }
+    if (filters.keyword) { itemFilters.push('instr(lower(i.object_id), lower(?)) > 0'); itemParams.push(filters.keyword); }
+    if (itemFilters.length) {
+      clauses.push(`EXISTS (SELECT 1 FROM sync_history_items i WHERE i.event_id = h.event_id AND ${itemFilters.join(' AND ')})`);
+      params.push(...itemParams);
+    }
+    if (cursor) {
+      clauses.push('(h.created_at < ? OR (h.created_at = ? AND h.event_id < ?))');
+      params.push(cursor.createdAt, cursor.createdAt, cursor.eventId);
+    }
+    const rows = this.db.prepare(`SELECT h.event_id AS eventId, h.device_id AS deviceId, d.label AS deviceName,
+      h.kind, h.started_at AS startedAt, h.finished_at AS finishedAt, h.status, h.counts_json AS countsJson,
+      h.request_id AS requestId, h.error_code AS errorCode, h.created_at AS createdAt
+      FROM sync_history_events h JOIN devices d ON d.id = h.device_id
+      WHERE ${clauses.join(' AND ')} ORDER BY h.created_at DESC, h.event_id DESC LIMIT ?`)
+      .all(...params, limit + 1);
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+    const itemQuery = this.db.prepare(`SELECT item_index AS itemIndex, object_id AS objectId,
+      object_type AS objectType, direction, version, status, error_code AS errorCode
+      FROM sync_history_items WHERE event_id = ? ORDER BY item_index`);
+    const events = rows.map(({ countsJson, ...row }) => ({ ...row, counts: JSON.parse(countsJson), items: itemQuery.all(row.eventId) }));
+    return { events, hasMore };
+  }
+
+  historyItem(accountId, eventId, itemIndex = 0) {
+    return this.db.prepare(`SELECT h.device_id AS deviceId, h.event_id AS eventId, i.item_index AS itemIndex,
+      i.object_id AS objectId, i.object_type AS objectType, i.direction, i.version, i.status
+      FROM sync_history_events h JOIN sync_history_items i ON i.event_id = h.event_id
+      WHERE h.account_id = ? AND h.event_id = ? AND i.item_index = ?`).get(accountId, eventId, itemIndex) ?? null;
+  }
+
+  readHistoryChangePayload(accountId, item) {
+    const change = this.db.prepare(`SELECT c.object_key AS objectKey, c.payload_sha256 AS payloadDigest,
+      c.payload_bytes AS payloadBytes FROM account_changes c WHERE c.account_id = ? AND c.device_id = ?
+        AND c.object_id = ? AND c.version = ?`).get(accountId, item.deviceId, item.objectId, item.version);
+    return change ? this.readAccountChangePayload(change) : null;
+  }
+
+  recordAccess({ accountId, deviceId = null, objectKind, objectId, action }) {
+    if (!['snapshot-entry', 'change'].includes(objectKind) || typeof objectId !== 'string' || !objectId
+      || objectId.length > 512 || !['preview-reveal', 'download'].includes(action)) throw new Error('invalid_access_audit');
+    if (deviceId) {
+      const device = this.db.prepare('SELECT account_id AS accountId FROM devices WHERE id = ?').get(deviceId);
+      if (!device || device.accountId !== accountId) throw new Error('history_device_scope_mismatch');
+    }
+    this.db.prepare(`INSERT INTO sync_access_audit (account_id, device_id, object_kind, object_id, action, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(accountId, deviceId, objectKind, objectId, action, new Date().toISOString());
   }
 
   accountObjectHead(accountId, objectId) {
@@ -619,6 +847,62 @@ export class SyncStore {
       format_version AS formatVersion, sha256, bytes, created_at AS createdAt FROM revisions ORDER BY created_at DESC, id DESC`).all();
   }
 
+  listAccountRevisions({ accountId, deviceId = null, cursor = null, limit }) {
+    const rows = this.db.prepare(`SELECT r.id AS revision, r.device_id AS deviceId, d.label AS deviceName,
+      r.base_revision AS baseRevision, r.format_version AS formatVersion, r.sha256, r.bytes, r.created_at AS createdAt
+      FROM revisions r JOIN devices d ON d.id = r.device_id
+      WHERE d.account_id = ? AND (? IS NULL OR r.device_id = ?)
+        AND (? IS NULL OR r.created_at < ? OR (r.created_at = ? AND r.id < ?))
+      ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
+      .all(accountId, deviceId, deviceId, cursor?.createdAt ?? null, cursor?.createdAt ?? null,
+        cursor?.createdAt ?? null, cursor?.revision ?? null, limit + 1);
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+    return { snapshots: rows, hasMore };
+  }
+
+  accountRevision(accountId, revisionId) {
+    return this.db.prepare(`SELECT r.id AS revision, r.device_id AS deviceId, d.label AS deviceName,
+      r.base_revision AS baseRevision, r.format_version AS formatVersion, r.sha256, r.bytes, r.created_at AS createdAt
+      FROM revisions r JOIN devices d ON d.id = r.device_id WHERE r.id = ? AND d.account_id = ?`)
+      .get(revisionId, accountId) ?? null;
+  }
+
+  revisionEntriesIndexed(revisionId) {
+    return this.db.prepare('SELECT 1 FROM revision_entry_indexes WHERE revision_id = ?').get(revisionId) !== undefined;
+  }
+
+  indexRevisionEntries(revisionId, manifest) {
+    const revision = this.db.prepare('SELECT device_id AS deviceId FROM revisions WHERE id = ?').get(revisionId);
+    if (!revision) return false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const insert = this.db.prepare(`INSERT INTO revision_entries
+        (revision_id, device_id, path, kind, category, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(revision_id, path) DO NOTHING`);
+      for (const entry of manifest.entries) {
+        insert.run(revisionId, revision.deviceId, entry.path, entry.kind, entry.category ?? null,
+          entry.kind === 'file' ? entry.bytes : null, entry.kind === 'file' ? entry.sha256 : null);
+      }
+      this.db.prepare('INSERT OR IGNORE INTO revision_entry_indexes (revision_id, indexed_at) VALUES (?, ?)')
+        .run(revisionId, new Date().toISOString());
+      this.db.exec('COMMIT');
+      return true;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  listRevisionEntries({ revisionId, afterPath = null, limit }) {
+    const rows = this.db.prepare(`SELECT path, kind, category, bytes, sha256 FROM revision_entries
+      WHERE revision_id = ? AND (? IS NULL OR path > ?) ORDER BY path LIMIT ?`)
+      .all(revisionId, afterPath, afterPath, limit + 1);
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+    return { entries: rows, hasMore };
+  }
+
   listConflicts() {
     return this.db.prepare(`SELECT c.id, c.base_revision AS baseRevision, c.created_at AS createdAt,
       c.resolved_revision AS resolvedRevision, c.resolved_at AS resolvedAt, COUNT(b.id) AS branchCount
@@ -766,7 +1050,7 @@ export class SyncStore {
     return { archive, sha256: branch.sha256, bytes: branch.bytes };
   }
 
-  resolveConflict({ conflictId, archive, baseRevision, idempotencyKey, formatVersion }) {
+  resolveConflict({ conflictId, archive, baseRevision, idempotencyKey, formatVersion, manifest = null }) {
     const conflict = this.conflict(conflictId);
     const source = this.db.prepare('SELECT device_id FROM branches WHERE conflict_id = ? ORDER BY created_at, id LIMIT 1').get(conflictId);
     if (!source) return { kind: 'conflict-not-found' };
@@ -778,12 +1062,12 @@ export class SyncStore {
       return prior ? { kind: 'idempotency-conflict' } : { kind: 'conflict-not-found' };
     }
     const result = this.publish({ deviceId: source.device_id, idempotencyKey, baseRevision,
-      archive, formatVersion, resolveConflictId: conflictId });
+      archive, formatVersion, resolveConflictId: conflictId, manifest });
     if (result.kind === 'revision-conflict') return result;
     return { ...result, conflict: this.conflict(conflictId) };
   }
 
-  publish({ deviceId, idempotencyKey, baseRevision, archive, formatVersion, resolveConflictId = null }) {
+  publish({ deviceId, idempotencyKey, baseRevision, archive, formatVersion, resolveConflictId = null, manifest = null }) {
     const digest = sha256Hex(archive);
     const prior = this.byIdempotency.get(deviceId, idempotencyKey);
     if (prior) {
@@ -820,12 +1104,32 @@ export class SyncStore {
         (id, device_id, idempotency_key, base_revision, format_version, object_key, sha256, bytes, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(revision, deviceId, idempotencyKey, latestRevision, formatVersion, objectKey, digest, archive.length, createdAt);
+      if (manifest) {
+        const insertEntry = this.db.prepare(`INSERT INTO revision_entries
+          (revision_id, device_id, path, kind, category, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+        for (const entry of manifest.entries) insertEntry.run(revision, deviceId, entry.path, entry.kind,
+          entry.category ?? null, entry.kind === 'file' ? entry.bytes : null, entry.kind === 'file' ? entry.sha256 : null);
+        this.db.prepare('INSERT INTO revision_entry_indexes (revision_id, indexed_at) VALUES (?, ?)')
+          .run(revision, createdAt);
+      }
       this.db.prepare(`INSERT INTO state (key, value) VALUES ('latest_revision', ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(revision);
       if (resolveConflictId) this.db.prepare('UPDATE conflicts SET resolved_revision = ?, resolved_at = ? WHERE id = ? AND resolved_at IS NULL')
         .run(revision, createdAt, resolveConflictId);
       if (resolveConflictId) this.db.prepare(`UPDATE notifications SET status = 'resolved' WHERE conflict_id = ? AND status != 'sent'`)
         .run(resolveConflictId);
+      const publishingAccount = this.db.prepare('SELECT account_id AS accountId FROM devices WHERE id = ?').get(deviceId);
+      if (publishingAccount?.accountId) this._insertHistoryEvent({ accountId: publishingAccount.accountId, deviceId, event: {
+        eventId: revision,
+        kind: 'snapshot-publish',
+        startedAt: createdAt,
+        finishedAt: createdAt,
+        status: 'success',
+        counts: { uploaded: 1, applied: 0, conflicts: 0, skipped: 0, failed: 0 },
+        requestId: null,
+        errorCode: null,
+        items: [{ objectId: revision, objectType: 'snapshot', direction: 'upload', version: formatVersion, status: 'uploaded', errorCode: null }],
+      } });
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -852,8 +1156,12 @@ export class SyncStore {
   writeObject(objectKey, digest, archive) {
     const target = join(this.objectDir, `${objectKey}.bin`);
     if (existsSync(target)) {
-      this.readExistingObject(target, digest, archive.length);
-      return;
+      try {
+        this.readExistingObject(target, digest, archive.length);
+        return;
+      } catch (error) {
+        if (error?.code !== 'encrypted_object_corrupt') throw error;
+      }
     }
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.key, nonce);
@@ -871,12 +1179,16 @@ export class SyncStore {
 
   readExistingObject(file, digest, bytes) {
     const encrypted = readFileSync(file);
-    if (encrypted.length < 28) throw new Error('invalid encrypted object');
-    const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
-    decipher.setAAD(Buffer.from(`${digest}:${bytes}`));
-    decipher.setAuthTag(encrypted.subarray(12, 28));
-    const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
-    if (archive.length !== bytes || sha256Hex(archive) !== digest) throw new Error('object integrity check failed');
+    try {
+      if (encrypted.length < 28) throw new Error('invalid encrypted object');
+      const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
+      decipher.setAAD(Buffer.from(`${digest}:${bytes}`));
+      decipher.setAuthTag(encrypted.subarray(12, 28));
+      const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+      if (archive.length !== bytes || sha256Hex(archive) !== digest) throw new Error('object integrity check failed');
+    } catch (cause) {
+      throw Object.assign(new Error('encrypted_object_corrupt', { cause }), { code: 'encrypted_object_corrupt' });
+    }
   }
 }
 

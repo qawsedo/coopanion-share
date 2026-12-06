@@ -245,6 +245,7 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
 
     if (change.objectType === 'extension-data') {
       const { name, path, directory } = parseExtensionObject(change.objectId);
+      if (!existsSync(join(directory, 'package.json'))) return false;
       if (!isDeclared(name, directory, path) || classifyExtensionPath(`${name}/${path}`) !== 'shared') throw new Error('private_extension_path_cannot_be_shared');
       const payload = change.payload;
       if (payload?.kind === 'deleted') {

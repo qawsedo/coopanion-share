@@ -1,8 +1,13 @@
-.remote-page { width: min(100%, 980px); flex: 1 1 auto; max-width: 980px; margin: 0 auto; padding: 24px; color: var(--foreground); }
+.remote-page { width: min(100%, 1080px); flex: 1 1 auto; max-width: 1080px; margin: 0 auto; padding: 24px; color: var(--foreground); }
 .remote-page h1 { margin: 0 0 12px; font-size: 20px; font-weight: 650; }
 .remote-page h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
 .remote-page section { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--border); }
-.remote-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.remote-page .remote-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 18px 0 24px; padding: 0; border: 0; }
+.remote-metric { display: grid; gap: 7px; min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.remote-metric span { color: var(--muted-foreground); font-size: 12px; }
+.remote-metric strong { overflow-wrap: anywhere; font-size: 15px; font-weight: 650; }
+.remote-table { width: 100%; border-collapse: collapse; table-layout: auto; }
+.remote-table th { padding: 9px 8px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 11px; font-weight: 600; text-align: left; }
 .remote-table td { min-width: 0; padding: 9px 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .remote-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 680px; }
 .remote-form input, .remote-form select, .remote-form textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--foreground); font: inherit; }
@@ -12,4 +17,4 @@
 .remote-form button { justify-self: start; }
 .remote-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 9px 0; border-bottom: 1px solid var(--border); }
 .remote-row span { min-width: 0; overflow-wrap: anywhere; }
-@media (max-width: 640px) { .remote-page { padding: 16px; } .remote-form { grid-template-columns: minmax(0, 1fr); } .remote-table td { padding: 7px 5px; font-size: 12px; } }
+@media (max-width: 700px) { .remote-page { padding: 16px; } .remote-page .remote-overview { grid-template-columns: 1fr; } .remote-form { grid-template-columns: minmax(0, 1fr); } .remote-table { min-width: 680px; } .remote-section-scroll { overflow-x: auto; } .remote-table td, .remote-table th { padding: 7px 5px; font-size: 12px; } }

@@ -63,4 +63,28 @@ describe('desktop sync runner', () => {
       runner.stop();
     }
   });
+
+  it('persists metadata outcomes and keeps an event queued until the server accepts it', async () => {
+    const events = [];
+    const enqueued = [];
+    const accepted = [];
+    const historyStore = {
+      enqueue(event) { enqueued.push(event); events.push(event); },
+      pending() { return events.slice(); },
+      acknowledge(eventId) { accepted.push(eventId); events.splice(0, events.length); },
+    };
+    const runner = createSyncRunner({
+      syncOnce: async () => ({ uploaded: 1, applied: 1,
+        items: [{ objectId: 'memory/example', objectType: 'memory', direction: 'upload', version: 2, status: 'uploaded' }] }),
+      historyStore,
+      reportHistory: async () => ({ accepted: true }),
+    });
+    try {
+      await runner.syncNow();
+      expect(enqueued).toMatchObject([{ kind: 'incremental', status: 'success',
+        items: [{ objectId: 'memory/example', status: 'uploaded' }] }]);
+      expect(events).toHaveLength(0);
+      expect(accepted).toHaveLength(1);
+    } finally { runner.stop(); }
+  });
 });

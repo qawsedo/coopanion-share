@@ -1,13 +1,17 @@
-import type { ScreenWatchText } from './types.ts';
+import type { ScreenWatchText } from './index.ts';
 
 const ptBR: ScreenWatchText = {
-  group: 'Observação de telas', observation: 'Observação contínua',
-  observationDescription: 'Capture todas as telas localmente. Capturas individuais não usam o modelo; o consumo das imagens de resumo aumenta com o número de telas e imagens.',
-  sampleIntervalSec: 'Intervalo de captura', sampleIntervalDescription: 'Capture localmente neste intervalo. As capturas individuais não são enviadas ao modelo.',
-  batchDurationSec: 'Intervalo do resumo', batchDurationDescription: 'Duração da captura de cada lote; ao final, uma imagem de resumo é criada para cada tela.',
-  framesPerDisplay: 'Imagens por tela', framesPerDisplayDescription: 'Quantidade de capturas incluídas no resumo de cada tela.',
-  envPromptTitle: 'Instruções de observação', envPromptDescription: 'Descreve os eventos de atividade e as imagens anexadas.',
-  seconds: 's', frames: 'imagens',
+  group: 'Observação de tela',
+  enabled: 'Observar continuamente',
+  enabledDescription: 'Quando ativado, captura periodicamente todas as telas conectadas e envia as imagens ao modelo.',
+  sampleInterval: 'Intervalo de captura',
+  sampleIntervalDescription: 'Segundos entre as capturas locais da tela.',
+  batchDuration: 'Período do resumo',
+  batchDurationDescription: 'Segundos entre os lotes de imagens enviados ao modelo.',
+  framesPerDisplay: 'Quadros por tela',
+  framesPerDisplayDescription: 'Quantidade de quadros enviados de cada tela por lote.',
+  promptTitle: 'Screen Watch · Prompt de ambiente',
+  promptDescription: 'Instruções para interpretar os grupos de observação de tela.',
 };
 
 export default ptBR;

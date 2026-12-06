@@ -33,6 +33,7 @@ export const S: Partial<typeof en> = {
   updateCheckFailed: (detail: string) => `更新檢查失敗： ${detail}`,
   noteWebUiMissing: '缺少瀏覽器建置產物。請在擴充功能目錄建置，再重新啟動處理程序。',
   listLoadFailed: (msg: string) => `已安裝擴充功能清單讀取失敗，無法確認最新安裝狀態。原因：${msg}`,
+  serverReadOnly: '伺服器上的擴充功能僅供檢視。',
   remove: '刪除擴充功能',
   removeInUse: 'Coo 正在使用，停用後才能刪除。',
   removeInUseProvider: '還有模型連線在用這個供應商，先刪除這些連線。',

@@ -16,6 +16,7 @@ import { S as ru } from './strings.ru.ts';
 
 const zh = {
   title: '闹钟',
+  extensionDirectory: '扩展目录',
   desc: 'Coo 设的闹钟。在这里删除后，Coo 会收到通知。',
   setAt: '设定于',
   daily: '每天',
@@ -35,6 +36,7 @@ const zh = {
 
 export const en: typeof zh = {
   title: 'Alarms',
+  extensionDirectory: 'Extension directory',
   desc: 'Alarms Coo has set. Coo is told when you delete one here.',
   setAt: 'Set at',
   daily: 'Daily',

@@ -14,6 +14,17 @@ export const ASK_OPTION_MAX = 40;
 /** The declarations with the caps of the app language `language`. */
 export const petToolDecls = (language: Language = 'zh'): Array<Omit<ToolDef, 'handler'>> => [
   {
+    name: 'pet_show_meme',
+    tags: ['act'],
+    barrierAfter: true,
+    description: 'Show one image attachment returned by the meme manager extension beside the pet for a few seconds. Pass the exact attachment handle from the preceding tool result.',
+    parameters: {
+      type: 'object',
+      properties: { imageHandle: { type: 'string', description: 'The exact handle of the image attachment returned by the meme manager extension.' } },
+      required: ['imageHandle'],
+    },
+  },
+  {
     name: 'pet_say',
     tags: ['speak'],
     description: 'Say something in a speech bubble above the pet. Expressions and motions go into the script as markers: 【…】 plays them first and then starts a new bubble; <…> plays them when the typing reaches that point. The receipt says roughly how long it stays on screen; a non-empty script fails when the pet window is not connected.',

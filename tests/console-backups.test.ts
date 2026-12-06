@@ -29,3 +29,23 @@ it('saves validated schedule settings and triggers a manual backup through the s
   await vi.waitFor(() => expect(root.textContent).toContain('Backup completed'));
   controller.abort();
 });
+
+it('shows local verification, remote upload state, failed jobs, and server migration requirements', async () => {
+  const data = {
+    settings: { enabled: true, timezone: 'Asia/Shanghai', hour: 3, minute: 0, retentionDays: 30, nextRunAt: '2026-12-07T03:00:00Z' },
+    backups: [{ backupId: 'backup-20261206', createdAt: '2026-12-06T03:00:00Z', bytes: 2400, fileCount: 8, verifiedAt: '2026-12-06T03:01:00Z', remoteStatus: 'failed', remoteError: 'upload unavailable' }],
+    jobs: [{ id: 'job-failed-1234', trigger: 'scheduled', status: 'failed', attempts: 3, createdAt: '2026-12-06T03:00:00Z', nextAttemptAt: null, error: 'upload unavailable' }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } })));
+  const root = document.createElement('main'); document.body.append(root);
+  const controller = new AbortController();
+  await backupsPage.mount({ root, signal: controller.signal } as any);
+  await vi.waitFor(() => expect(root.textContent).toContain('backup-20261206'));
+
+  expect(root.textContent).toContain('Verified');
+  expect(root.textContent).toContain('Remote upload failed');
+  expect(root.textContent).toContain('Retry');
+  expect(root.textContent).toContain('another server');
+  expect(root.textContent).toContain('SYNC_ENCRYPTION_KEY');
+  controller.abort();
+});
