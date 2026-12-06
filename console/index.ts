@@ -41,6 +41,7 @@ import { traceFeature } from './advanced/features/trace.ts';
 import { worldsFeature } from './advanced/features/worlds/index.ts';
 import { chatPage } from './features/chat/index.ts';
 import { accountPage } from './features/account.ts';
+import './features/account.css';
 import { usagePage } from './features/cost/index.ts';
 import { dressPage } from './features/dress/index.ts';
 import { homePage } from './features/home/index.ts';

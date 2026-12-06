@@ -7,8 +7,9 @@ type TestBody = {
   set(prefs: { roam?: string }): void;
   step(seconds: number, draw: boolean): void;
   do(word: string): boolean;
-  continueAcrossEdge(edge: string, position: number, run?: boolean): boolean;
-  layout(): { x: number; mode: string };
+  continueAcrossEdge(entryEdge: string, position: number, run?: boolean): boolean;
+  turnInAtEdge(edge: string, position: number, run?: boolean): boolean;
+  layout(): { x: number; mode: string; facing: number };
   dispose(): void;
 };
 
@@ -29,16 +30,43 @@ async function makeBody() {
 afterEach(() => vi.restoreAllMocks());
 
 describe('autonomous display roaming', () => {
-  it('reports an autonomous walk reaching a horizontal stage edge', async () => {
+  it.each([
+    ['left', 1], ['right', -1],
+  ] as const)('enters from the %s side and walks inward', async (entryEdge, facing) => {
     vi.spyOn(Math, 'random').mockReturnValue(0);
     const { body, dom, events } = await makeBody();
     body.set({ roam: 'free' });
     body.step(1.3, false);
     for (let i = 0; i < 4; i++) body.step(10, false);
     expect(events.find((event) => event.kind === 'edge')?.data).toMatchObject({ edge: 'left' });
-    expect(body.continueAcrossEdge('left', 100)).toBe(true);
+    expect(body.continueAcrossEdge(entryEdge, 100)).toBe(true);
     expect(body.layout().mode).toBe('walk');
-    expect(body.layout().x).toBeGreaterThan(100);
+    if (entryEdge === 'left') expect(body.layout().x).toBeLessThan(100);
+    else expect(body.layout().x).toBeGreaterThan(100);
+    expect(body.layout().facing).toBe(facing);
+    const entryX = body.layout().x;
+    body.step(.1, false);
+    if (entryEdge === 'left') expect(body.layout().x).toBeGreaterThan(entryX);
+    else expect(body.layout().x).toBeLessThan(entryX);
+    body.dispose();
+    dom.window.close();
+  });
+
+  it.each([
+    ['left', 1], ['right', -1],
+  ] as const)('turns inward from the %s outer edge', async (edge, facing) => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { body, dom } = await makeBody();
+    body.set({ roam: 'free' });
+    body.step(1.3, false);
+    for (let i = 0; i < 4; i++) body.step(10, false);
+    expect(body.turnInAtEdge(edge, 100)).toBe(true);
+    expect(body.layout().mode).toBe('walk');
+    expect(body.layout().facing).toBe(facing);
+    const startX = body.layout().x;
+    body.step(.1, false);
+    if (edge === 'left') expect(body.layout().x).toBeGreaterThan(startX);
+    else expect(body.layout().x).toBeLessThan(startX);
     body.dispose();
     dom.window.close();
   });

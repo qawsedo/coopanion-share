@@ -501,6 +501,14 @@ export async function main(): Promise<void> {
     refreshTools: async () => { if (core?.loop.modulePrefixDrift().length) await core.loop.reloadSystemPrefix(); },
     onCreate: (world) => { notice = world; },
     label: () => coreText(language()).noticeLabel,
+    extensionDirectory: async () => {
+      const endpoint = process.env.COOPANION_EXTENSION_DIRECTORY_URL;
+      const token = process.env.COOPANION_EXTENSION_DIRECTORY_TOKEN;
+      if (!endpoint || !token) return { host: 'desktop', extensions: [] };
+      const response = await fetch(endpoint, { headers: { authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error(`extension_directory_${response.status}`);
+      return await response.json() as { host: 'server'; extensions: Array<{ name: string; kind: 'world' | 'provider' | 'bot' | null; versions: Array<{ version: string; sha256: string; bytes: number; source: string }>; installations: Array<{ deviceId: string; deviceName: string; version: string; sha256: string; reportedAt: string }> }> };
+    },
   });
   /** Coopanion's config group; the console reads this object, retitled in place when the app language changes. */
   const settingsGroup = companionGroup('zh');

@@ -73,6 +73,7 @@ function stub(over = {}) {
     let body = {};
     if (u === '/api/worlds') { status = over.worldStatus ?? 200; body = status === 200 ? { worlds: over.worlds ?? [{ id: 'alpha', label: '甲扩展', status: 'active', visible: true }, { id: 'builtin', label: 'Builtin', status: 'inactive' }] } : { error: 'Environment file missing' }; }
     else if (u === '/api/capabilities') body = { capabilities: { worlds: true, extensions: true } };
+    else if (u.includes('/panels/extensions/list')) body = over.extensionDirectory ?? { host: 'desktop', extensions: [] };
     else if (u === '/api/webui/manifest') body = { protocolVersion: CONSOLE_PROTOCOL_VERSION, framework: {}, providers: over.pages ?? [] };
     else if (u === '/api/worlds/visibility') body = { driftedWorlds: over.driftedWorlds ?? [] };
     else if (u === '/api/providers') body = { scope: 'test-provider-tabs', active: over.active ?? '', providers: over.providers ?? [] };
@@ -933,6 +934,20 @@ describe('World library and catalog', () => {
     const context = mkCtx(caps); lives.push(context.lifecycle);
     mountWorlds(context.ctx); await flush(); return context;
   }
+  it('shows one read-only row per server extension and disables catalog installation', async () => {
+    const directory = { host: 'server', extensions: [{ name: 'shared-world', versions: [{ version: '1.2.0' }], installations: [
+      { deviceName: 'desktop one', version: '1.2.0', reportedAt: '2026-12-04T10:00:00.000Z' },
+      { deviceName: 'desktop two', version: '1.1.0', reportedAt: '2026-12-03T10:00:00.000Z' },
+    ] }] };
+    const { root } = await openWorlds({ extensionDirectory: directory }, { worlds: true, extensions: true, worldActivation: true, restart: true, supervised: true, 'sync-account': true });
+    const rows = root.querySelectorAll('.world-ready-list .world-blade[data-key="directory:shared-world"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('desktop one');
+    expect(rows[0].textContent).toContain('1.1.0');
+    expect(rows[0].textContent).toContain(worldStrings.serverReadOnly);
+    expect([...root.querySelectorAll('.world-market .extension-get:not(.is-installed)')].every(button => button.disabled)).toBe(true);
+    expect(calls.some(call => call.url === '/api/extensions/install')).toBe(false);
+  });
   it('keeps an updated World that still runs in its place, with an icon that names the versions and offers the restart', async () => {
     const updated = { ...LIST.extensions[0], installedVersion: '1.1.0', state: 'pending-restart' };
     const { root, ctx } = await openWorlds({ list: { ...LIST, extensions: [updated] } });
@@ -961,6 +976,12 @@ describe('World library and catalog', () => {
     expect(items.map(item => item.key)).toEqual(['newest', 'delta-mod', 'older', 'alpha-mod', 'world:builtin', 'beta-mod', 'epsilon-mod']);
     expect(items.find(item => item.key === 'alpha-mod').world).toBe(worlds[0]);
     expect(items[0].world).toBeUndefined();
+  });
+  it('deduplicates server directory entries against installed package names', () => {
+    const extension = { name: 'same-world', kind: 'world', state: 'loaded', loaded: true };
+    const directory = [{ name: 'same-world', versions: [{ version: '1.0.0' }], installations: [{ deviceName: 'desktop', version: '1.0.0', reportedAt: '2026-12-04' }] }];
+    const items = worldLibrary([], [extension], [], directory);
+    expect(items.filter(item => item.extension?.name === 'same-world' || item.directory?.name === 'same-world')).toHaveLength(1);
   });
   it('keeps a removed package separate from an older inactive World snapshot', () => {
     const removed = LIST.extensions.find(item => item.state === 'removed');

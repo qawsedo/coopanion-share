@@ -109,6 +109,9 @@ const BOX_TEXT_MAX = 500;
 const ANSWER_TEXT_MAX = 500;
 const IMAGES_MAX = 8;
 const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+const MEME_DISPLAY_MS = 4000;
+const MEME_LOAD_TIMEOUT_MS = 3000;
+const MEME_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 /** How often config edits from the console reach the pages: short enough that the size slider moves the pet with it. */
 const PREFS_SYNC_MS = 150;
@@ -455,6 +458,7 @@ export class DesktopPetWorld implements World {
   private readonly walks = new Map<string, PendingWalk>();
   /** The `portrait` orders the page has not answered, by id. */
   private readonly portraits = new Map<string, (portrait: Portrait) => void>();
+  private readonly memeShows = new Map<string, (ok: boolean) => void>();
   private ask: PendingAsk | null = null;
   private touch: TouchBatch | null = null;
   /** A touch has woken the bot and no turn has ended since; touches until then wait for the next wake. */
@@ -1296,6 +1300,14 @@ export class DesktopPetWorld implements World {
 
   private onPage(msg: PageMessage): void {
     switch (msg.t) {
+      case 'meme-shown': {
+        this.memeShows.get(String(msg.id))?.(msg.ok === true);
+        return;
+      }
+      case 'meme-cleared': {
+        this.server.clearMeme(String(msg.id), false);
+        return;
+      }
       case 'figure': return this.onFigure(msg);
       case 'hello': {
         const s = msg.screen as { w?: unknown; h?: unknown } | undefined;
@@ -1516,6 +1528,7 @@ export class DesktopPetWorld implements World {
     for (const [id, d] of this.dialogs) { d({ unavailable: true }); this.dialogs.delete(id); }
     for (const [id, w] of this.walks) { clearTimeout(w.timer); w.resolve(this.t.walkWindowGone); this.walks.delete(id); }
     for (const done of [...this.portraits.values()]) done('gone');
+    for (const done of [...this.memeShows.values()]) done(false);
     for (const [id, c] of this.confirms) { clearTimeout(c.timer); c.resolve('unavailable'); this.confirms.delete(id); }
     this.segmenter.flush();
     if (this.wasSpeaking) this.wasSpeaking = false;
@@ -2312,6 +2325,7 @@ export class DesktopPetWorld implements World {
 
   tools(): ToolDef[] {
     const handlers: Record<string, ToolDef['handler']> = {
+      pet_show_meme: (args) => this.showMeme(args),
       pet_say: (args) => this.say(args),
       pet_ask: (args) => this.askUser(args),
       pet_move_to: (args, ctx) => this.moveTo(args, ctx),
@@ -2324,6 +2338,31 @@ export class DesktopPetWorld implements World {
     const own = petToolDecls(this.appLanguage).map((decl) => ({ ...decl, handler: handlers[decl.name], ...(decl.name === 'pet_move_to' ? { interruptible: true } : {}) }));
     if (this.cuaOn) return [...own, ...this.cua.tools()];
     return this.cuaCanOpen ? [...own, ...CUA_OFF_TOOL_DECLS.map((decl) => ({ ...decl, handler: handlers[decl.name] }))] : own;
+  }
+
+  private async showMeme(args: Record<string, unknown>): Promise<ToolOutcome> {
+    const handle = typeof args.imageHandle === 'string' ? args.imageHandle : '';
+    if (!handle) return { text: 'The image attachment handle is missing.', failed: true };
+    const image = this.host?.blob(handle);
+    if (!image) return { text: 'The image attachment is unavailable.', failed: true };
+    if (!MEME_MIMES.has(image.mime)) return { text: 'The image attachment format is unsupported.', failed: true };
+    if (image.bytes.byteLength > IMAGE_MAX_BYTES) return { text: 'The image attachment exceeds the 8 MiB display limit.', failed: true };
+    const shown = this.server.showMeme(image.bytes, image.mime, MEME_DISPLAY_MS);
+    if (!shown) return this.notConnected('pet_show_meme');
+    const loaded = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.memeShows.delete(shown.id)) return;
+        this.server.clearMeme(shown.id);
+        resolve(false);
+      }, MEME_LOAD_TIMEOUT_MS);
+      this.memeShows.set(shown.id, (ok) => {
+        if (!this.memeShows.delete(shown.id)) return;
+        clearTimeout(timer);
+        if (!ok) this.server.clearMeme(shown.id);
+        resolve(ok);
+      });
+    });
+    return loaded ? { text: 'The meme image is displayed beside the pet.' } : { text: 'The pet page did not load the image.', failed: true };
   }
 
   private notConnected(tool: string): ToolOutcome {

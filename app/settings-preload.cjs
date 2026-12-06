@@ -39,6 +39,9 @@ if (ipcRenderer.sendSync('settings:update').auto) {
 
 contextBridge.exposeInMainWorld('coopanionSync', {
   status: () => ipcRenderer.invoke('settings:sync:status'),
+  listHistory: (filters) => ipcRenderer.invoke('settings:sync:history', filters),
+  previewHistory: (reference, options) => ipcRenderer.invoke('settings:sync:history-preview', reference, options),
+  downloadHistory: (reference) => ipcRenderer.invoke('settings:sync:history-download', reference),
   connect: (connection) => ipcRenderer.invoke('settings:sync:connect', connection),
   retryConnection: () => ipcRenderer.invoke('settings:sync:retry'),
   cancelPendingConnection: () => ipcRenderer.invoke('settings:sync:cancel-pending'),

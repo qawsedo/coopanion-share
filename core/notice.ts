@@ -49,6 +49,13 @@ export const NOTICE_ID = 'coopanion';
 
 /** What the `alarms` panel's `list` and `cancel` return: the alarms set, soonest first, and the time zone their times are in. */
 export interface AlarmsState { timezone: string; alarms: Alarm[] }
+export interface ExtensionDirectoryEntry {
+  name: string;
+  kind?: 'world' | 'provider' | 'bot' | null;
+  versions: Array<{ version: string; sha256: string; bytes: number; source: string }>;
+  installations: Array<{ deviceId: string; deviceName: string; version: string; sha256: string; reportedAt: string }>;
+}
+export interface ExtensionDirectoryState { host: 'desktop' | 'server'; extensions: ExtensionDirectoryEntry[] }
 /** How often the watched settings are compared with the last look. */
 const LOOK_EVERY_MS = 1000;
 /** Where the release notes stop being about the app: the download list that ends each file, by the file's language. */
@@ -79,6 +86,8 @@ export interface NoticeAssembly {
   onCreate?: (world: NoticeWorld) => void;
   /** Its name when Core assembles the Worlds, in the app language of that moment (core/i18n `noticeLabel`). */
   label: () => string;
+  /** Reads the server's account directory through its private service route. */
+  extensionDirectory?: () => Promise<ExtensionDirectoryState>;
 }
 
 type Version = [number, number, number];
@@ -450,12 +459,19 @@ export class NoticeWorld implements World {
   webUi(language: Language = 'zh'): WorldWebUiDecl {
     return {
       label: coreText(language).noticeLabel,
-      panels: [{ id: 'alarms', title: panelText(language).title, getMethods: ['list'] }],
+      panels: [
+        { id: 'alarms', title: panelText(language).title, getMethods: ['list'] },
+        { id: 'extensions', title: panelText(language).extensionDirectory, getMethods: ['list'] },
+      ],
       invoke: async (panel, method, args) => this.invoke(panel, method, args),
     };
   }
 
-  private invoke(panel: string, method: string, args: unknown[]): AlarmsState {
+  private async invoke(panel: string, method: string, args: unknown[]): Promise<AlarmsState | ExtensionDirectoryState> {
+    if (panel === 'extensions') {
+      if (method !== 'list') throw new Error(`no method ${method}`);
+      return this.a.extensionDirectory ? this.a.extensionDirectory() : { host: 'desktop', extensions: [] };
+    }
     if (panel !== 'alarms') throw new Error(`no panel ${panel}`);
     if (method === 'cancel') {
       const alarm = this.alarms.cancel(args[0]);

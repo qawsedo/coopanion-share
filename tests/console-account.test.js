@@ -32,8 +32,11 @@ it('renders pending, authorized and revoked devices with their last authenticate
   const table = root.querySelector('.account-device-table');
   const rows = [...table.querySelectorAll('tbody tr')];
   expect(rows).toHaveLength(3);
-  const statuses = rows.map(row => row.children[2].textContent);
-  expect(statuses.every(Boolean)).toBe(true);
-  expect(new Set(statuses).size).toBe(3);
-  expect(table.textContent).toContain('2026');
+  expect(rows.map(row => row.children[1].textContent)).toEqual(['device-pending', 'device-authorized', 'device-revoked']);
+  expect(rows[0].children[2].textContent).not.toBe(rows[1].children[2].textContent);
+  expect(rows[1].children[2].textContent).not.toBe(rows[2].children[2].textContent);
+  expect(rows[1].children[3].textContent).toBe(new Date('2026-12-02T12:30:00.000Z').toLocaleString());
+  expect(rows[0].querySelector('button')).toBeTruthy();
+  expect(rows[1].querySelector('button')).toBeTruthy();
+  expect(rows[2].querySelector('button')).toBeNull();
 });

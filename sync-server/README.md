@@ -1,7 +1,9 @@
-<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs. -->
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, core/companion.ts, core/notice.ts, console/advanced/features/worlds/index.ts. -->
 # Coopanion personal sync service
 
 The service provides account sign-in, device pairing, a server Core web console, encrypted snapshots and an append-only shared change log. Web conversations and model configuration live in the server Core data directory; enrolled desktops sync Memory, transcript records, allowlisted shared configuration and declared extension data. Immutable extension versions are distributed to enrolled devices while enablement remains device-local.
+
+Connected desktops publish installed packages and their inventory during automatic sync. The server Core reads the account directory through a private read-only route; **World extensions → My Worlds** shows each package once with its reporting devices, versions and last report times. The hosted extension market remains browse-only, with package install and removal blocked by the Core proxy.
 
 ## Run
 
@@ -54,6 +56,10 @@ URL-encode the SMTP username and password. Configure all three values together. 
 Check liveness at `GET /healthz`. The browser signs in at `POST /api/v1/auth/session` with `{ "email", "password" }`. An authenticated, CSRF-protected `POST /api/v1/auth/pairing-codes` returns a one-time code. Desktop pairing uses `POST /api/v1/devices/pair` with `{ "code", "label" }` and receives the device credential once. `GET /api/v1/auth/devices` lists the account's devices; `DELETE /api/v1/auth/devices/<device-id>` revokes a device.
 
 The service has no public registration route. Failed login attempts are limited per source address. The account database stores a password hash instead of the plaintext password.
+
+An authenticated account session can list snapshot revisions with `GET /api/v1/auth/data/snapshots?deviceId=<device-id>&cursor=<cursor>&limit=<count>` and read one revision's manifest with `GET /api/v1/auth/data/snapshots/<revision>/entries?cursor=<cursor>&limit=<count>`. These responses contain metadata only; old revision manifests are indexed when first requested. Content preview and binary download use separate routes.
+
+The account console and desktop settings window read the paginated synchronization history from `GET /api/v1/auth/data/history`. Filters include device, event status, object type, upload or download direction, item status, time range, and a keyword matched against object paths. `POST /api/v1/auth/data/preview` returns text or JSON with likely secrets redacted by default. A user can request the original preview after a confirmation; `POST /api/v1/auth/data/download` returns the original bytes. Both revealing and downloading content create access audit records. Binary snapshot entries must be downloaded. Existing server revisions are indexed as snapshot manifests when requested; events imported from before history tracking have status `unknown`, and their old object payloads are not available for preview.
 
 Device credentials access `GET /api/v1/snapshots/latest`, `GET /api/v1/snapshots/<revision>`, and `POST /api/v1/snapshots`. Upload the gzip snapshot bytes with `Content-Type: application/vnd.coopanion.snapshot+gzip`, `If-Match: none` for the first revision or the current revision id afterwards, and a stable `Idempotency-Key` for retries. Revision metadata includes `formatVersion`, the plaintext SHA-256 and byte count. A new revision returns `201`; an identical retry returns the same revision with `200`. A stale base or a reused key with different content returns `409`.
 

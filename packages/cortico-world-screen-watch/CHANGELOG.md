@@ -1,5 +1,5 @@
-# Changelog
+<!-- Owner: src/definition.ts, src/config.ts, src/world.ts, src/ENV_PROMPT.md -->
 
 ## 0.1.0
 
-- Add opt-in local capture and per-display activity summaries for Windows.
+- Add an installable Windows extension for multi-display observation and proactive conversation.

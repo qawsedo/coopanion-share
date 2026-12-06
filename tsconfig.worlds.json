@@ -1,11 +1,14 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "lib": ["ES2022", "DOM", "DOM.Iterable"] },
+  "compilerOptions": { "noEmit": true, "types": ["node"], "lib": ["ES2022", "DOM", "DOM.Iterable"] },
   "include": [
     "packages/cortico-world-desktop-pet/src/**/*.ts",
     "packages/cortico-world-desktop-pet/tests/**/*.ts",
     "packages/cortico-world-screen-watch/src/**/*.ts",
-    "packages/cortico-world-screen-watch/tests/**/*.ts"
+    "packages/cortico-world-screen-watch/tests/**/*.ts",
+    "packages/cortico-world-meme-manager/src/**/*.ts",
+    "packages/cortico-world-meme-manager/tests/**/*.ts",
+    "tests/worlds/**/*.ts"
   ],
   "exclude": ["node_modules", "packages/cortico-world-desktop-pet/tests/cua/e2e"]
 }

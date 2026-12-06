@@ -23,6 +23,12 @@ const { createSyncClient, enrollSyncDevice } = require('../app/sync/client.cjs')
     appendChange(change: { objectId: string; objectType: string; baseVersion: number | null; operationId: string; payload: unknown }): Promise<Record<string, unknown>>;
     listChanges(options?: { after?: number; limit?: number }): Promise<{ changes: Array<Record<string, unknown>>; cursor: number; hasMore: boolean }>;
     acknowledgeChanges(cursor: number): Promise<{ cursor: number }>;
+    reportHistoryEvent(event: Record<string, unknown>): Promise<{ accepted: boolean; duplicate: boolean }>;
+    listHistory(filters?: Record<string, unknown>): Promise<{ events: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
+    listSnapshots(filters?: Record<string, unknown>): Promise<{ snapshots: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
+    listSnapshotEntries(revision: string, filters?: Record<string, unknown>): Promise<{ entries: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
+    previewHistory(reference: Record<string, unknown>, options?: { reveal?: boolean }): Promise<Record<string, unknown>>;
+    downloadHistory(reference: Record<string, unknown>): Promise<Buffer>;
   };
 };
 const { writeOfflineSnapshot } = require('../app/sync/offline-snapshot.cjs') as {
@@ -65,7 +71,7 @@ async function setup() {
   writeFileSync(join(sourceDir, 'deployments', 'fixture', 'config.json'), '{}\n');
   writeFileSync(memoryFile, marker);
   writeOfflineSnapshot({ sourceDir, archiveFile, stopped: true });
-  return { client, baseUrl, archive: readFileSync(archiveFile), marker };
+  return { client, baseUrl, root, archive: readFileSync(archiveFile), marker };
 }
 
 async function makePairingCode(baseUrl: string) {
@@ -101,6 +107,19 @@ describe('desktop sync client', () => {
     expect(downloaded.archive).toEqual(archive);
   });
 
+  it('returns the server request id when a sync request fails internally', async () => {
+    const { client, root, archive } = await setup();
+    const published = await client.publish({ archive, baseRevision: 'none', idempotencyKey: `fixture-${randomUUID()}` });
+    const digest = createHash('sha256').update(archive).digest('hex');
+    writeFileSync(join(root, 'server-data', 'objects', `${digest}.bin`), 'corrupt');
+
+    await expect(client.download(published.snapshot.revision)).rejects.toMatchObject({
+      status: 500,
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/iu),
+      message: expect.stringContaining('internal'),
+    });
+  });
+
   it('returns the server conflict when a snapshot is based on an expired revision', async () => {
     const { client, archive } = await setup();
     await client.publish({ archive, baseRevision: 'none', idempotencyKey: `first-${randomUUID()}` });
@@ -117,5 +136,29 @@ describe('desktop sync client', () => {
     expect(page.changes).toHaveLength(1);
     expect(page.changes[0]).toMatchObject({ objectId: 'memory/partner', payload: { text: 'first' } });
     expect(await client.acknowledgeChanges(page.cursor)).toEqual({ cursor: page.cursor });
+  });
+
+  it('reports metadata history and requests one redacted preview or binary entry', async () => {
+    const { client, archive } = await setup();
+    const published = await client.publish({ archive, baseRevision: 'none', idempotencyKey: `history-${randomUUID()}` });
+    const event = { eventId: randomUUID(), kind: 'incremental', startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(), status: 'success', counts: { uploaded: 1, applied: 0, conflicts: 0, skipped: 0, failed: 0 },
+      requestId: randomUUID(), errorCode: null, items: [{ objectId: 'memory/fixture', objectType: 'memory',
+        direction: 'upload', version: 1, status: 'uploaded', errorCode: null }] };
+    expect(await client.reportHistoryEvent(event)).toEqual({ accepted: true, duplicate: false });
+    const history = await client.listHistory({ keyword: 'memory/fixture', direction: 'upload', objectType: 'memory' });
+    expect(history.events).toContainEqual(expect.objectContaining({ eventId: event.eventId }));
+    const snapshots = await client.listSnapshots();
+    const entries = await client.listSnapshotEntries(published.snapshot.revision);
+    expect(snapshots.snapshots).toContainEqual(expect.objectContaining({ revision: published.snapshot.revision }));
+    expect(entries.entries).toContainEqual(expect.objectContaining({ path: 'deployments/fixture/workspace/PARTNER.md' }));
+    const preview = await client.previewHistory({ kind: 'snapshot-entry', revision: published.snapshot.revision,
+      path: 'deployments/fixture/workspace/PARTNER.md' });
+    expect(preview).toMatchObject({ content: expect.stringContaining('client fixture'), redacted: false });
+    const downloaded = await client.downloadHistory({ kind: 'snapshot-entry', revision: published.snapshot.revision,
+      path: 'deployments/fixture/workspace/PARTNER.md' });
+    expect(downloaded.toString()).toContain('client fixture');
+    await expect(client.previewHistory({ kind: 'change', eventId: event.eventId, itemIndex: 0 }, { reveal: true }))
+      .rejects.toMatchObject({ code: 'history_item_not_found' });
   });
 });

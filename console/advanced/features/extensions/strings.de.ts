@@ -33,6 +33,7 @@ export const S: Partial<typeof en> = {
   updateCheckFailed: (detail: string) => `Update-Prüfung fehlgeschlagen: ${detail}`,
   noteWebUiMissing: 'Browser-Bundle fehlt. Baue im Erweiterungsverzeichnis und starte den Prozess neu.',
   listLoadFailed: (msg: string) => `Installierte Erweiterungen konnten nicht gelesen werden; der aktuelle Installationsstatus ist unbekannt. Grund: ${msg}`,
+  serverReadOnly: 'Erweiterungen auf dem Server können nur angezeigt werden.',
   remove: 'Erweiterung löschen',
   removeInUse: 'Wird von Coo verwendet. Vor dem Löschen deaktivieren.',
   removeInUseProvider: 'Eine Modellverbindung verwendet diesen Anbieter noch. Zuerst diese Verbindung löschen.',

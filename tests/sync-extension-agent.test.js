@@ -33,6 +33,21 @@ describe('device extension agent', () => {
     expect(readFileSync(join(old, 'index.js'), 'utf8')).toBe('old');
   });
 
+  it('recognizes a package already installed on this device without downloading it again', async () => {
+    const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-agent-')); roots.push(root);
+    const installed = join(root, 'extensions', 'node_modules', 'fixture-tools'); mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, 'package.json'), JSON.stringify({ name: 'fixture-tools', version: '1.0.0' }));
+    let downloaded = false;
+    const agent = createExtensionAgent({ extensionsDir: join(root, 'extensions'), stateFile: join(root, 'sync', 'extensions.json'), fetcher: async () => {
+      downloaded = true; throw new Error('package is already installed');
+    } });
+    const digest = createHash('sha256').update(archive('1.0.0')).digest('hex');
+    const result = await agent.sync({ serverUrl: 'https://sync.example.test', deviceToken: 'device-token-12345678', packages: [{ name: 'fixture-tools', version: '1.0.0', sha256: digest }] });
+    expect(result).toEqual([{ name: 'fixture-tools', version: '1.0.0', enabled: true, installed: false }]);
+    expect(downloaded).toBe(false);
+    expect(agent.state()['fixture-tools'].installedVersion).toBe('1.0.0');
+  });
+
   it('skips a locked version and preserves the local enablement state', async () => {
     const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-agent-')); roots.push(root);
     const bytes = archive('2.0.0'), digest = createHash('sha256').update(bytes).digest('hex');

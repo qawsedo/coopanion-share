@@ -29,6 +29,9 @@ const zh = {
   modeOff: "已停用",
   modeRunning: "仅运行",
   modeAttached: "已接入",
+  serverDirectory: "服务器目录",
+  serverReadOnly: "仅供查看",
+  serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
 
   navLabel: 'World 扩展',
   introTitle: 'World 扩展',
@@ -74,6 +77,9 @@ export const en: typeof zh = {
   modeOff: "Stopped",
   modeRunning: "Running only",
   modeAttached: "Connected",
+  serverDirectory: "Server directory",
+  serverReadOnly: "View only",
+  serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · reported ${reportedAt}`,
 
   navLabel: 'World extensions',
   introTitle: 'World extensions',

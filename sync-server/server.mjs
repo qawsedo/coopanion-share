@@ -18,6 +18,7 @@ import { createBackupStore } from './backup-store.mjs';
 import { createBackupScheduler, nextBackupTime } from './backup-scheduler.mjs';
 import { createS3BackupRemote } from './backup-remote.mjs';
 import { createMonitoring } from './monitoring.mjs';
+import { formatPreview } from './content-preview.mjs';
 
 const JSON_LIMIT = 16 * 1024;
 const CHANGE_LIMIT = 1024 * 1024;
@@ -26,8 +27,19 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
 const DEVICE_ID = /^[0-9a-f-]{36}$/i;
 const SESSION_MS = 8 * 60 * 60 * 1000;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const HISTORY_EVENT_ID = /^[A-Za-z0-9:._-]{1,128}$/u;
 const isSyncApiRoute = path => path === '/api/v1/changes' || path === '/api/v1/changes/ack'
   || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
+const encodePageCursor = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+const decodePageCursor = value => {
+  if (!value) return null;
+  try {
+    const decoded = Buffer.from(value, 'base64url').toString('utf8');
+    const cursor = JSON.parse(decoded);
+    return Buffer.from(decoded).toString('base64url') === value && cursor && typeof cursor === 'object' && !Array.isArray(cursor)
+      ? cursor : undefined;
+  } catch { return undefined; }
+};
 const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url));
 const PUBLIC_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const CONSOLE_TYPES = { ...PUBLIC_TYPES, '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json; charset=utf-8' };
@@ -115,15 +127,17 @@ async function jsonBody(req) {
   return value;
 }
 
-export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, ownerEmail, ownerPasswordHash, maxArchiveBytes = SNAPSHOT_LIMITS.maxArchiveBytes, mailer = null, consoleDir = null, downloadsDir = null, extensionDir = null, backupDir = null, backupRemote = null, coreOrigin = null, coreDataDir = null, coreSyncIntervalMs = 30_000 }) {
+export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, ownerEmail, ownerPasswordHash, coreServiceToken = null, maxArchiveBytes = SNAPSHOT_LIMITS.maxArchiveBytes, mailer = null, consoleDir = null, downloadsDir = null, extensionDir = null, backupDir = null, backupRemote = null, coreOrigin = null, coreDataDir = null, coreSyncIntervalMs = 30_000 }) {
   if ((ownerEmail && !ownerPasswordHash) || (!ownerEmail && ownerPasswordHash)) throw new Error('owner email and password hash must be configured together');
   if (!ownerEmail && !bootstrapToken) throw new Error('owner account is not configured');
   if (bootstrapToken && (typeof bootstrapToken !== 'string' || bootstrapToken.length < 24)) throw new Error('invalid bootstrap token');
+  if (coreServiceToken !== null && (typeof coreServiceToken !== 'string' || coreServiceToken.length < 32 || coreServiceToken.length > 256)) throw new Error('invalid Core service token');
   if (!Buffer.isBuffer(encryptionKey) || encryptionKey.length !== 32) throw new Error('invalid encryption key');
   if (!Number.isSafeInteger(maxArchiveBytes) || maxArchiveBytes < 1 || maxArchiveBytes > SNAPSHOT_LIMITS.maxArchiveBytes) {
     throw new Error('invalid archive limit');
   }
   const expectedBootstrap = bootstrapToken ? createHash('sha256').update(bootstrapToken).digest() : null;
+  const expectedCoreServiceToken = coreServiceToken ? createHash('sha256').update(coreServiceToken).digest() : null;
   const consoleRoot = consoleDir ? resolve(consoleDir) : null;
   const downloadsRoot = downloadsDir ? resolve(downloadsDir) : null;
   const core = coreOrigin ? new URL(coreOrigin) : null;
@@ -185,7 +199,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         store.appendChange({ device: { ...coreDevice, accountId: coreAccount.id }, operationId, objectId: source.objectId,
           objectType: source.objectType, baseVersion: head?.version ?? null, payload: source.payload, payloadDigest });
       }
-    } catch (error) { console.error('sync Core changes failed', error?.code ?? 'core_sync_failed'); }
+    } catch (error) {
+      console.error('sync Core changes failed', {
+        code: error?.code ?? 'core_sync_failed',
+        stack: error?.stack,
+      });
+    }
     finally { coreSyncActive = false; }
   };
   if (coreSyncIntervalMs !== 0 && (!Number.isSafeInteger(coreSyncIntervalMs) || coreSyncIntervalMs < 10)) throw new Error('invalid Core sync interval');
@@ -257,6 +276,28 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     if (mutate && !validCsrf(req, session)) { respond(res, 403, { error: 'csrf_required' }); return null; }
     return session;
   };
+  const snapshotEntryForAccount = (accountId, revisionId, path) => {
+    const revision = store.accountRevision(accountId, revisionId);
+    if (!revision) return null;
+    const saved = store.readRevision(revisionId);
+    if (!saved) return null;
+    const manifest = decodeSnapshot(saved.archive);
+    const entry = manifest.entries.find(candidate => candidate.path === path && candidate.kind === 'file');
+    if (!entry) return null;
+    const bytes = Buffer.from(entry.content, 'base64');
+    const text = bytes.includes(0) ? null : (() => {
+      try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+      catch { return null; }
+    })();
+    return { revision, entry, bytes, text };
+  };
+  const coreServiceAuthorized = req => {
+    if (!expectedCoreServiceToken) return false;
+    const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/u.exec(String(req.headers.authorization ?? ''))?.[1];
+    if (!token) return false;
+    const actual = createHash('sha256').update(token).digest();
+    return actual.length === expectedCoreServiceToken.length && timingSafeEqual(actual, expectedCoreServiceToken);
+  };
   const server = createServer(async (req, res) => {
     const requestedId = String(req.headers['x-request-id'] ?? '');
     const requestId = REQUEST_ID.test(requestedId) ? requestedId : randomUUID();
@@ -312,6 +353,29 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         const device = store.authenticateDevice(bearer(req) ?? '');
         if (!device) return respond(res, 401, { error: 'unauthorized' });
         return respond(res, 200, { extensions: extensions.list(device.accountId, device.id) });
+      }
+      if (path === '/api/v1/extensions/installations' && req.method === 'PUT') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const body = await jsonBody(req);
+        if (!Array.isArray(body.installations) || body.installations.length > 1000) return respond(res, 400, { error: 'invalid_extension_installations' });
+        const validName = /^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u;
+        const validVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+        if (body.installations.some(item => !item || typeof item !== 'object' || Array.isArray(item)
+          || typeof item.name !== 'string' || !validName.test(item.name)
+          || typeof item.version !== 'string' || !validVersion.test(item.version)
+          || typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(item.sha256)
+          || Object.keys(item).some(key => !['name', 'version', 'sha256'].includes(key)))) return respond(res, 400, { error: 'invalid_extension_installations' });
+        const result = extensions.reportInstallations({ accountId: device.accountId, deviceId: device.id, installations: body.installations });
+        if (result.kind === 'package-not-found') return respond(res, 409, { error: 'extension_package_unavailable' });
+        if (result.kind === 'duplicate-name') return respond(res, 400, { error: 'duplicate_extension_installation' });
+        if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { reportedAt: result.reportedAt });
+      }
+      if (path === '/api/v1/internal/extensions' && req.method === 'GET') {
+        if (!coreServiceAuthorized(req)) return respond(res, 401, { error: 'unauthorized' });
+        if (!coreAccount) return respond(res, 503, { error: 'owner_account_unavailable' });
+        return respond(res, 200, { extensions: extensions.list(coreAccount.id), host: 'server' });
       }
       if (path === '/api/v1/remote/requests' && req.method === 'POST') {
         const session = admin(req, res, true);
@@ -376,8 +440,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         return respond(res, revoked ? 200 : 404, revoked ? { revoked: true } : { error: 'remote_grant_not_found' });
       }
       if (path === '/api/v1/extensions/packages' && req.method === 'POST') {
-        const session = admin(req, res, true);
-        if (!session) return;
+        const session = sessionFor(req);
+        const device = session ? null : store.authenticateDevice(bearer(req) ?? '');
+        if (!session && !device) return respond(res, 401, { error: 'unauthorized' });
+        if (session && !validCsrf(req, session)) return respond(res, 403, { error: 'csrf_required' });
         const contentType = String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
         if (contentType !== 'application/zip' && contentType !== 'application/octet-stream') return respond(res, 415, { error: 'unsupported_media_type' });
         const name = String(req.headers['x-extension-name'] ?? '');
@@ -389,7 +455,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           || !['upload', 'market', 'import'].includes(source) || !/^[A-Za-z0-9._:-]{8,128}$/u.test(idempotencyKey)) return respond(res, 400, { error: 'invalid_extension_metadata' });
         const archive = await readBody(req, 256 * 1024 * 1024);
         try {
-          const result = extensions.publish({ accountId: session.accountId, name, version, source, archive, idempotencyKey });
+          const result = extensions.publish({ accountId: session?.accountId ?? device.accountId, name, version, source, archive, idempotencyKey });
           return respond(res, result.duplicate ? 200 : 201, result);
         } catch (error) {
           if (error?.code === 'invalid_extension_package' || error?.code === 'extension_identity_mismatch') return respond(res, 400, { error: error.code });
@@ -537,6 +603,303 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!session) return;
         return respond(res, 200, { devices: store.listAccountDevices(session.accountId) });
       }
+      const accountHistoryPath = path === '/api/v1/auth/data/history' || path === '/api/v1/auth/data/changes';
+      if (accountHistoryPath && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        const cursorValue = url.searchParams.get('cursor');
+        const cursor = decodePageCursor(cursorValue);
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const filters = {
+          deviceId: url.searchParams.get('deviceId') || null,
+          kind: path.endsWith('/changes') ? 'incremental' : (url.searchParams.get('kind') || null),
+          status: url.searchParams.get('status') || null,
+          objectType: url.searchParams.get('objectType') || null,
+          direction: url.searchParams.get('direction') || null,
+          itemStatus: url.searchParams.get('itemStatus') || null,
+          from: url.searchParams.get('from') || null,
+          to: url.searchParams.get('to') || null,
+          keyword: url.searchParams.get('keyword') || null,
+        };
+        const validValues = (!filters.deviceId || DEVICE_ID.test(filters.deviceId))
+          && (!filters.kind || ['incremental', 'snapshot-publish', 'snapshot-restore'].includes(filters.kind))
+          && (!filters.status || ['success', 'partial', 'conflict', 'failed'].includes(filters.status))
+          && (!filters.objectType || ['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'].includes(filters.objectType))
+          && (!filters.direction || ['upload', 'download'].includes(filters.direction))
+          && (!filters.itemStatus || ['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending', 'unknown'].includes(filters.itemStatus))
+          && (!filters.from || Number.isFinite(Date.parse(filters.from))) && (!filters.to || Number.isFinite(Date.parse(filters.to)))
+          && (!filters.keyword || Buffer.byteLength(filters.keyword) <= 200)
+          && (!filters.from || !filters.to || Date.parse(filters.from) <= Date.parse(filters.to));
+        if (!validValues || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor === undefined
+          || cursor && (typeof cursor.eventId !== 'string' || cursor.eventId.length > 128
+            || typeof cursor.createdAt !== 'string' || !Number.isFinite(Date.parse(cursor.createdAt)))) {
+          return respond(res, 400, { error: 'invalid_history_query' });
+        }
+        const page = store.listAccountHistory({ accountId: session.accountId, filters, cursor, limit });
+        const last = page.events.at(-1);
+        return respond(res, 200, { ...page,
+          cursor: page.hasMore && last ? encodePageCursor({ createdAt: last.createdAt, eventId: last.eventId }) : null });
+      }
+      if (path === '/api/v1/history' && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const cursor = decodePageCursor(url.searchParams.get('cursor'));
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const filters = {
+          deviceId: url.searchParams.get('deviceId') || null,
+          kind: url.searchParams.get('kind') || null,
+          status: url.searchParams.get('status') || null,
+          objectType: url.searchParams.get('objectType') || null,
+          direction: url.searchParams.get('direction') || null,
+          itemStatus: url.searchParams.get('itemStatus') || null,
+          from: url.searchParams.get('from') || null,
+          to: url.searchParams.get('to') || null,
+          keyword: url.searchParams.get('keyword') || null,
+        };
+        const validFilters = (!filters.deviceId || DEVICE_ID.test(filters.deviceId))
+          && (!filters.kind || ['incremental', 'snapshot-publish', 'snapshot-restore'].includes(filters.kind))
+          && (!filters.status || ['success', 'partial', 'conflict', 'failed'].includes(filters.status))
+          && (!filters.objectType || ['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'].includes(filters.objectType))
+          && (!filters.direction || ['upload', 'download'].includes(filters.direction))
+          && (!filters.itemStatus || ['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending', 'unknown'].includes(filters.itemStatus))
+          && (!filters.from || Number.isFinite(Date.parse(filters.from))) && (!filters.to || Number.isFinite(Date.parse(filters.to)))
+          && (!filters.keyword || Buffer.byteLength(filters.keyword) <= 200)
+          && (!filters.from || !filters.to || Date.parse(filters.from) <= Date.parse(filters.to));
+        if (!validFilters || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor === undefined
+          || cursor && (typeof cursor.eventId !== 'string' || typeof cursor.createdAt !== 'string'
+            || !Number.isFinite(Date.parse(cursor.createdAt)))) return respond(res, 400, { error: 'invalid_history_query' });
+        const page = store.listAccountHistory({ accountId: device.accountId, filters, cursor, limit });
+        const last = page.events.at(-1);
+        return respond(res, 200, { ...page,
+          cursor: page.hasMore && last ? encodePageCursor({ createdAt: last.createdAt, eventId: last.eventId }) : null });
+      }
+      if (path === '/api/v1/history/snapshots' && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const deviceId = url.searchParams.get('deviceId') || null;
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const cursor = decodePageCursor(url.searchParams.get('cursor'));
+        if (deviceId && !DEVICE_ID.test(deviceId) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor === undefined
+          || cursor && (typeof cursor.revision !== 'string' || !DEVICE_ID.test(cursor.revision)
+            || typeof cursor.createdAt !== 'string' || !Number.isFinite(Date.parse(cursor.createdAt)))) {
+          return respond(res, 400, { error: 'invalid_snapshot_cursor' });
+        }
+        const page = store.listAccountRevisions({ accountId: device.accountId, deviceId, cursor, limit });
+        const last = page.snapshots.at(-1);
+        return respond(res, 200, { ...page,
+          cursor: page.hasMore && last ? encodePageCursor({ createdAt: last.createdAt, revision: last.revision }) : null });
+      }
+      const deviceRevisionEntries = /^\/api\/v1\/history\/snapshots\/([0-9a-f-]{36})\/entries$/iu.exec(path);
+      if (deviceRevisionEntries && req.method === 'GET') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const revisionId = deviceRevisionEntries[1];
+        const revision = store.accountRevision(device.accountId, revisionId);
+        if (!revision) return respond(res, 404, { error: 'snapshot_not_found' });
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const cursor = decodePageCursor(url.searchParams.get('cursor'));
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor === undefined
+          || cursor && typeof cursor.path !== 'string') return respond(res, 400, { error: 'invalid_snapshot_cursor' });
+        if (!store.revisionEntriesIndexed(revisionId)) {
+          const saved = store.readRevision(revisionId);
+          if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
+          store.indexRevisionEntries(revisionId, decodeSnapshot(saved.archive));
+        }
+        const page = store.listRevisionEntries({ revisionId, afterPath: cursor?.path ?? null, limit });
+        const last = page.entries.at(-1);
+        return respond(res, 200, { revision, entries: page.entries,
+          cursor: page.hasMore && last ? encodePageCursor({ path: last.path }) : null,
+          hasMore: page.hasMore });
+      }
+      if (path === '/api/v1/history/events' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        let event;
+        try { event = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+        catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_history_event' }); }
+        if (!REQUEST_ID.test(event?.eventId ?? '') || event?.items?.length > 500) return respond(res, 400, { error: 'invalid_history_event' });
+        if (event.items?.some(item => {
+          const owner = /^device\/([0-9a-f-]{36})\//iu.exec(item?.objectId ?? '')?.[1];
+          return item?.objectType === 'device-config' ? owner !== device.id : Boolean(owner);
+        })) return respond(res, 400, { error: 'invalid_history_event' });
+        try {
+          const result = store.recordHistoryEvent({ accountId: device.accountId, deviceId: device.id, event });
+          return respond(res, result.duplicate ? 200 : 201, result);
+        } catch (error) {
+          return respond(res, 400, { error: error?.message === 'history_event_id_reused' ? 'history_event_id_reused' : 'invalid_history_event' });
+        }
+      }
+      if (path === '/api/v1/auth/data/snapshots' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        const deviceId = url.searchParams.get('deviceId');
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const cursorValue = url.searchParams.get('cursor');
+        const cursor = decodePageCursor(cursorValue);
+        if (deviceId && !DEVICE_ID.test(deviceId) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+          || cursor === undefined || cursor && (typeof cursor.revision !== 'string' || !DEVICE_ID.test(cursor.revision)
+            || typeof cursor.createdAt !== 'string' || !Number.isFinite(Date.parse(cursor.createdAt)))) {
+          return respond(res, 400, { error: 'invalid_snapshot_cursor' });
+        }
+        const page = store.listAccountRevisions({ accountId: session.accountId, deviceId, cursor, limit });
+        const last = page.snapshots.at(-1);
+        return respond(res, 200, { snapshots: page.snapshots,
+          cursor: page.hasMore && last ? encodePageCursor({ createdAt: last.createdAt, revision: last.revision }) : null,
+          hasMore: page.hasMore });
+      }
+      const accountRevisionEntries = /^\/api\/v1\/auth\/data\/snapshots\/([0-9a-f-]{36})\/entries$/iu.exec(path);
+      if (accountRevisionEntries && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        const revisionId = accountRevisionEntries[1];
+        const revision = store.accountRevision(session.accountId, revisionId);
+        if (!revision) return respond(res, 404, { error: 'snapshot_not_found' });
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const cursorValue = url.searchParams.get('cursor');
+        const cursor = decodePageCursor(cursorValue);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor === undefined
+          || cursor && typeof cursor.path !== 'string') return respond(res, 400, { error: 'invalid_snapshot_cursor' });
+        if (!store.revisionEntriesIndexed(revisionId)) {
+          const stored = store.readRevision(revisionId);
+          if (!stored) return respond(res, 404, { error: 'snapshot_not_found' });
+          const manifest = decodeSnapshot(stored.archive);
+          store.indexRevisionEntries(revisionId, manifest);
+        }
+        const page = store.listRevisionEntries({ revisionId, afterPath: cursor?.path ?? null, limit });
+        const last = page.entries.at(-1);
+        return respond(res, 200, { revision, entries: page.entries,
+          cursor: page.hasMore && last ? encodePageCursor({ path: last.path }) : null,
+          hasMore: page.hasMore });
+      }
+      if (path === '/api/v1/history/preview' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        let body;
+        try { body = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+        catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_preview_request' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)
+          || (body.reveal !== undefined && typeof body.reveal !== 'boolean')) return respond(res, 400, { error: 'invalid_preview_request' });
+        let content;
+        let objectKind;
+        let objectId;
+        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+          && typeof body.path === 'string' && body.path.length <= 1024) {
+          const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
+          if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
+          if (selected.text === null) return respond(res, 415, { error: 'binary_entry_requires_download' });
+          try { content = JSON.parse(selected.text); } catch { content = selected.text; }
+          objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
+        } else if (body.kind === 'change' && HISTORY_EVENT_ID.test(body.eventId ?? '')
+          && Number.isSafeInteger(body.itemIndex) && body.itemIndex >= 0 && body.itemIndex < 500) {
+          const item = store.historyItem(device.accountId, body.eventId, body.itemIndex);
+          if (!item) return respond(res, 404, { error: 'history_item_not_found' });
+          content = store.readHistoryChangePayload(device.accountId, item);
+          if (content === null) return respond(res, 404, { error: 'history_item_not_found' });
+          objectKind = 'change'; objectId = `${body.eventId}:${body.itemIndex}`;
+        } else return respond(res, 400, { error: 'invalid_preview_request' });
+        const preview = formatPreview(content, { reveal: body.reveal === true });
+        if (body.reveal) store.recordAccess({ accountId: device.accountId, deviceId: device.id,
+          objectKind, objectId, action: 'preview-reveal' });
+        return respond(res, 200, { ...preview, contentType: 'text/plain; charset=utf-8' });
+      }
+      if (path === '/api/v1/history/download' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        let body;
+        try { body = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+        catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_download_request' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(res, 400, { error: 'invalid_download_request' });
+        let bytes;
+        let digest;
+        let objectKind;
+        let objectId;
+        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+          && typeof body.path === 'string' && body.path.length <= 1024) {
+          const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
+          if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
+          bytes = selected.bytes; digest = selected.entry.sha256;
+          objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
+        } else if (body.kind === 'change' && HISTORY_EVENT_ID.test(body.eventId ?? '')
+          && Number.isSafeInteger(body.itemIndex) && body.itemIndex >= 0 && body.itemIndex < 500) {
+          const item = store.historyItem(device.accountId, body.eventId, body.itemIndex);
+          if (!item) return respond(res, 404, { error: 'history_item_not_found' });
+          const content = store.readHistoryChangePayload(device.accountId, item);
+          if (content === null) return respond(res, 404, { error: 'history_item_not_found' });
+          bytes = Buffer.from(JSON.stringify(content)); digest = createHash('sha256').update(bytes).digest('hex');
+          objectKind = 'change'; objectId = `${body.eventId}:${body.itemIndex}`;
+        } else return respond(res, 400, { error: 'invalid_download_request' });
+        store.recordAccess({ accountId: device.accountId, deviceId: device.id, objectKind, objectId, action: 'download' });
+        res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/octet-stream',
+          'content-length': String(bytes.length), 'x-content-sha256': digest });
+        return res.end(bytes);
+      }
+      if (path === '/api/v1/auth/data/preview' && req.method === 'POST') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        let body;
+        try { body = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+        catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_preview_request' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)
+          || (body.reveal !== undefined && typeof body.reveal !== 'boolean')) return respond(res, 400, { error: 'invalid_preview_request' });
+        let content;
+        let objectKind;
+        let objectId;
+        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+          && typeof body.path === 'string' && body.path.length <= 1024) {
+          const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
+          if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
+          if (selected.text === null) return respond(res, 415, { error: 'binary_entry_requires_download' });
+          try { content = JSON.parse(selected.text); } catch { content = selected.text; }
+          objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
+        } else if (body.kind === 'change' && HISTORY_EVENT_ID.test(body.eventId ?? '')
+          && Number.isSafeInteger(body.itemIndex) && body.itemIndex >= 0 && body.itemIndex < 500) {
+          const item = store.historyItem(session.accountId, body.eventId, body.itemIndex);
+          if (!item) return respond(res, 404, { error: 'history_item_not_found' });
+          content = store.readHistoryChangePayload(session.accountId, item);
+          if (content === null) return respond(res, 404, { error: 'history_item_not_found' });
+          objectKind = 'change'; objectId = `${body.eventId}:${body.itemIndex}`;
+        } else return respond(res, 400, { error: 'invalid_preview_request' });
+        const preview = formatPreview(content, { reveal: body.reveal === true });
+        if (body.reveal) store.recordAccess({ accountId: session.accountId, objectKind,
+          objectId, action: 'preview-reveal' });
+        return respond(res, 200, { ...preview, contentType: 'text/plain; charset=utf-8' });
+      }
+      if (path === '/api/v1/auth/data/download' && req.method === 'POST') {
+        const session = admin(req, res, true);
+        if (!session) return;
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        let body;
+        try { body = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+        catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_download_request' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(res, 400, { error: 'invalid_download_request' });
+        let bytes;
+        let digest;
+        let objectKind;
+        let objectId;
+        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+          && typeof body.path === 'string' && body.path.length <= 1024) {
+          const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
+          if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
+          bytes = selected.bytes; digest = selected.entry.sha256;
+          objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
+        } else if (body.kind === 'change' && HISTORY_EVENT_ID.test(body.eventId ?? '')
+          && Number.isSafeInteger(body.itemIndex) && body.itemIndex >= 0 && body.itemIndex < 500) {
+          const item = store.historyItem(session.accountId, body.eventId, body.itemIndex);
+          if (!item) return respond(res, 404, { error: 'history_item_not_found' });
+          const content = store.readHistoryChangePayload(session.accountId, item);
+          if (content === null) return respond(res, 404, { error: 'history_item_not_found' });
+          bytes = Buffer.from(JSON.stringify(content)); digest = createHash('sha256').update(bytes).digest('hex');
+          objectKind = 'change'; objectId = `${body.eventId}:${body.itemIndex}`;
+        } else return respond(res, 400, { error: 'invalid_download_request' });
+        store.recordAccess({ accountId: session.accountId, objectKind, objectId, action: 'download' });
+        res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/octet-stream',
+          'content-length': String(bytes.length), 'x-content-sha256': digest });
+        return res.end(bytes);
+      }
       if (path === '/api/v1/auth/change-conflicts' && req.method === 'GET') {
         const session = admin(req, res);
         if (!session) return;
@@ -604,6 +967,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!session) return respond(res, 401, { error: 'unauthorized' }, { 'x-cortico-auth': 'required' });
         if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method ?? 'GET') && !validCsrf(req, session)) {
           return respond(res, 403, { error: 'csrf_required' });
+        }
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method ?? '')
+          && ['/api/extensions/install', '/api/extensions/uninstall'].includes(path)) {
+          return respond(res, 403, { error: 'extension_install_unavailable' });
         }
         const target = new URL(req.url ?? '/', core);
         if (target.origin !== core.origin) return respond(res, 400, { error: 'invalid_request' });
@@ -754,7 +1121,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           let manifest;
           try { manifest = decodeSnapshot(archive); }
           catch (error) { return respond(res, 400, { error: error.code ?? 'invalid_snapshot' }); }
-          const result = store.resolveConflict({ conflictId: resolvePath[1], archive, baseRevision, idempotencyKey, formatVersion: manifest.version });
+          const result = store.resolveConflict({ conflictId: resolvePath[1], archive, baseRevision, idempotencyKey,
+            formatVersion: manifest.version, manifest });
           if (result.kind === 'conflict-not-found') return respond(res, 404, { error: 'conflict_not_found' });
           if (result.kind === 'revision-conflict') return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision,
             ...(result.conflict?.id ? { conflictId: result.conflict.id, branchId: result.branchId, duplicate: result.duplicate } : {}) });
@@ -817,7 +1185,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           const nameParts = parts[0]?.startsWith('@') ? 2 : 1;
           const name = parts.slice(0, nameParts).join('/');
           const path = parts.slice(nameParts).join('/');
-          if (!extensions.allowsData(device.accountId, name, path)) return respond(res, 400, { error: 'extension_data_not_declared' });
+          if (!extensions.allowsData(device.accountId, device.id, name, path)) return respond(res, 400, { error: 'extension_data_not_declared' });
         }
         const owner = /^device\/([0-9a-f-]{36})\//iu.exec(body.objectId)?.[1];
         if (body.objectType === 'device-config' && !owner) return respond(res, 400, { error: 'invalid_device_object' });
@@ -871,7 +1239,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         try { manifest = decodeSnapshot(archive); }
         catch (error) { return respond(res, 400, { error: error.code ?? 'invalid_snapshot' }); }
         const result = store.publish({ deviceId: device.id, idempotencyKey, baseRevision,
-          archive, formatVersion: manifest.version });
+          archive, formatVersion: manifest.version, manifest });
         if (result.kind === 'revision-conflict') return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision,
           ...(result.conflict?.id ? { conflictId: result.conflict.id, branchId: result.branchId, duplicate: result.duplicate } : {}) });
         if (result.kind === 'idempotency-conflict') return respond(res, 409, { error: 'idempotency_key_reused' });
@@ -903,7 +1271,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       if (error?.status === 413) return respond(res, 413, { error: 'request_too_large' });
       if (error?.status === 415) return respond(res, 415, { error: 'unsupported_media_type' });
       if (error?.status === 400) return respond(res, 400, { error: 'invalid_request' });
-      console.error('sync server request failed', error?.code ?? 'internal');
+      console.error('sync server request failed', {
+        requestId,
+        route: requestPath,
+        code: error?.code ?? 'internal',
+        stack: error?.stack,
+      });
       if (!res.headersSent) respond(res, 500, { error: 'internal' });
       else res.destroy();
     }

@@ -36,7 +36,9 @@ function packageJson(entries) {
       || path.split('/').some(part => !part || part === '.' || part === '..')
       || classifyExtensionPath(`${value.name}/${path}`) !== 'shared') invalid('invalid extension shared data');
   }
-  return { name: value.name, version: value.version, dependencies: value.dependencies ?? {}, optionalDependencies: value.optionalDependencies ?? {}, sharedData };
+  const kind = value.cortico?.kind ?? null;
+  if (kind !== null && !['world', 'provider', 'bot'].includes(kind)) invalid('invalid extension kind');
+  return { name: value.name, version: value.version, dependencies: value.dependencies ?? {}, optionalDependencies: value.optionalDependencies ?? {}, sharedData, kind };
 }
 
 function readExtensionManifest(archive) {

@@ -96,6 +96,24 @@ describe('alarms panel', () => {
   });
 });
 
+describe('extension directory panel', () => {
+  it('returns the read-only directory supplied by the Core assembly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coo-extension-directory-'));
+    const extensions = [{ name: 'fixture-world', versions: [], installations: [] }];
+    const world = noticeDefinition({
+      version: 'dev', notesDir: dir, stateFile: join(dir, 'notice.json'), alarmsFile: join(dir, 'alarms.json'),
+      newInstall: () => true, read: () => undefined, petConnected: () => false, guiding: () => false,
+      refreshTools: async () => {}, label: () => 'notice',
+      extensionDirectory: async () => ({ host: 'server', extensions }),
+    }).create({ timezone: 'UTC' } as never);
+    try {
+      const panel = world.webUi!('zh');
+      expect(panel.panels?.find(item => item.id === 'extensions')?.getMethods).toEqual(['list']);
+      await expect(panel.invoke!('extensions', 'list', [])).resolves.toEqual({ host: 'server', extensions });
+    } finally { await world.stop(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 
 describe('notice state recovery', () => {
   const dirs: string[] = [];

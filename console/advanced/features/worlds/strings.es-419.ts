@@ -2,6 +2,9 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   myWorlds: "Mis Worlds",
+  serverDirectory: "Catálogo del servidor",
+  serverReadOnly: "Solo lectura",
+  serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
   marketTab: "Mercado de extensiones",
   extensionList: "Lista de extensiones",
   filterByName: "Filtrar por nombre",

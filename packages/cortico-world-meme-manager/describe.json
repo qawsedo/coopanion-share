@@ -1,0 +1,33 @@
+{
+  "tools": [
+    {
+      "name": "meme_show",
+      "description": "Selects one installed image from the requested pack category and returns it as an image attachment.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "categoryRef": {
+            "type": "string",
+            "description": "Installed category reference in <packId>/<categoryKey> form."
+          }
+        },
+        "required": ["categoryRef"]
+      },
+      "tags": ["act"],
+      "summary": {
+        "zh": "从已安装的表情分类中选择一张图片，作为附件返回。",
+        "en": "Selects one image from an installed meme category and returns it as an attachment."
+      }
+    }
+  ],
+  "events": [],
+  "prompts": [
+    {
+      "key": "worlds.meme-manager.envPrompt",
+      "title": "Meme Manager · Environment prompt",
+      "role": "envPrompt",
+      "content": "Available meme category references:\n{{meme-manager.categories}}\n\nUse `meme_show` only when a picture helps the conversation. Pass one listed `<packId>/<categoryKey>` reference. After it returns an image attachment handle, call Desktop Pet World’s `pet_show_meme` with that handle. Continue the text reply normally.\n"
+    }
+  ]
+}

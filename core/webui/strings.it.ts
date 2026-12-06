@@ -2,6 +2,7 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   title: 'Sveglie',
+  extensionDirectory: 'Catalogo delle estensioni',
   desc: 'Sveglie che Coo ha impostato. Coo viene avvisato quando ne elimini una qui.',
   setAt: 'Impostata il',
   daily: 'Ogni giorno',

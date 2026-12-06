@@ -1,13 +1,17 @@
-import type { ScreenWatchText } from './types.ts';
+import type { ScreenWatchText } from './index.ts';
 
 const de: ScreenWatchText = {
-  group: 'Bildschirmbeobachtung', observation: 'Kontinuierliche Beobachtung',
-  observationDescription: 'Alle Bildschirme lokal aufnehmen. Einzelne Aufnahmen benötigen keine Modelleingabe; der Verbrauch der Übersichtsbilder steigt mit Bildschirm- und Bildanzahl.',
-  sampleIntervalSec: 'Aufnahmeintervall', sampleIntervalDescription: 'In diesem Abstand lokal aufnehmen. Einzelne Aufnahmen werden nicht an das Modell gesendet.',
-  batchDurationSec: 'Zusammenfassungsintervall', batchDurationDescription: 'Aufnahmedauer pro Durchlauf; am Ende wird für jeden Bildschirm ein Übersichtsbild erstellt.',
-  framesPerDisplay: 'Bilder pro Bildschirm', framesPerDisplayDescription: 'Anzahl der aufgenommenen Bilder im Übersichtsbild jedes Bildschirms.',
-  envPromptTitle: 'Bildschirmhinweise', envPromptDescription: 'Beschreibt Aktivitätsereignisse und ihre Bildanhänge.',
-  seconds: 's', frames: 'Bilder',
+  group: 'Bildschirmbeobachtung',
+  enabled: 'Fortlaufend beobachten',
+  enabledDescription: 'Erfasst regelmäßig alle verbundenen Bildschirme und sendet die Bilder an das Modell.',
+  sampleInterval: 'Abtastintervall',
+  sampleIntervalDescription: 'Sekunden zwischen lokalen Bildschirmaufnahmen.',
+  batchDuration: 'Zusammenfassungsintervall',
+  batchDurationDescription: 'Sekunden zwischen den Bildpaketen, die an das Modell gesendet werden.',
+  framesPerDisplay: 'Bilder pro Bildschirm',
+  framesPerDisplayDescription: 'Anzahl der Bilder je Bildschirm und Paket.',
+  promptTitle: 'Screen Watch · Umgebungshinweis',
+  promptDescription: 'Anleitung zur Auswertung von Bildschirmbeobachtungen.',
 };
 
 export default de;

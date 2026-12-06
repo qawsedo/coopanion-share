@@ -119,6 +119,69 @@ describe('tools without a page', () => {
   });
 });
 
+describe('pet_show_meme', () => {
+  it('sends a Core attachment to the pet page and waits for its load receipt', async () => {
+    const { world } = await mounted();
+    const host = new FakeHost();
+    await world.start(host);
+    cleanup.push(() => world.stop());
+    const page = await FakePage.open(origin(world));
+    cleanup.push(() => page.close());
+    const bytes = Buffer.from([11, 22, 33]);
+    host.mem.set('mem:face', { bytes, mime: 'image/png' });
+
+    const result = tool(world, 'pet_show_meme').handler({ imageHandle: 'mem:face' }, ctx);
+    const command = await page.next((m) => m.t === 'meme-show');
+    expect(command.imageUrl).toMatch(new RegExp(`^${origin(world)}/meme-image/`));
+    expect([...new Uint8Array(await (await fetch(command.imageUrl as string)).arrayBuffer())]).toEqual([11, 22, 33]);
+    page.send({ t: 'meme-shown', id: command.id, ok: true });
+    const outcome = await result;
+    expect(outcome).not.toHaveProperty('failed');
+    expect(typeof outcome === 'string' ? outcome : outcome.text).toContain('displayed');
+  });
+
+  it('fails when the image handle is absent', async () => {
+    const { world } = await mounted();
+    const host = new FakeHost();
+    await world.start(host);
+    cleanup.push(() => world.stop());
+    const result = await tool(world, 'pet_show_meme').handler({ imageHandle: 'mem:missing' }, ctx);
+    expect(result).toMatchObject({ failed: true });
+  });
+
+  it('fails when the attachment MIME is unsupported', async () => {
+    const { world } = await mounted();
+    const host = new FakeHost();
+    await world.start(host);
+    cleanup.push(() => world.stop());
+    host.mem.set('mem:svg', { bytes: Buffer.from('<svg/>'), mime: 'image/svg+xml' });
+    const result = await tool(world, 'pet_show_meme').handler({ imageHandle: 'mem:svg' }, ctx);
+    expect(result).toMatchObject({ failed: true });
+  });
+
+  it('fails when the attachment exceeds the image limit', async () => {
+    const { world } = await mounted();
+    const host = new FakeHost();
+    await world.start(host);
+    cleanup.push(() => world.stop());
+    host.mem.set('mem:large', { bytes: new Uint8Array(8 * 1024 * 1024 + 1), mime: 'image/png' });
+    const result = await tool(world, 'pet_show_meme').handler({ imageHandle: 'mem:large' }, ctx);
+    expect(result).toMatchObject({ failed: true });
+  });
+
+  it('fails when the connected page does not report a loaded image', async () => {
+    const { world } = await mounted();
+    const host = new FakeHost();
+    await world.start(host);
+    cleanup.push(() => world.stop());
+    const page = await FakePage.open(origin(world));
+    cleanup.push(() => page.close());
+    host.mem.set('mem:face', { bytes: Buffer.from([1]), mime: 'image/png' });
+    const result = await tool(world, 'pet_show_meme').handler({ imageHandle: 'mem:face' }, ctx);
+    expect(result).toMatchObject({ failed: true });
+  });
+});
+
 describe('computer use', () => {
   it('switching it off ends the engine process, and the engine starts again when needed (two spawns)', async () => {
     const { world, cfg } = await mounted((c) => { c.cua.enabled = true; });

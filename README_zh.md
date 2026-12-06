@@ -1,4 +1,4 @@
-<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, console/index.ts, console/features/release.ts. -->
+<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts. -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -234,6 +234,8 @@ App Store 在前台时，Coo 会退到其他窗口后面，免得挡住购买时
 
 运行中的 World 不能删除，要先停用。删除的 World 会标红留在「待生效」里，重启进程后才消失。
 
+桌面端连接个人同步服务器后，已安装扩展包和安装记录会自动同步。服务器网页的「我的 World」按包名去重，并显示各设备上报的版本和时间；服务器页面可以浏览扩展市场，不能安装扩展。共享数据仅包含本机已安装扩展声明的路径；每台桌面端在本机选择要启用的 World。
+
 <p align="center"><img src="image/README/worlds-zh.png" alt="World 扩展：已安装的 World、状态与分组入口" width="960"></p>
 
 供应商扩展在「高级模式 → 模型供应商 → 扩展市场」里，还有连接在用的不能删除，要先删掉这些连接。装的扩展都放在数据目录中，重装应用后还在。
@@ -278,7 +280,7 @@ node app/sync-snapshot.cjs verify --archive "D:\backups\coo.coo.gz"
 node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D:\restored\Coopanion-data"
 ```
 
-归档保留文件字节和空目录，包含 Memory 及其 Git 历史、附件、对话记录、配置、凭据、扩展数据和形象文件。排除顶层 `Cache`、`Code Cache`、`GPUCache`、`ShaderCache`、`GrShaderCache`、`DawnGraphiteCache`、`DawnWebGPUCache`、`tmp`、`pnpm`、`.pnpm-store`，以及 `extensions/node_modules`；Memory 内名为 `Cache` 的子目录会保留。符号链接、Git 目录指针和外部 Git 对象库会被拒绝；配置的 Memory 或数据路径指向数据根之外或被排除的目录时，也会拒绝导出和恢复。
+归档保留文件字节和空目录，包含 Memory 及其 Git 历史、附件、对话记录、配置、凭据、扩展数据和形象文件。排除顶层 `Cache`、`Code Cache`、`GPUCache`、`ShaderCache`、`GrShaderCache`、`DawnGraphiteCache`、`DawnWebGPUCache`、`blob_storage`、`Crashpad`、`Dictionaries`、`GPUPersistentCache`、`Local Storage`、`Network`、`Partitions`、`Shared Dictionary`、`pet-window`、`tmp`、`pnpm`、`.pnpm-store`，以及 Electron 配置文件和 `extensions/node_modules`；Memory 内名为 `Cache` 的子目录会保留。符号链接、Git 目录指针和外部 Git 对象库会被拒绝；配置的 Memory 或数据路径指向数据根之外或被排除的目录时，也会拒绝导出和恢复。
 
 上限为单文件 16 MiB、文件字节合计 64 MiB、50,000 个条目、压缩归档 96 MiB、清单 JSON 128 MiB。已下载的语音模型可能超限。导出不会覆盖已有归档，也不会在源目录内写入归档。恢复写入前会检查路径、字节数和 SHA-256；通过校验后，在目标旁的暂存目录写入文件，再发布到新目标目录。父目录必须已存在，目标目录不能存在；恢复不会启用数据，文件权限和时间戳不会保留。
 
@@ -288,10 +290,11 @@ node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D
 
 ### 个人同步服务器
 
-[`sync-server/`](sync-server/README_zh.md) 中的 Docker 服务用于保存加密快照、共享变更日志和不可变扩展包。桌面端连接后会自动同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据；扩展是否启用仍由每台电脑本地决定。网页端提供设备、扩展、备份和远程请求管理。每日加密备份默认在 Asia/Shanghai 03:00 执行并保留 30 天，也可上传到兼容 S3 的对象存储。服务器会记录远程操作请求和授权；桌面实际执行仍需接入 Cortico CUA 接口。
+[`sync-server/`](sync-server/README_zh.md) 中的 Docker 服务用于保存加密快照、共享变更日志和不可变扩展包。桌面端连接后会自动同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据；扩展是否启用仍由每台电脑本地决定。网页端提供设备、扩展、服务器备份和远程请求管理。服务器备份包含同步数据库、对象、Core 数据、共享扩展和下载目录。每日加密备份默认在 Asia/Shanghai 03:00 执行并保留 30 天，也可上传到兼容 S3 的对象存储。迁移服务器需在目标端离线恢复，并使用相同的加密密钥和环境配置。服务器会记录远程操作请求和授权；桌面实际执行仍需接入 Cortico CUA 接口。
+
+账户网页和桌面设置页会显示可搜索、分页的同步历史、对象状态和内容预览。快照清单列出文件和目录；预览默认隐藏疑似密钥。查看原文或下载文件会记录访问审计。历史记录功能启用前导入的事件显示为未知状态，旧对象内容不可查看。
 
 登录网页后，「开始」页会在服务器提供 Windows x64 安装包时显示下载按钮。Windows x64 Release 通过校验后会同时更新 GitHub Release 和服务器下载文件。服务从下载目录提供安装包和版本信息。已连接桌面端安装扩展市场中的扩展后，会按清单把允许共享的数据路径同步到服务器，其他设备自动拉取包并自行决定是否启用。
-
 ## 常见问题
 
 <details>

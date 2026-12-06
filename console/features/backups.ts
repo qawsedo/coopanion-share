@@ -22,6 +22,20 @@ const text = {
   ru: { title: 'Резервные копии и перенос', status: 'Состояние', loading: 'Загрузка резервных копий…', enabled: 'Включить ежедневное резервирование', timezone: 'Часовой пояс', hour: 'Час', minute: 'Минута', retention: 'Дней хранения', save: 'Сохранить настройки', run: 'Создать копию', records: 'Резервные копии', jobs: 'Задания', created: 'Создано', size: 'Размер', files: 'Файлы', remote: 'Удалённое состояние', verify: 'Проверить', remove: 'Удалить', retry: 'Повторить', verified: 'Проверено', failed: 'Ошибка операции', saved: 'Настройки сохранены', completed: 'Резервная копия создана', empty: 'Нет резервных копий', local: 'Локально', success: 'Успешно', error: 'Ошибка', confirmDelete: 'Удалить эту копию?', badSettings: 'Укажите часовой пояс, время и срок хранения от 1 до 3650 дней.' },
 } as const;
 const S = text[LANGUAGE];
+const migrationText = {
+  zh: { localOnly: '仅本地', uploaded: '已上传', uploadFailed: '远端上传失败', uploadPending: '等待上传', migration: '迁移到另一台服务器', migrationIntro: '迁移服务器数据需要在目标主机恢复备份，并在验证后切换域名。', stepOne: '创建并校验最新备份', stepTwo: '准备目标主机和兼容版本，复制环境配置及备份文件', stepThree: '停止两端服务，在目标端恢复数据并验证健康状态后切换流量', keyTitle: '单独保管加密密钥', keyBody: '目标服务器必须使用相同的 SYNC_ENCRYPTION_KEY；密钥不在备份归档中，丢失后无法解密备份。', webLimit: '此页面管理服务器备份；归档复制和目标服务器恢复需按运维步骤执行。' },
+  en: { localOnly: 'Local only', uploaded: 'Uploaded', uploadFailed: 'Remote upload failed', uploadPending: 'Upload pending', migration: 'Move to another server', migrationIntro: 'Move server data by restoring a backup on the destination host, then switch the domain after verification.', stepOne: 'Create and verify a current backup', stepTwo: 'Prepare a compatible destination and copy its environment configuration and backup files', stepThree: 'Stop both services, restore on the destination, verify health, then switch traffic', keyTitle: 'Keep the encryption key separately', keyBody: 'The destination must use the same SYNC_ENCRYPTION_KEY. The key is outside the archive; losing it prevents backup decryption.', webLimit: 'This page manages server backups. Archive transfer and destination restore follow the operations steps.' },
+  'zh-Hant': { localOnly: '僅本機', uploaded: '已上傳', uploadFailed: '遠端上傳失敗', uploadPending: '等待上傳', migration: '遷移到另一台伺服器', migrationIntro: '在目標主機還原備份，驗證後再切換網域。', stepOne: '建立並驗證最新備份', stepTwo: '準備相容的目標主機，複製環境設定和備份檔案', stepThree: '停止兩端服務，在目標端還原並確認健康狀態後切換流量', keyTitle: '另外保管加密金鑰', keyBody: '目標伺服器必須使用相同的 SYNC_ENCRYPTION_KEY；金鑰不在備份中，遺失後無法解密。', webLimit: '此頁管理伺服器備份；複製封存檔和目標端還原需依維運步驟執行。' },
+  ja: { localOnly: 'ローカルのみ', uploaded: 'アップロード済み', uploadFailed: 'リモートへのアップロードに失敗', uploadPending: 'アップロード待ち', migration: '別のサーバーへ移行', migrationIntro: '移行先でバックアップを復元し、検証後にドメインを切り替えます。', stepOne: '最新のバックアップを作成して検証', stepTwo: '互換性のある移行先を準備し、環境設定とバックアップをコピー', stepThree: '両方のサービスを停止し、移行先で復元と稼働確認を行ってから通信を切り替え', keyTitle: '暗号化キーを別に保管', keyBody: '移行先では同じ SYNC_ENCRYPTION_KEY が必要です。キーはバックアップに含まれず、失うと復号できません。', webLimit: 'このページではサーバーのバックアップを管理します。ファイル転送と移行先での復元は運用手順に従ってください。' },
+  ko: { localOnly: '로컬만', uploaded: '업로드됨', uploadFailed: '원격 업로드 실패', uploadPending: '업로드 대기 중', migration: '다른 서버로 이전', migrationIntro: '대상 호스트에서 백업을 복원하고 검증한 뒤 도메인을 전환합니다.', stepOne: '최신 백업을 만들고 검증', stepTwo: '호환되는 대상 호스트를 준비하고 환경 설정과 백업 파일 복사', stepThree: '양쪽 서비스를 중지하고 대상에서 복원 및 상태 확인 후 트래픽 전환', keyTitle: '암호화 키 별도 보관', keyBody: '대상 서버는 동일한 SYNC_ENCRYPTION_KEY를 사용해야 합니다. 키는 백업에 포함되지 않으며 잃으면 복호화할 수 없습니다.', webLimit: '이 페이지는 서버 백업을 관리합니다. 아카이브 복사와 대상 서버 복원은 운영 절차를 따르세요.' },
+  fr: { localOnly: 'Locale uniquement', uploaded: 'Envoyée', uploadFailed: 'Échec de l’envoi distant', uploadPending: 'Envoi en attente', migration: 'Migrer vers un autre serveur', migrationIntro: 'Restaurez la sauvegarde sur le serveur cible, vérifiez son état, puis changez le domaine.', stepOne: 'Créer et vérifier une sauvegarde récente', stepTwo: 'Préparer un serveur compatible et copier sa configuration et les fichiers de sauvegarde', stepThree: 'Arrêter les deux services, restaurer sur la cible, vérifier son état puis rediriger le trafic', keyTitle: 'Conserver la clé séparément', keyBody: 'La cible doit utiliser le même SYNC_ENCRYPTION_KEY. La clé ne figure pas dans l’archive ; sa perte empêche le déchiffrement.', webLimit: 'Cette page gère les sauvegardes serveur. Le transfert et la restauration sur la cible suivent les étapes d’exploitation.' },
+  de: { localOnly: 'Nur lokal', uploaded: 'Hochgeladen', uploadFailed: 'Remote-Upload fehlgeschlagen', uploadPending: 'Upload ausstehend', migration: 'Auf einen anderen Server umziehen', migrationIntro: 'Stelle ein Backup auf dem Zielhost wieder her und wechsle die Domain nach erfolgreicher Prüfung.', stepOne: 'Aktuelles Backup erstellen und prüfen', stepTwo: 'Kompatiblen Zielhost vorbereiten und Konfiguration sowie Backup-Dateien kopieren', stepThree: 'Beide Dienste stoppen, auf dem Ziel wiederherstellen und prüfen, dann den Datenverkehr umstellen', keyTitle: 'Verschlüsselungsschlüssel separat sichern', keyBody: 'Der Zielserver benötigt denselben SYNC_ENCRYPTION_KEY. Der Schlüssel liegt nicht im Backup; ohne ihn ist keine Entschlüsselung möglich.', webLimit: 'Diese Seite verwaltet Server-Backups. Kopieren und Wiederherstellen erfolgen nach den Betriebsschritten.' },
+  'es-419': { localOnly: 'Solo local', uploaded: 'Subida', uploadFailed: 'Falló la carga remota', uploadPending: 'Carga pendiente', migration: 'Migrar a otro servidor', migrationIntro: 'Restaura una copia en el servidor de destino y cambia el dominio después de verificarlo.', stepOne: 'Crear y verificar una copia reciente', stepTwo: 'Preparar un destino compatible y copiar la configuración y los archivos de respaldo', stepThree: 'Detener ambos servicios, restaurar en el destino, verificar su estado y cambiar el tráfico', keyTitle: 'Guardar la clave por separado', keyBody: 'El destino debe usar el mismo SYNC_ENCRYPTION_KEY. La clave no está en el archivo; si se pierde, no se puede descifrar.', webLimit: 'Esta página administra copias del servidor. La transferencia y restauración se hacen siguiendo los pasos operativos.' },
+  'pt-BR': { localOnly: 'Somente local', uploaded: 'Enviado', uploadFailed: 'Falha no envio remoto', uploadPending: 'Envio pendente', migration: 'Migrar para outro servidor', migrationIntro: 'Restaure um backup no servidor de destino e altere o domínio após validar o serviço.', stepOne: 'Criar e verificar um backup recente', stepTwo: 'Preparar um destino compatível e copiar a configuração e os arquivos de backup', stepThree: 'Parar os dois serviços, restaurar no destino, validar a saúde e então redirecionar o tráfego', keyTitle: 'Guardar a chave separadamente', keyBody: 'O destino precisa usar o mesmo SYNC_ENCRYPTION_KEY. A chave não está no arquivo; sem ela não é possível descriptografar.', webLimit: 'Esta página gerencia backups do servidor. A cópia e restauração no destino seguem as etapas operacionais.' },
+  it: { localOnly: 'Solo locale', uploaded: 'Caricato', uploadFailed: 'Caricamento remoto non riuscito', uploadPending: 'Caricamento in attesa', migration: 'Migrare a un altro server', migrationIntro: 'Ripristina un backup sul server di destinazione e cambia dominio dopo la verifica.', stepOne: 'Crea e verifica un backup recente', stepTwo: 'Prepara una destinazione compatibile e copia configurazione e file di backup', stepThree: 'Arresta entrambi i servizi, ripristina sulla destinazione, verifica e poi sposta il traffico', keyTitle: 'Conserva la chiave separatamente', keyBody: 'La destinazione deve usare lo stesso SYNC_ENCRYPTION_KEY. La chiave non è nell’archivio; se persa, il backup non è decifrabile.', webLimit: 'Questa pagina gestisce i backup del server. Trasferimento e ripristino seguono i passaggi operativi.' },
+  ru: { localOnly: 'Только локально', uploaded: 'Загружено', uploadFailed: 'Ошибка удаленной загрузки', uploadPending: 'Ожидает загрузки', migration: 'Перенос на другой сервер', migrationIntro: 'Восстановите резервную копию на целевом сервере и переключите домен после проверки.', stepOne: 'Создайте и проверьте актуальную резервную копию', stepTwo: 'Подготовьте совместимый сервер и скопируйте конфигурацию и файлы копии', stepThree: 'Остановите оба сервиса, восстановите данные на целевом сервере, проверьте его и переключите трафик', keyTitle: 'Храните ключ отдельно', keyBody: 'Целевому серверу нужен тот же SYNC_ENCRYPTION_KEY. Ключа нет в архиве; без него копию нельзя расшифровать.', webLimit: 'Эта страница управляет резервными копиями сервера. Передача и восстановление выполняются по эксплуатационным шагам.' },
+} as const;
+const M = migrationText[LANGUAGE];
 const formatDate = (value: string) => new Date(value).toLocaleString(LANGUAGE);
 const formatBytes = (value: number) => new Intl.NumberFormat(LANGUAGE, { style: 'unit', unit: 'byte', unitDisplay: 'short', notation: 'compact' }).format(value);
 
@@ -29,10 +43,12 @@ async function mount({ root, signal }: PageContext): Promise<void> {
   root.classList.add('backup-page');
   const heading = root.ownerDocument.createElement('h1'); heading.textContent = S.title;
   const status = root.ownerDocument.createElement('p'); status.setAttribute('role', 'status'); status.textContent = S.loading;
+  const summary = root.ownerDocument.createElement('section'); summary.className = 'backup-summary';
   const settings = root.ownerDocument.createElement('form'); settings.className = 'backup-settings';
   const backups = root.ownerDocument.createElement('section');
   const jobs = root.ownerDocument.createElement('section');
-  root.append(heading, status, settings, backups, jobs);
+  const migration = root.ownerDocument.createElement('section'); migration.className = 'backup-migration';
+  root.append(heading, status, summary, settings, backups, jobs, migration);
   let current: Data;
 
   const field = (name: string, value: string, type: string, min?: number, max?: number) => {
@@ -51,8 +67,21 @@ async function mount({ root, signal }: PageContext): Promise<void> {
   const sectionTitle = (parent: HTMLElement, title: string) => { const h2 = root.ownerDocument.createElement('h2'); h2.textContent = title; parent.append(h2); };
   const showError = (error: unknown) => { status.textContent = `${S.failed}: ${error instanceof Error ? error.message : String(error)}`; };
   const refresh = async () => { current = await get<Data>('/api/v1/admin/backups', { signal }); render(); };
+  const labeled = (label: string, value: string) => {
+    const card = root.ownerDocument.createElement('div'); card.className = 'backup-summary-card';
+    const caption = root.ownerDocument.createElement('span'); caption.textContent = label;
+    const detail = root.ownerDocument.createElement('strong'); detail.textContent = value;
+    card.append(caption, detail); return card;
+  };
   const render = () => {
     status.textContent = current.settings.nextRunAt ? `${S.status}: ${formatDate(current.settings.nextRunAt)}` : S.status;
+    summary.replaceChildren();
+    const latest = current.backups.at(-1);
+    summary.append(
+      labeled(S.records, latest ? formatDate(latest.createdAt) : S.empty),
+      labeled(S.size, latest ? formatBytes(latest.bytes) : '—'),
+      labeled(S.status, current.settings.nextRunAt ? formatDate(current.settings.nextRunAt) : '—'),
+    );
     settings.replaceChildren();
     const enabledLabel = root.ownerDocument.createElement('label'); enabledLabel.className = 'backup-toggle';
     const enabled = root.ownerDocument.createElement('input'); enabled.type = 'checkbox'; enabled.checked = current.settings.enabled;
@@ -74,15 +103,25 @@ async function mount({ root, signal }: PageContext): Promise<void> {
     backups.replaceChildren(); sectionTitle(backups, S.records);
     if (!current.backups.length) { const empty = root.ownerDocument.createElement('p'); empty.textContent = S.empty; backups.append(empty); }
     const table = root.ownerDocument.createElement('table'); table.className = 'backup-table';
+    const thead = root.ownerDocument.createElement('thead');
+    const header = root.ownerDocument.createElement('tr');
+    for (const label of [S.created, S.records, S.size, S.remote, S.verify, '']) { const cell = root.ownerDocument.createElement('th'); cell.textContent = label; header.append(cell); }
+    thead.append(header); table.append(thead);
     for (const backup of current.backups) {
       const row = root.ownerDocument.createElement('tr');
-      const info = root.ownerDocument.createElement('td'); info.textContent = `${formatDate(backup.createdAt)} · ${formatBytes(backup.bytes)} · ${backup.fileCount}`;
+      const created = root.ownerDocument.createElement('td'); created.textContent = formatDate(backup.createdAt);
       const id = root.ownerDocument.createElement('td'); id.textContent = backup.backupId;
-      const remote = root.ownerDocument.createElement('td'); remote.textContent = backup.remoteStatus === 'disabled' ? S.local : backup.remoteStatus;
+      const size = root.ownerDocument.createElement('td'); size.textContent = `${formatBytes(backup.bytes)} · ${backup.fileCount} ${S.files}`;
+      const remote = root.ownerDocument.createElement('td');
+      remote.textContent = backup.remoteStatus === 'disabled' ? M.localOnly : backup.remoteStatus === 'succeeded' ? M.uploaded : backup.remoteStatus === 'failed' ? M.uploadFailed : M.uploadPending;
+      remote.className = `backup-remote backup-remote-${backup.remoteStatus}`;
+      if (backup.remoteError) remote.title = backup.remoteError;
+      const verification = root.ownerDocument.createElement('td'); verification.textContent = backup.verifiedAt ? S.verified : S.verify;
+      verification.className = backup.verifiedAt ? 'backup-verified' : '';
       const actions = root.ownerDocument.createElement('td'); actions.className = 'sync-actions';
       actions.append(button(backup.verifiedAt ? S.verified : S.verify, async () => { await post(`/api/v1/admin/backups/${encodeURIComponent(backup.backupId)}/verify`, {}, { signal }); await refresh(); }));
       actions.append(button(S.remove, async () => { if (!root.ownerDocument.defaultView?.confirm(S.confirmDelete)) return; await del(`/api/v1/admin/backups/${encodeURIComponent(backup.backupId)}`, { signal }); await refresh(); }, true));
-      row.append(info, id, remote, actions); table.append(row);
+      row.append(created, id, size, remote, verification, actions); table.append(row);
     }
     backups.append(table);
     jobs.replaceChildren(); sectionTitle(jobs, S.jobs);
@@ -95,6 +134,17 @@ async function mount({ root, signal }: PageContext): Promise<void> {
       taskList.append(item);
     }
     jobs.append(taskList);
+
+    migration.replaceChildren(); sectionTitle(migration, M.migration);
+    const intro = root.ownerDocument.createElement('p'); intro.className = 'backup-migration-intro'; intro.textContent = M.migrationIntro;
+    const steps = root.ownerDocument.createElement('ol'); steps.className = 'backup-migration-steps';
+    for (const value of [M.stepOne, M.stepTwo, M.stepThree]) { const item = root.ownerDocument.createElement('li'); item.textContent = value; steps.append(item); }
+    const keyNotice = root.ownerDocument.createElement('p'); keyNotice.className = 'backup-key-notice';
+    const keyTitle = root.ownerDocument.createElement('strong'); keyTitle.textContent = M.keyTitle;
+    const keyBody = root.ownerDocument.createElement('span'); keyBody.textContent = M.keyBody;
+    keyNotice.append(keyTitle, keyBody);
+    const limit = root.ownerDocument.createElement('p'); limit.className = 'backup-migration-limit'; limit.textContent = M.webLimit;
+    migration.append(intro, steps, keyNotice, limit);
   };
   try { await refresh(); } catch (error) { showError(error); }
 }

@@ -78,6 +78,23 @@
 .sync-action-danger { color: var(--danger); }
 .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sync-notice { margin: 0; color: var(--warn); }
+.sync-history { display: grid; gap: 12px; margin-block-start: 24px; padding-block-start: 20px; border-top: 1px solid var(--border); }
+.sync-history h2 { margin: 0; font-size: 1.05rem; }
+.sync-history-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.sync-history-filters input,
+.sync-history-filters select { min-width: 120px; max-width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); }
+.sync-history-results,
+.sync-history-details,
+.sync-history-event,
+.sync-history-entries { display: grid; gap: 8px; min-width: 0; }
+.sync-history-event { padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.sync-history-event p { margin: 0; color: var(--muted-foreground); }
+.sync-history-row,
+.sync-history-entry { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); text-align: start; overflow-wrap: anywhere; }
+.sync-history-row:hover,
+.sync-history-entry:hover { background: var(--surface-hover); }
+.sync-history-folder { padding: 8px 10px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.sync-history-preview { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border-radius: 8px; background: var(--surface); }
 
 @media (max-width: 600px) {
   .sync-page { padding: 16px; }

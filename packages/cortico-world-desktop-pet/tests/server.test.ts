@@ -127,6 +127,29 @@ describe('local access', () => {
   });
 });
 
+describe('meme image layer', () => {
+  it('serves the current attachment by an opaque URL and expires replaced or cleared images', async () => {
+    const server = await serve();
+    const page = await socket(server, 'pet');
+    const first = server.showMeme(Buffer.from([1, 2, 3]), 'image/png', 4000)!;
+    await expect.poll(() => page.texts).toContainEqual({ t: 'meme-show', id: first.id, imageUrl: first.imageUrl, displayMs: 4000 });
+
+    const response = await fetch(first.imageUrl);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([1, 2, 3]);
+
+    const second = server.showMeme(Buffer.from([4, 5]), 'image/webp', 4000)!;
+    expect((await fetch(first.imageUrl)).status).toBe(404);
+    expect((await fetch(second.imageUrl)).headers.get('content-type')).toBe('image/webp');
+    server.clearMeme(second.id);
+    expect((await fetch(second.imageUrl)).status).toBe(404);
+    await expect.poll(() => page.texts).toContainEqual({ t: 'meme-clear', id: second.id });
+    await page.ws.close();
+  });
+});
+
 describe('OBS overlay', () => {
   it('is not served while off', async () => {
     const server = await serve({ on: false });

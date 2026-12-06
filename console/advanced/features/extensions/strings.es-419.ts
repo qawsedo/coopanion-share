@@ -33,6 +33,7 @@ export const S: Partial<typeof en> = {
   updateCheckFailed: (detail: string) => `Falló la búsqueda de actualizaciones: ${detail}`,
   noteWebUiMissing: 'Falta el paquete del navegador. Compila en el directorio de la extensión y reinicia el proceso.',
   listLoadFailed: (msg: string) => `No se pudieron leer las extensiones instaladas; no se puede confirmar su estado de instalación actual. Motivo: ${msg}`,
+  serverReadOnly: 'Las extensiones del servidor son de solo lectura.',
   remove: 'Eliminar extensión',
   removeInUse: 'Coo la está usando. Desactívala antes de eliminarla.',
   removeInUseProvider: 'Una conexión de modelo todavía usa este proveedor. Elimina primero esa conexión.',

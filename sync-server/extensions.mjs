@@ -45,7 +45,7 @@ export class ExtensionRepository {
       CREATE TABLE IF NOT EXISTS extension_versions (
         id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), name TEXT NOT NULL,
         version TEXT NOT NULL, source TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
-        object_key TEXT NOT NULL, shared_data TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, withdrawn_at TEXT,
+        object_key TEXT NOT NULL, shared_data TEXT NOT NULL DEFAULT '[]', kind TEXT, created_at TEXT NOT NULL, withdrawn_at TEXT,
         UNIQUE(account_id, name, version)
       );
       CREATE TABLE IF NOT EXISTS extension_devices (
@@ -53,9 +53,17 @@ export class ExtensionRepository {
         name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, locked_version TEXT,
         updated_at TEXT NOT NULL, PRIMARY KEY(account_id, device_id, name)
       );
+      CREATE TABLE IF NOT EXISTS extension_installations (
+        account_id TEXT NOT NULL REFERENCES accounts(id), device_id TEXT NOT NULL REFERENCES devices(id),
+        name TEXT NOT NULL, version TEXT NOT NULL, sha256 TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(account_id, device_id, name)
+      );
       CREATE INDEX IF NOT EXISTS extension_versions_account_name ON extension_versions(account_id, name, created_at);
     `);
     try { this.db.exec("ALTER TABLE extension_versions ADD COLUMN shared_data TEXT NOT NULL DEFAULT '[]'"); } catch (error) {
+      if (!String(error?.message ?? error).includes('duplicate column name')) throw error;
+    }
+    try { this.db.exec('ALTER TABLE extension_versions ADD COLUMN kind TEXT'); } catch (error) {
       if (!String(error?.message ?? error).includes('duplicate column name')) throw error;
     }
   }
@@ -73,26 +81,64 @@ export class ExtensionRepository {
     encryptedWrite(this.store, objectKey, digest, archive);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
-    this.db.prepare(`INSERT INTO extension_versions (id, account_id, name, version, source, sha256, bytes, object_key, shared_data, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, accountId, name, version, source, digest, archive.length, objectKey, JSON.stringify(manifest.sharedData ?? []), createdAt);
+    this.db.prepare(`INSERT INTO extension_versions (id, account_id, name, version, source, sha256, bytes, object_key, shared_data, kind, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, accountId, name, version, source, digest, archive.length, objectKey, JSON.stringify(manifest.sharedData ?? []), manifest.kind ?? null, createdAt);
     return { package: this.readVersion(accountId, name, version), duplicate: false, idempotencyKey };
   }
 
   readVersion(accountId, name, version) {
-    const row = this.db.prepare(`SELECT name, version, source, sha256, bytes, created_at AS createdAt, withdrawn_at AS withdrawnAt
+    const row = this.db.prepare(`SELECT name, version, source, sha256, bytes, kind, created_at AS createdAt, withdrawn_at AS withdrawnAt
       FROM extension_versions WHERE account_id = ? AND name = ? AND version = ?`).get(accountId, name, version);
     return row ?? null;
   }
 
   list(accountId, deviceId = null) {
-    const rows = this.db.prepare(`SELECT name, version, source, sha256, bytes, created_at AS createdAt, withdrawn_at AS withdrawnAt
+    const rows = this.db.prepare(`SELECT name, version, source, sha256, bytes, kind, created_at AS createdAt, withdrawn_at AS withdrawnAt
       FROM extension_versions WHERE account_id = ? AND withdrawn_at IS NULL ORDER BY name, created_at DESC, version`).all(accountId);
     const grouped = new Map();
     for (const row of rows) {
       if (!grouped.has(row.name)) grouped.set(row.name, []);
       grouped.get(row.name).push(row);
     }
-    return [...grouped].map(([name, versions]) => ({ name, versions, ...(deviceId ? { device: this.deviceState(accountId, deviceId, name) } : {}) }));
+    const installations = this.db.prepare(`SELECT i.name, i.version, i.sha256, i.updated_at AS reportedAt,
+      i.device_id AS deviceId, d.label AS deviceName FROM extension_installations i
+      JOIN devices d ON d.id = i.device_id WHERE i.account_id = ? AND d.revoked_at IS NULL
+      ORDER BY i.name, d.label, i.device_id`).all(accountId);
+    const byName = new Map();
+    for (const item of installations) {
+      if (!byName.has(item.name)) byName.set(item.name, []);
+      byName.get(item.name).push(item);
+      if (!grouped.has(item.name)) grouped.set(item.name, []);
+    }
+    return [...grouped].map(([name, versions]) => ({ name, kind: versions[0]?.kind ?? null, versions, installations: byName.get(name) ?? [],
+      ...(deviceId ? { device: this.deviceState(accountId, deviceId, name) } : {}) }));
+  }
+
+  reportInstallations({ accountId, deviceId, installations }) {
+    const device = this.db.prepare('SELECT id FROM devices WHERE id = ? AND account_id = ? AND revoked_at IS NULL').get(deviceId, accountId);
+    if (!device) return { kind: 'device-not-found' };
+    const seen = new Set();
+    for (const item of installations) {
+      if (seen.has(item.name)) return { kind: 'duplicate-name' };
+      seen.add(item.name);
+      const version = this.readVersion(accountId, item.name, item.version);
+      if (!version || version.withdrawnAt || version.sha256 !== item.sha256) return { kind: 'package-not-found' };
+    }
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM extension_installations WHERE account_id = ? AND device_id = ?').run(accountId, deviceId);
+      const insert = this.db.prepare(`INSERT INTO extension_installations (account_id, device_id, name, version, sha256, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)`);
+      for (const item of installations) insert.run(accountId, deviceId, item.name, item.version, item.sha256, now);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    return { kind: 'reported', reportedAt: now };
+  }
+
+  installedVersion(accountId, deviceId, name) {
+    return this.db.prepare(`SELECT version, sha256 FROM extension_installations
+      WHERE account_id = ? AND device_id = ? AND name = ?`).get(accountId, deviceId, name) ?? null;
   }
 
   readPackage(accountId, name, version) {
@@ -122,9 +168,12 @@ export class ExtensionRepository {
     return row ? { ...row, enabled: !!row.enabled } : { enabled: true, lockedVersion: null, updatedAt: null };
   }
 
-  allowsData(accountId, name, path) {
+  allowsData(accountId, deviceId, name, path) {
+    const installed = this.installedVersion(accountId, deviceId, name);
+    if (!installed) return false;
     const row = this.db.prepare(`SELECT shared_data AS sharedData FROM extension_versions
-      WHERE account_id = ? AND name = ? AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT 1`).get(accountId, name);
+      WHERE account_id = ? AND name = ? AND version = ? AND sha256 = ? AND withdrawn_at IS NULL`)
+      .get(accountId, name, installed.version, installed.sha256);
     if (!row) return false;
     let declared;
     try { declared = JSON.parse(row.sharedData); } catch { return false; }

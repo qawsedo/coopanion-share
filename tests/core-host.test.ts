@@ -40,7 +40,8 @@ async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'ins
   writeFileSync(join(root, 'drive.cjs'), `
     const { once } = require('node:events');
     const { CoreHost } = require(process.env.COOPANION_TEST_HOST);
-    const host = new CoreHost({ appRoot: process.cwd(), logDir: 'logs', env: process.env, resolveProxy: async () => 'DIRECT' });
+    const logDir = require('node:path').join(process.cwd(), 'data', 'logs');
+    const host = new CoreHost({ appRoot: process.cwd(), logDir, env: process.env, resolveProxy: async () => 'DIRECT' });
     const states = [];
     const exits = [];
     host.on('state', (state, exit) => { states.push(state); if (exit) exits.push(exit); });
@@ -71,8 +72,9 @@ async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'ins
         process.env.COOPANION_TEST_STOP === 'installing-stuck' ? ${STUCK_EXTENSIONS_MS} : undefined);
       const elapsed = Date.now() - began;
       const [code, signal] = await exited;
+      require('node:fs').renameSync(require('node:path').join(process.cwd(), 'data'), require('node:path').join(process.cwd(), 'data-backup'));
       console.log(JSON.stringify({ code, signal, elapsed, original: original.pid, replacement,
-        child: host.child, port: host.port, state: host.state, crashes: host.crashes, states, exits,
+        child: host.child, port: host.port, state: host.state, crashes: host.crashes, states, exits, logClosed: host.log?.closed,
         settled: require('node:fs').existsSync('settled') }));
     })().catch((err) => { console.error(err); process.exitCode = 1; host.child?.kill('SIGKILL'); });
   `);
@@ -107,6 +109,7 @@ describe('Core shutdown', () => {
   it('exits promptly after a cooperative shutdown without keeping the grace timer alive', async () => {
     const result = await exercise('clean');
     expect(result).toMatchObject({ code: 0, child: null, port: null, state: 'stopped', crashes: [] });
+    expect(result.logClosed).toBe(true);
     expect(result.states).toEqual(['starting', 'running', 'stopped']);
   });
 

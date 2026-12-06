@@ -1,6 +1,6 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } = require('node:fs');
-const { dirname, join, resolve } = require('node:path');
+const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { tmpdir } = require('node:os');
 const { enrollSyncDevice, createSyncClient, SyncApiError } = require('./client.cjs');
 const { readSnapshot, restoreOfflineSnapshot, writeOfflineSnapshot } = require('./offline-snapshot.cjs');
@@ -65,10 +65,14 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
       const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
       let uploaded = 0;
       let applied = 0;
+      const items = [];
       const blocked = new Set(Object.keys(current.changeConflicts ?? {}));
       const conflicts = new Map();
       for (const change of changeQueue.pending(500)) {
-        if (blocked.has(change.objectId)) continue;
+        if (blocked.has(change.objectId)) {
+          items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'upload', status: 'skipped', errorCode: 'change_conflict' });
+          continue;
+        }
         let receipt;
         try { receipt = await client.appendChange(change); }
         catch (error) {
@@ -77,6 +81,8 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
             blocked.add(change.objectId);
             conflicts.set(change.objectId, { objectId: change.objectId, conflictId: conflict.conflictId ?? null,
               branchOperationIds: [change.operationId] });
+            items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'upload',
+              ...(Number.isSafeInteger(conflict.version) ? { version: conflict.version } : {}), status: 'conflict', errorCode: 'change_conflict' });
             current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [change.objectId]: conflicts.get(change.objectId) } };
             store.write(current);
             continue;
@@ -86,6 +92,8 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
         await onUploaded(change, receipt);
         changeQueue.acknowledge([change.operationId]);
         uploaded++;
+        items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'upload',
+          ...(Number.isSafeInteger(receipt.version) ? { version: receipt.version } : {}), status: 'uploaded', errorCode: null });
       }
 
       let cursor = current.changeCursor ?? 0;
@@ -94,6 +102,8 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
         for (const conflict of page.conflicts ?? []) {
           blocked.add(conflict.objectId);
           conflicts.set(conflict.objectId, conflict);
+          items.push({ objectId: conflict.objectId, objectType: conflict.objectType, direction: 'download',
+            status: 'conflict', errorCode: 'change_conflict' });
           current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [conflict.objectId]: conflict } };
         }
         if (conflicts.size) store.write(current);
@@ -103,9 +113,19 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
             ? await applyResolution(resolution, localBranches)
             : localBranches.length && !localBranches.some(change => createHash('sha256').update(JSON.stringify(change.payload)).digest('hex') === resolution.payloadDigest)
               ? 'changed' : await applyChange(resolution);
-          if (result === 'changed') return { uploaded, applied, cursor, pending: resolution };
+          if (result === 'changed') {
+            items.push({ objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
+              ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'pending', errorCode: null });
+            return { uploaded, applied, cursor, pending: resolution, items };
+          }
           if (result === true) applied++;
-          else if (result !== 'branched') return { uploaded, applied, cursor, pending: resolution };
+          else if (result !== 'branched') {
+            items.push({ objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
+              ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'pending', errorCode: null });
+            return { uploaded, applied, cursor, pending: resolution, items };
+          }
+          if (result === true) items.push({ objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
+            ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'applied', errorCode: null });
           if (localBranches.length) changeQueue.acknowledge(localBranches.map(change => change.operationId));
           const nextConflicts = { ...(current.changeConflicts ?? {}) };
           if (result !== 'branched') delete nextConflicts[resolution.objectId];
@@ -113,11 +133,21 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
           store.write(current);
         }
         for (const change of page.changes) {
-          if (blocked.has(change.objectId)) continue;
+          if (blocked.has(change.objectId)) {
+            items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'download',
+              ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'skipped', errorCode: 'change_conflict' });
+            continue;
+          }
           if (change.deviceId !== current.deviceId) {
             const didApply = await applyChange(change);
-            if (didApply !== true) return { uploaded, applied, cursor, pending: change };
+            if (didApply !== true) {
+              items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'download',
+                ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'pending', errorCode: null });
+              return { uploaded, applied, cursor, pending: change, items };
+            }
             applied++;
+            items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'download',
+              ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'applied', errorCode: null });
           }
           await client.acknowledgeChanges(change.sequence);
           cursor = change.sequence;
@@ -132,7 +162,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
         }
         if (!page.hasMore) break;
       }
-      return { uploaded, applied, cursor, conflicts: [...conflicts.values()] };
+      return { uploaded, applied, cursor, conflicts: [...conflicts.values()], items };
     },
 
     async connect({ serverUrl, pairingCode, deviceName }) {
@@ -211,7 +241,15 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
         if (existsSync(pendingFile)) unlinkSync(pendingFile);
         const exported = await withCoreStopped(async () => {
           mkdirSync(tempDir, { recursive: true });
-          const stagingDir = mkdtempSync(join(tempDir, 'coo-sync-snapshot-'));
+          const sourceRoot = resolve(dataDir);
+          const tempRoot = resolve(tempDir);
+          const tempRelativeToSource = relative(sourceRoot, tempRoot);
+          const tempIsInsideSource = tempRelativeToSource === ''
+            || tempRelativeToSource !== '..' && !tempRelativeToSource.startsWith(`..${sep}`)
+              && !isAbsolute(tempRelativeToSource);
+          const stagingRoot = tempIsInsideSource ? dirname(sourceRoot) : tempRoot;
+          mkdirSync(stagingRoot, { recursive: true });
+          const stagingDir = mkdtempSync(join(stagingRoot, 'coo-sync-snapshot-'));
           const archiveFile = join(stagingDir, 'snapshot.coo.gz');
           try {
             const report = writeOfflineSnapshot({ sourceDir: dataDir, archiveFile, stopped: true });

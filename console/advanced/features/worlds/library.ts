@@ -6,6 +6,7 @@ export interface WorldLibraryItem {
   label: string;
   world?: WorldView;
   extension?: ExtensionView;
+  directory?: { name: string; versions: Array<{ version: string }>; installations: Array<{ deviceName: string; version: string; reportedAt: string }> };
 }
 
 /** Installed or removed since the process started, and not running as it is: it waits in its own group. */
@@ -23,7 +24,7 @@ export function extensionForWorld(id: string, extensions: readonly ExtensionView
 }
 
 /** Pending downloads lead the list; every other item retains the server's assembly order. */
-export function worldLibrary(worlds: readonly WorldView[], extensions: readonly ExtensionView[], recent: readonly string[] = []): WorldLibraryItem[] {
+export function worldLibrary(worlds: readonly WorldView[], extensions: readonly ExtensionView[], recent: readonly string[] = [], directory: readonly WorldLibraryItem['directory'][] = []): WorldLibraryItem[] {
   const available = extensions.filter(item => item.kind === 'world' || !item.kind);
   const used = new Set<string>();
   const items: WorldLibraryItem[] = [];
@@ -35,7 +36,11 @@ export function worldLibrary(worlds: readonly WorldView[], extensions: readonly 
     items.push({ key: extension?.name ?? `world:${world.id}`, label: world.label || extension?.metadata?.displayName || world.id, world, extension });
   }
   for (const extension of available) if (!used.has(extension.name)) {
+    used.add(extension.name);
     items.push({ key: extension.name, label: extension.metadata?.displayName || extension.label || extension.worldId || extension.name, extension });
+  }
+  for (const entry of directory) if (entry && !used.has(entry.name) && !items.some(item => item.key === `directory:${entry.name}`)) {
+    items.push({ key: `directory:${entry.name}`, label: entry.name, directory: entry });
   }
   const rank = (item: WorldLibraryItem) => {
     if (!needsRestart(item)) return recent.length + 1;

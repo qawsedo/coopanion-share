@@ -1,20 +1,17 @@
 import type { ConfigGroup } from 'cortico/core/config-schema.ts';
 import type { Language } from 'cortico/core/language.ts';
-import type { WorldSection } from 'cortico/world.ts';
 import { screenWatchText } from './i18n/index.ts';
 
-export const SCREEN_WATCH_ID = 'screen-watch';
-export const SAMPLE_INTERVAL_SEC_RANGE = { min: 1, max: 30 } as const;
-export const BATCH_DURATION_SEC_RANGE = { min: 30, max: 300 } as const;
-export const FRAMES_PER_DISPLAY_RANGE = { min: 1, max: 30 } as const;
+export interface ScreenWatchObservationConfig {
+  enabled: boolean;
+  sampleIntervalSec: number;
+  batchDurationSec: number;
+  framesPerDisplay: number;
+}
 
-export interface ScreenWatchConfigSection extends WorldSection {
-  observation: {
-    enabled: boolean;
-    sampleIntervalSec: number;
-    batchDurationSec: number;
-    framesPerDisplay: number;
-  };
+export interface ScreenWatchConfigSection {
+  enabled: boolean;
+  observation: ScreenWatchObservationConfig;
 }
 
 export const SCREEN_WATCH_DEFAULTS: ScreenWatchConfigSection = {
@@ -27,29 +24,21 @@ export const SCREEN_WATCH_DEFAULTS: ScreenWatchConfigSection = {
   },
 };
 
+const K = 'worlds.screen-watch.observation';
+
 export function screenWatchConfigGroup(language: Language = 'zh'): ConfigGroup {
-  const text = screenWatchText(language);
-  const prefix = `worlds.${SCREEN_WATCH_ID}.observation`;
+  const labels = screenWatchText(language);
   return {
-    id: `world:${SCREEN_WATCH_ID}`,
-    owner: `world:${SCREEN_WATCH_ID}`,
+    id: 'world:screen-watch',
+    owner: 'world:screen-watch',
     schema: {
       type: 'object',
-      title: text.group,
+      title: labels.group,
       properties: {
-        [`${prefix}.enabled`]: { type: 'boolean', title: text.observation, description: text.observationDescription, 'x-hot': true },
-        [`${prefix}.sampleIntervalSec`]: {
-          type: 'integer', title: text.sampleIntervalSec, description: text.sampleIntervalDescription, minimum: SAMPLE_INTERVAL_SEC_RANGE.min,
-          maximum: SAMPLE_INTERVAL_SEC_RANGE.max, 'x-suffix': text.seconds, 'x-hot': true,
-        },
-        [`${prefix}.batchDurationSec`]: {
-          type: 'integer', title: text.batchDurationSec, description: text.batchDurationDescription, minimum: BATCH_DURATION_SEC_RANGE.min,
-          maximum: BATCH_DURATION_SEC_RANGE.max, 'x-suffix': text.seconds, 'x-hot': true,
-        },
-        [`${prefix}.framesPerDisplay`]: {
-          type: 'integer', title: text.framesPerDisplay, description: text.framesPerDisplayDescription, minimum: FRAMES_PER_DISPLAY_RANGE.min,
-          maximum: FRAMES_PER_DISPLAY_RANGE.max, 'x-suffix': text.frames, 'x-hot': true,
-        },
+        [`${K}.enabled`]: { type: 'boolean', title: labels.enabled, description: labels.enabledDescription, 'x-hot': true },
+        [`${K}.sampleIntervalSec`]: { type: 'integer', title: labels.sampleInterval, description: labels.sampleIntervalDescription, minimum: 1, maximum: 30, 'x-hot': true },
+        [`${K}.batchDurationSec`]: { type: 'integer', title: labels.batchDuration, description: labels.batchDurationDescription, minimum: 30, maximum: 300, 'x-hot': true },
+        [`${K}.framesPerDisplay`]: { type: 'integer', title: labels.framesPerDisplay, description: labels.framesPerDisplayDescription, minimum: 1, maximum: 30, 'x-hot': true },
       },
     },
   };

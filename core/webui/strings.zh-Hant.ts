@@ -2,6 +2,7 @@ import type { en } from './strings.ts';
 
 export const S: Partial<typeof en> = {
   title: '鬧鐘',
+  extensionDirectory: '擴充功能目錄',
   desc: 'Coo 設的鬧鐘。在這裡刪除後，Coo 會收到通知。',
   setAt: '設定於',
   daily: '每天',

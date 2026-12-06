@@ -1,5 +1,10 @@
 const EDGES = new Set(['left', 'right', 'top', 'bottom']);
+const ENTRY_EDGE = Object.freeze({ left: 'right', right: 'left', top: 'bottom', bottom: 'top' });
 const EDGE_TOLERANCE = 1;
+
+function entryEdgeForExit(edge) {
+  return ENTRY_EDGE[edge] ?? null;
+}
 
 function sharedInterval(current, next, edge) {
   if (!EDGES.has(edge)) return null;
@@ -48,7 +53,13 @@ function crossingForEdge(displays, currentId, edge, position) {
   const next = neighborForEdge(displays, currentId, edge);
   if (!current || !next) return null;
   const mapped = mapEdgePosition(current, next, edge, position);
-  return mapped === null ? null : { display: next, position: mapped };
+  return mapped === null ? null : { display: next, entryEdge: entryEdgeForExit(edge), position: mapped };
 }
 
-module.exports = { crossingForEdge, mapEdgePosition, neighborForEdge };
+function crossDisplay(displays, currentId, edge, position, moveTo) {
+  const crossing = crossingForEdge(displays, currentId, edge, position);
+  if (!crossing) return null;
+  return { ...crossing, area: moveTo(crossing.display) };
+}
+
+module.exports = { crossingForEdge, crossDisplay, entryEdgeForExit, mapEdgePosition, neighborForEdge };

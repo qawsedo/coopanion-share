@@ -109,6 +109,9 @@ body.desk .floor{display:none}
 /* the frame's window onto the stage: body-host cuts it down to the body's surroundings while the halo is on */
 .figure-layer .figure-clip{position:absolute; inset:0; pointer-events:none}
 .figure-layer iframe{position:absolute; inset:0; width:100%; height:100%; border:0; background:transparent; color-scheme:normal; pointer-events:none}
+.meme-image{position:fixed; z-index:2; left:8px; top:8px; width:0; height:0; object-fit:contain; pointer-events:none; opacity:0; transition:opacity var(--motion-fast) ease}
+.meme-image.visible{opacity:1}
+:where(:root[data-motion="low"]) .meme-image{transition:none}
 
 
 /* activity borrows the speech bubble, but never takes the pointer or competes with dialogue */

@@ -14,6 +14,10 @@ const RECOVERY = Object.freeze({
   runtime: 'rebuildable',
   unclassified: 'unverified',
 });
+const ELECTRON_RUNTIME_ROOTS = new Set(['blob_storage', 'crashpad', 'dictionaries', 'gpupersistentcache',
+  'local storage', 'network', 'partitions', 'shared dictionary', 'pet-window']);
+const ELECTRON_RUNTIME_FILES = new Set(['.updaterid', 'declarative_performance_observer.db',
+  'declarative_performance_observer.db-journal', 'local state', 'lockfile', 'preferences']);
 
 function folded(value) { return value.normalize('NFC').toLowerCase(); }
 
@@ -79,6 +83,7 @@ function createInventory(entries, options = {}) {
       if (candidate === 'home' || candidate === 'home/providers' || /^home\/providers(?:\/|$)/u.test(candidate)) category = 'configuration';
       else if (/^extensions(?:\/|$)/u.test(candidate)) category = 'extensions';
       else if (/(?:^|\/)logs?(?:\/|$)/u.test(candidate)) category = 'logs';
+      else if (ELECTRON_RUNTIME_FILES.has(candidate) || ELECTRON_RUNTIME_ROOTS.has(candidate.split('/')[0])) category = 'runtime';
       else if (/(?:^|\/)(?:cache|code cache|gpucache|shadercache|grshadercache|dawngraphitecache|dawnwebgpucache|tmp|pnpm|\.pnpm-store|node_modules)(?:\/|$)/u.test(candidate)) category = 'runtime';
     }
     return { path: entry.path, kind: entry.kind, bytes: entry.bytes ?? 0, category, recovery: RECOVERY[category] };

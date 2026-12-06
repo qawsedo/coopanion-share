@@ -58,7 +58,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function setup(fetcher: typeof fetch = fetch) {
+async function setup(fetcher: typeof fetch = fetch, tempInsideData = false) {
   const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-desktop-sync-'));
   roots.push(root);
   const dataDir = join(root, 'data');
@@ -95,7 +95,7 @@ async function setup(fetcher: typeof fetch = fetch) {
     dataDir,
     store: createDeviceStore({ filePath: join(dataDir, 'sync-local', 'connection.bin'), safeStorage }),
     changeQueue,
-    tempDir: join(root, 'temp'),
+    tempDir: tempInsideData ? join(dataDir, 'tmp') : join(root, 'temp'),
     fetcher,
     withCoreStopped: async run => { stoppedRuns++; return run(); },
   });
@@ -113,6 +113,14 @@ async function pairingCode(baseUrl: string) {
 }
 
 describe('desktop sync manager', () => {
+  it('stages a snapshot outside the source when the OS temp path is inside the data directory', async () => {
+    const { manager, baseUrl } = await setup(fetch, true);
+    const code = await pairingCode(baseUrl);
+    await manager.connect({ serverUrl: baseUrl, pairingCode: code, deviceName: 'fixture desktop' });
+
+    await expect(manager.publish()).resolves.toMatchObject({ published: true, unchanged: false });
+  });
+
   it('retains an encrypted pending credential when the first device verification is rejected', async () => {
     const fetcher: typeof fetch = async (input, init) => {
       if (String(input).endsWith('/api/v1/snapshots/latest')) {
@@ -339,6 +347,10 @@ describe('desktop sync manager', () => {
     const result = await manager.syncChanges({ applyChange: async change => { received.push(change); return true; } });
 
     expect(result).toMatchObject({ uploaded: 1, applied: 1 });
+    expect(result.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ objectId: 'memory/local', objectType: 'memory', direction: 'upload', version: 1, status: 'uploaded' }),
+      expect.objectContaining({ objectId: 'memory/remote', objectType: 'memory', direction: 'download', version: 1, status: 'applied' }),
+    ]));
     expect(received).toMatchObject([{ objectId: 'memory/remote', payload: { text: 'remote edit' } }]);
     expect(manager.pendingChanges()).toEqual([]);
   });

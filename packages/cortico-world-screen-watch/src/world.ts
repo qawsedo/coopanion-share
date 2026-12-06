@@ -1,201 +1,210 @@
-import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { once } from 'node:events';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Language } from 'cortico/core/language.ts';
-import { screenWatchText } from './i18n/index.ts';
 import type { World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
+import type { Language } from 'cortico/core/language.ts';
 import { nowIso } from 'cortico/core/util.ts';
-import { SCREEN_WATCH_ID, screenWatchConfigGroup, type ScreenWatchConfigSection } from './config.ts';
-import { loadBatchSummary } from './summary.ts';
+import { screenWatchConfigGroup, type ScreenWatchConfigSection, type ScreenWatchObservationConfig } from './config.ts';
+import { screenWatchText } from './i18n/index.ts';
+import { loadScreenWatchSummary, type CompletedBatchRecord } from './summary.ts';
 
-type ObservationConfig = ScreenWatchConfigSection['observation'];
-type SpawnWorker = (outputDir: string, config: ObservationConfig, scriptPath: string) => ChildProcessWithoutNullStreams;
+const SCRIPT_FILE = fileURLToPath(new URL('../host/watch-screens.ps1', import.meta.url));
+const ENV_PROMPT_FILES = {
+  zh: fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url)),
+  en: fileURLToPath(new URL('./ENV_PROMPT.en.md', import.meta.url)),
+} as const;
+
+export interface CaptureLaunch {
+  command: string;
+  args: string[];
+}
 
 export interface ScreenWatchWorldOptions {
   cfg: ScreenWatchConfigSection;
   timezone: string;
-  platform?: NodeJS.Platform;
-  packageDir?: string;
-  runtimeDir?: string;
-  pollIntervalMs?: number;
-  spawnWorker?: SpawnWorker;
+  /** Parent for short lived capture folders. */
+  tempRoot?: string;
+  /** Process launch seam for a fixture worker. */
+  captureCommand?: (scriptFile: string, outputDir: string, settings: ScreenWatchObservationConfig) => CaptureLaunch;
 }
 
-function observationKey(config: ObservationConfig): string {
-  return `${config.sampleIntervalSec}:${config.batchDurationSec}:${config.framesPerDisplay}`;
+function powershellExe(): string {
+  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
 
-function spawnPowerShell(outputDir: string, config: ObservationConfig, scriptPath: string): ChildProcessWithoutNullStreams {
-  return nodeSpawn('powershell.exe', [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath,
-    '-SampleIntervalSec', String(config.sampleIntervalSec),
-    '-BatchDurationSec', String(config.batchDurationSec),
-    '-FramesPerDisplay', String(config.framesPerDisplay),
-    '-OutputDir', outputDir,
-  ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+function defaultCaptureCommand(scriptFile: string, outputDir: string, settings: ScreenWatchObservationConfig): CaptureLaunch {
+  return {
+    command: powershellExe(),
+    args: [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptFile,
+      '-OutputDir', outputDir,
+      '-SampleIntervalSec', String(settings.sampleIntervalSec),
+      '-BatchDurationSec', String(settings.batchDurationSec),
+      '-FramesPerDisplay', String(settings.framesPerDisplay),
+    ],
+  };
+}
+
+function settingsKey(settings: ScreenWatchObservationConfig): string {
+  return `${settings.sampleIntervalSec}/${settings.batchDurationSec}/${settings.framesPerDisplay}`;
+}
+
+function isBatchRecord(value: unknown): value is CompletedBatchRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Partial<CompletedBatchRecord>;
+  return typeof record.startedAt === 'string' && typeof record.endedAt === 'string'
+    && Array.isArray(record.displays)
+    && record.displays.every((display) => display && typeof display.id === 'string' && typeof display.name === 'string'
+      && typeof display.width === 'number' && typeof display.height === 'number'
+      && (display.imagePath === undefined || typeof display.imagePath === 'string')
+      && (display.error === undefined || typeof display.error === 'string'));
 }
 
 export class ScreenWatchWorld implements World {
-  readonly id = SCREEN_WATCH_ID;
-  private readonly rootDir: string;
-  private readonly scriptPath: string;
-  private readonly pollIntervalMs: number;
-  private readonly spawnWorker: SpawnWorker;
+  readonly id = 'screen-watch';
   private host: WorldHost | null = null;
+  private child: ChildProcess | null = null;
   private captureDir: string | null = null;
-  private worker: ChildProcessWithoutNullStreams | null = null;
-  private workerKey = '';
-  private poller: ReturnType<typeof setInterval> | null = null;
-  private queue: Promise<void> = Promise.resolve();
-  private transition: Promise<void> = Promise.resolve();
-  private stopping = false;
+  private stopped = true;
+  private reconciling = false;
+  private restartAfterBatch = false;
+  private currentSettingsKey: string | null = null;
+  private reconcileTimer: NodeJS.Timeout | null = null;
 
-  constructor(private readonly options: ScreenWatchWorldOptions) {
-    this.rootDir = options.runtimeDir ?? tmpdir();
-    this.scriptPath = join(options.packageDir ?? fileURLToPath(new URL('..', import.meta.url)), 'host', 'watch-screens.ps1');
-    this.pollIntervalMs = options.pollIntervalMs ?? 500;
-    this.spawnWorker = options.spawnWorker ?? spawnPowerShell;
+  constructor(private readonly opts: ScreenWatchWorldOptions) {}
+
+  envPromptVars(): Record<string, string> {
+    return {};
   }
 
-  envPromptVars(): null { return null; }
-  tools(): [] { return []; }
+  tools(): [] {
+    return [];
+  }
+
   webUi(language: Language = 'zh'): WorldWebUiDecl {
     const text = screenWatchText(language);
-    const promptFile = language === 'zh' || language === 'zh-Hant' ? 'ENV_PROMPT.md' : 'ENV_PROMPT.en.md';
     return {
       config: [screenWatchConfigGroup(language)],
       promptDocs: [{
         key: 'worlds.screen-watch.envPrompt',
-        title: text.envPromptTitle,
-        description: text.envPromptDescription,
-        path: join(this.options.packageDir ?? fileURLToPath(new URL('..', import.meta.url)), 'src', promptFile),
+        title: text.promptTitle,
+        description: text.promptDescription,
+        path: ENV_PROMPT_FILES[language === 'en' ? 'en' : 'zh'],
         role: 'envPrompt',
       }],
     };
   }
 
   async start(host: WorldHost): Promise<void> {
-    if ((this.options.platform ?? process.platform) !== 'win32' && this.options.cfg.observation.enabled) {
-      throw new Error('Screen watch observation requires Windows');
-    }
     this.host = host;
-    this.stopping = false;
-    this.poller = setInterval(() => this.reconcile(), this.pollIntervalMs);
-    this.poller.unref?.();
-    if (this.options.cfg.observation.enabled) {
-      this.transition = this.startCapture();
-      await this.transition;
-    }
+    this.stopped = false;
+    await this.reconcile();
+    this.reconcileTimer = setInterval(() => { void this.reconcile(); }, 200);
   }
 
   async stop(): Promise<void> {
-    this.stopping = true;
-    if (this.poller) clearInterval(this.poller);
-    this.poller = null;
-    await this.transition;
+    this.stopped = true;
+    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.reconcileTimer = null;
     await this.stopWorker();
-    await this.queue;
-    await this.removeCaptureDirectory();
     this.host = null;
   }
 
-  private reconcile(): void {
-    if (this.stopping || !this.host) return;
-    const enabled = this.options.cfg.observation.enabled;
-    if (enabled && !this.worker) {
-      this.transition = this.transition.then(() => this.startCapture()).catch((error) => this.logError('Could not start screen capture', error));
-    } else if (!enabled && (this.worker || this.captureDir)) {
-      this.transition = this.transition.then(async () => {
+  private async reconcile(): Promise<void> {
+    if (this.reconciling || this.stopped) return;
+    this.reconciling = true;
+    try {
+      const { observation } = this.opts.cfg;
+      const enabled = this.opts.cfg.enabled && observation.enabled;
+      if (!enabled) {
+        this.restartAfterBatch = false;
         await this.stopWorker();
-        await this.queue;
-        await this.removeCaptureDirectory();
-      }).catch((error) => this.logError('Could not stop screen capture', error));
+        return;
+      }
+      if (!this.child) {
+        await this.startWorker(observation);
+        return;
+      }
+      if (this.currentSettingsKey !== settingsKey(observation)) this.restartAfterBatch = true;
+    } finally {
+      this.reconciling = false;
     }
   }
 
-  private async startCapture(): Promise<void> {
-    if (this.stopping || !this.host || !this.options.cfg.observation.enabled || this.worker) return;
-    await mkdir(this.rootDir, { recursive: true });
-    const captureDir = await mkdtemp(join(this.rootDir, 'screen-watch-'));
-    this.captureDir = captureDir;
-    const config = { ...this.options.cfg.observation };
-    this.workerKey = observationKey(config);
-    const worker = this.spawnWorker(captureDir, config, this.scriptPath);
-    this.worker = worker;
-    const lines = createInterface({ input: worker.stdout });
-    lines.on('line', (line) => {
-      if (!line) return;
-      const recordPath = Buffer.from(line, 'base64').toString('utf8');
-      this.queue = this.queue.then(() => this.consumeBatch(recordPath, captureDir)).catch((error) => this.logError('Could not deliver screen activity', error));
-    });
-    worker.stderr.on('data', (chunk: Buffer) => {
-      const message = chunk.toString().trim();
-      if (message) this.host?.log.warn('Screen capture worker reported an error', { message });
-    });
-    worker.once('error', (error) => this.logError('Screen capture worker failed', error));
-    worker.once('close', (code, signal) => {
-      lines.close();
-      if (this.worker === worker) this.worker = null;
-      if (!this.stopping && this.options.cfg.observation.enabled && (code !== 0 || signal)) {
-        this.logError('Screen capture worker exited', { code, signal });
-      }
-    });
-  }
-
-  private async consumeBatch(recordPath: string, root: string): Promise<void> {
-    const resolvedRoot = resolve(root), resolvedRecord = resolve(recordPath);
-    const pathFromRoot = relative(resolvedRoot, resolvedRecord);
-    if (!pathFromRoot || pathFromRoot.startsWith('..') || isAbsolute(pathFromRoot)) {
-      this.host?.log.warn('Ignoring a screen batch outside its capture directory', { recordPath });
+  private async startWorker(settings: ScreenWatchObservationConfig): Promise<void> {
+    if (this.stopped || !this.host) return;
+    const root = this.opts.tempRoot ?? tmpdir();
+    await mkdir(root, { recursive: true });
+    const dir = await mkdtemp(join(root, 'screen-watch-'));
+    if (this.stopped || !this.host) {
+      await rm(dir, { recursive: true, force: true });
       return;
     }
-    try {
-      if (this.options.cfg.observation.enabled && !this.stopping) {
-        const summary = await loadBatchSummary(resolvedRecord);
-        await this.host?.pushEvent({
-          type: 'screen-watch.activity',
-          source: SCREEN_WATCH_ID,
-          senderKey: SCREEN_WATCH_ID,
-          ts: nowIso(this.options.timezone),
-          text: summary.text,
-          blobs: summary.blobs,
-        }, { trigger: 'flush' });
+    this.captureDir = dir;
+    this.currentSettingsKey = settingsKey(settings);
+    this.restartAfterBatch = false;
+    const launch = (this.opts.captureCommand ?? defaultCaptureCommand)(SCRIPT_FILE, dir, settings);
+    const child = spawn(launch.command, launch.args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    this.child = child;
+    const lines = createInterface({ input: child.stdout! });
+    lines.on('line', (line) => {
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch (error) {
+        this.host?.log.warn('screen-watch worker emitted invalid JSON', { err: error });
+        return;
       }
-    } finally {
-      await rm(dirname(resolvedRecord), { recursive: true, force: true });
-    }
+      if (!isBatchRecord(parsed)) {
+        this.host?.log.warn('screen-watch worker emitted an invalid batch record');
+        return;
+      }
+      void this.deliverBatch(parsed, child).catch((error) => {
+        this.host?.log.warn('screen-watch batch delivery failed', { err: error });
+      });
+    });
+    child.stderr?.on('data', (chunk: Buffer) => this.host?.log.warn('screen-watch capture worker', { text: chunk.toString().trim() }));
+    child.once('error', (error) => this.host?.log.warn('screen-watch capture worker failed to start', { err: error }));
+    child.once('close', () => {
+      lines.close();
+      if (this.child !== child) return;
+      this.child = null;
+      this.currentSettingsKey = null;
+      const oldDir = this.captureDir;
+      this.captureDir = null;
+      if (oldDir) void rm(oldDir, { recursive: true, force: true });
+    });
+  }
 
-    const nextKey = observationKey(this.options.cfg.observation);
-    if (!this.stopping && this.options.cfg.observation.enabled && nextKey !== this.workerKey) {
+  private async deliverBatch(batch: CompletedBatchRecord, child: ChildProcess): Promise<void> {
+    if (this.stopped || !this.host || this.child !== child) return;
+    const summary = await loadScreenWatchSummary(batch);
+    await Promise.all(batch.displays.flatMap((display) => display.imagePath ? [rm(display.imagePath, { force: true })] : []));
+    if (this.stopped || !this.host || this.child !== child || summary.blobs.length === 0) return;
+    await this.host.pushEvent({
+      type: 'screen-watch.activity',
+      source: this.id,
+      senderKey: this.id,
+      ts: nowIso(this.opts.timezone),
+      text: summary.text,
+      blobs: summary.blobs,
+    }, { trigger: 'flush' });
+    if (this.restartAfterBatch) {
+      const settings = { ...this.opts.cfg.observation };
       await this.stopWorker();
-      await this.removeCaptureDirectory();
-      await this.startCapture();
+      if (this.opts.cfg.enabled && settings.enabled) await this.startWorker(settings);
     }
   }
 
   private async stopWorker(): Promise<void> {
-    const worker = this.worker;
-    this.worker = null;
-    if (!worker) return;
-    if (worker.exitCode === null && worker.signalCode === null) {
-      const exited = once(worker, 'close').catch(() => undefined);
-      worker.kill();
-      await Promise.race([exited, new Promise((resolveDelay) => setTimeout(resolveDelay, 3000))]);
-    }
-  }
-
-  private async removeCaptureDirectory(): Promise<void> {
+    const child = this.child;
     const dir = this.captureDir;
+    this.child = null;
     this.captureDir = null;
-    this.workerKey = '';
+    this.currentSettingsKey = null;
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
     if (dir) await rm(dir, { recursive: true, force: true });
-  }
-
-  private logError(message: string, error: unknown): void {
-    this.host?.log.error(message, error);
   }
 }

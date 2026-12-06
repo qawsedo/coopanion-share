@@ -81,6 +81,7 @@ class CoreHost extends EventEmitter {
     this.unexpectedExit = null;
     /** core.log while a child writes to it. */
     this.log = null;
+    this.logClosed = Promise.resolve();
     this.state = 'stopped';
   }
 
@@ -92,6 +93,7 @@ class CoreHost extends EventEmitter {
     if (existsSync(logFile) && statSync(logFile).size > LOG_ROTATE_BYTES) renameSync(logFile, join(this.opts.logDir, 'core.old.log'));
     const log = createWriteStream(logFile, { flags: 'a' });
     this.log = log;
+    this.logClosed = new Promise((resolve) => log.once('close', resolve));
     log.write(`\n===== ${new Date().toISOString()} start =====\n${proxySource(this.opts.env)}\n`);
     const child = fork(join(this.opts.appRoot, 'core', 'boot.ts'), [], {
       cwd: this.opts.appRoot,
@@ -260,7 +262,11 @@ class CoreHost extends EventEmitter {
   async stop(graceMs = 35_000, extensionsMs = EXTENSIONS_WAIT_MS) {
     this.stopping = true;
     const child = this.child;
-    if (!child) return;
+    if (!child) {
+      if (this.log && !this.log.writableEnded) this.log.end();
+      await this.logClosed;
+      return;
+    }
     const exited = new Promise((r) => child.once('exit', r));
     const within = (ms, waitForExtensions = false) => {
       let timer;
@@ -282,10 +288,10 @@ class CoreHost extends EventEmitter {
     };
     const stopping = within(graceMs, true);
     try { child.send({ type: 'companion:shutdown' }); } catch { /* channel already closed */ }
-    if (await stopping) return;
+    if (await stopping) { await this.logClosed; return; }
     // Core treats SIGTERM as another shutdown request and ignores it once shutdown is under way.
     child.kill('SIGKILL');
-    if (await within(5000)) return;
+    if (await within(5000)) { await this.logClosed; return; }
     if (this.child === child) {
       this.child = null;
       this.port = null;

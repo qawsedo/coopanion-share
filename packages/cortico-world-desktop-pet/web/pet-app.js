@@ -27,6 +27,7 @@ import { cssMs, growFrom } from './motion-frames.js';
 import { showHide } from './show-hide.js';
 import { motionLevel, setMotionChoice, watchMotion } from './motion-level.js';
 import { mountHints, tipOf, tipWithoutNote } from './hints.js';
+import { placeMemeAndBubble } from './meme-layout.js';
 
 const $ = (s) => document.querySelector(s);
 const host = window.petHost || null;
@@ -35,7 +36,9 @@ document.body.classList.add(host ? 'desk' : 'tab');
 
 const stage = $('#stage');
 const bubble = $('#bubble'), menu = $('#menu');
+const memeImage = $('#memeImage');
 const tools = $('#tools'), wheel = $('#wheel');
+let memeId = null, memeTimer = null;
 // Coo's drawing classes for the look wheel's pictures; the bubbles and buttons take their colours from Coo's palette
 // another pack's body sets the theme color instead (accentStyle, after skinStyle so it wins)
 const cooStyle = document.createElement('style'), skinStyle = document.createElement('style'), accentStyle = document.createElement('style');
@@ -149,6 +152,7 @@ function connect() {
   ws.onmessage = (e) => { try { onOrder(JSON.parse(e.data)); } catch (err) { console.error(err); } };
   ws.onclose = (e) => {
     ws = null;
+    clearMeme(memeId, false);
     stopMic();
     talkKeyDown = false;
     // a key let go of while the World was away never reports its release
@@ -486,6 +490,41 @@ async function switchLanguage(code) {
   refreshButtons();
 }
 
+function clearMeme(id = memeId, notify = true) {
+  if (id !== memeId || memeId === null) return;
+  clearTimeout(memeTimer);
+  memeTimer = null;
+  memeId = null;
+  memeImage.classList.remove('visible');
+  memeImage.hidden = true;
+  memeImage.removeAttribute('src');
+  if (notify) send({ t: 'meme-cleared', id });
+}
+
+function showMeme(message) {
+  if (typeof message.id !== 'string' || typeof message.imageUrl !== 'string') return;
+  clearMeme();
+  const id = message.id;
+  memeId = id;
+  memeImage.hidden = false;
+  memeImage.classList.remove('visible');
+  memeImage.onload = () => {
+    if (memeId !== id) return;
+    memeImage.classList.add('visible');
+    layout();
+    if (memeId !== id) return;
+    send({ t: 'meme-shown', id, ok: true });
+    clearTimeout(memeTimer);
+    memeTimer = setTimeout(() => clearMeme(id), Math.max(0, Number(message.displayMs) || 4000));
+  };
+  memeImage.onerror = () => {
+    if (memeId !== id) return;
+    send({ t: 'meme-shown', id, ok: false });
+    clearMeme(id);
+  };
+  memeImage.src = message.imageUrl;
+}
+
 function onOrder(m) {
   switch (m.t) {
     case 'init': restorePosition(m.startX, m.startY); applyPrefs(m); if (!host) announcePainted(); break;
@@ -510,6 +549,8 @@ function onOrder(m) {
     case 'said': if (prefs.saidBubbles) addLine('chat', typeof m.text === 'string' ? m.text : '', false, { images: Number(m.images) || 0, cursor: m.cursor ?? null }); break;
     case 'said-withdrawn': withdrawLine(m.cursor); break;
     case 'status': setStatus(m.status); break;
+    case 'meme-show': showMeme(m); break;
+    case 'meme-clear': clearMeme(m.id); break;
     case 'dialog': queue.push({ kind: 'dialog', id: m.id, d: m }); holdRoam(20); break;
     case 'dialog-update': updateDialog(m); break;
     case 'dialog-close': endDialog(m.id); break;
@@ -532,10 +573,15 @@ async function crossDisplayEdge(d) {
   document.body.style.opacity = '0';
   try {
     for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
-    const to = await host.crossEdge(d.edge, d.position).catch(() => null);
-    if (!to) { body?.resumeRoaming?.(); return; }
+    let to;
+    try { to = await host.crossEdge(d.edge, d.position); }
+    catch { body?.resumeRoaming?.(); return; }
+    if (!to) {
+      if (!body?.turnInAtEdge?.(d.edge, d.position, d.run === true)) body?.resumeRoaming?.();
+      return;
+    }
     await settleSize(to);
-    if (!body?.continueAcrossEdge?.(d.edge, to.position, d.run === true)) body?.resumeRoaming?.();
+    if (!body?.continueAcrossEdge?.(to.entryEdge, to.position, d.run === true)) body?.resumeRoaming?.();
   } finally {
     document.body.style.opacity = '';
     crossingDisplay = false;
@@ -2943,6 +2989,44 @@ function layout(dt = 0) {
   // choice cards and a World's confirmation keep their bubble where it was; its tail follows Coo along the bottom edge
   if (!bubble.hidden && item?.pinX !== undefined) sayBox = placeTalk(item, a);
   else if (!bubble.hidden) sayBox = place(bubble, a, 18 * prefs.bubbleSize);
+  if (memeId !== null && memeImage.naturalWidth > 0 && memeImage.naturalHeight > 0) {
+    const fixedRect = sayBox && item?.pinX !== undefined
+      ? { left: sayBox.left, top: sayBox.top, width: sayBox.bw, height: sayBox.bh }
+      : undefined;
+    const placed = placeMemeAndBubble({
+      head: l.head ?? a,
+      facing: l.facing,
+      image: { width: memeImage.naturalWidth, height: memeImage.naturalHeight },
+      bubble: {
+        width: sayBox?.bw ?? 1,
+        height: sayBox?.bh ?? 1,
+        extraUp: sayBox ? 18 * prefs.bubbleSize : 0,
+        anchor: a,
+        ...(fixedRect ? { fixedRect } : {}),
+      },
+      obstacles: lines.filter((line) => !line.el.hidden && !line.el.classList.contains('fading'))
+        .map((line) => line.el.getBoundingClientRect())
+        .map((rect) => ({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })),
+      viewport: { width: innerWidth, height: innerHeight },
+    });
+    if (!placed) {
+      send({ t: 'meme-shown', id: memeId, ok: false });
+      clearMeme(memeId);
+    } else {
+      Object.assign(memeImage.style, {
+        left: f(placed.image.left) + 'px',
+        top: f(placed.image.top) + 'px',
+        width: f(placed.image.width) + 'px',
+        height: f(placed.image.height) + 'px',
+      });
+      if (sayBox && !fixedRect) {
+        bubble.style.left = f(placed.bubble.left) + 'px';
+        bubble.style.top = f(placed.bubble.top) + 'px';
+        bubble.style.bottom = 'auto';
+        bubble.style.setProperty('--tail', f(tailAt(sayBox.bw, a.x - placed.bubble.left, prefs.bubbleSize)) + 'px');
+      }
+    }
+  }
   placeLines(a, sayBox, dt);
 }
 
@@ -3131,5 +3215,6 @@ function frame(steps, now, last) {
   return { fps: full ? prefs.frameRate : drawn ? RESTING_FPS : HIDDEN_FPS, refresh: full };
 }
 addEventListener('pagehide', reportPosition);
+addEventListener('pagehide', () => clearMeme(memeId));
 // drawn frames stop while the window is hidden or occluded, which `rendering()` reads
 runFrames(frame, { refreshed: () => { if (windowShown) lastFrameAt = performance.now(); } });

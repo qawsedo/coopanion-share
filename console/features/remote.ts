@@ -59,14 +59,32 @@ async function mount({ root, signal }: PageContext): Promise<void> {
   };
   const render = () => {
     content.replaceChildren();
+    const overview = root.ownerDocument.createElement('section'); overview.className = 'remote-overview';
+    const onlineCount = devices.filter(device => device.online && !device.revokedAt).length;
+    const metrics: Array<[string, string]> = [
+      [S.devices, `${onlineCount} ${S.online} · ${devices.length - onlineCount} ${S.offline}`],
+      [S.pending, String(requests.filter(request => request.status === 'pending').length)],
+      [S.grants, String(grants.length)],
+    ];
+    for (const [label, value] of metrics) {
+      const card = root.ownerDocument.createElement('div'); card.className = 'remote-metric';
+      const name = root.ownerDocument.createElement('span'); name.textContent = label;
+      const detail = root.ownerDocument.createElement('strong'); detail.textContent = value;
+      card.append(name, detail); overview.append(card);
+    }
     const deviceSection = root.ownerDocument.createElement('section'); title(deviceSection, S.devices);
     const deviceTable = root.ownerDocument.createElement('table'); deviceTable.className = 'remote-table';
+    const deviceHead = root.ownerDocument.createElement('thead');
+    const deviceHeader = root.ownerDocument.createElement('tr');
+    for (const value of [S.device, S.status, S.lastSeen]) { const cell = root.ownerDocument.createElement('th'); cell.textContent = value; deviceHeader.append(cell); }
+    deviceHead.append(deviceHeader); deviceTable.append(deviceHead);
     for (const device of devices) {
       const row = root.ownerDocument.createElement('tr');
       for (const value of [device.label, device.online ? S.online : S.offline, dateText(device.lastSeenAt)]) { const cell = root.ownerDocument.createElement('td'); cell.textContent = value; row.append(cell); }
       deviceTable.append(row);
     }
-    deviceSection.append(deviceTable);
+    const deviceScroll = root.ownerDocument.createElement('div'); deviceScroll.className = 'remote-section-scroll';
+    deviceScroll.append(deviceTable); deviceSection.append(deviceScroll);
     const requestSection = root.ownerDocument.createElement('section'); title(requestSection, S.request);
     const form = root.ownerDocument.createElement('form'); form.className = 'remote-form';
     const target = root.ownerDocument.createElement('select');
@@ -109,13 +127,18 @@ async function mount({ root, signal }: PageContext): Promise<void> {
     if (!grants.length) { const empty = root.ownerDocument.createElement('p'); empty.textContent = S.empty; grantSection.append(empty); }
     const auditSection = root.ownerDocument.createElement('section'); title(auditSection, S.audit);
     const auditTable = root.ownerDocument.createElement('table'); auditTable.className = 'remote-table';
+    const auditHead = root.ownerDocument.createElement('thead');
+    const auditHeader = root.ownerDocument.createElement('tr');
+    for (const value of [S.time, S.device, S.action, S.detail]) { const cell = root.ownerDocument.createElement('th'); cell.textContent = value; auditHeader.append(cell); }
+    auditHead.append(auditHeader); auditTable.append(auditHead);
     for (const event of events) {
       const row = root.ownerDocument.createElement('tr');
       for (const value of [dateText(event.createdAt), event.deviceName ?? '—', event.action, event.summary ?? '']) { const cell = root.ownerDocument.createElement('td'); cell.textContent = value; row.append(cell); }
       auditTable.append(row);
     }
-    auditSection.append(auditTable);
-    content.append(deviceSection, requestSection, grantSection, auditSection);
+    const auditScroll = root.ownerDocument.createElement('div'); auditScroll.className = 'remote-section-scroll';
+    auditScroll.append(auditTable); auditSection.append(auditScroll);
+    content.append(overview, deviceSection, requestSection, grantSection, auditSection);
   };
 
   try { await load(); status.textContent = ''; }
