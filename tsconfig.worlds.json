@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "noEmit": true, "types": ["node"] },
+  "compilerOptions": { "noEmit": true, "types": ["node"], "lib": ["ES2022", "DOM", "DOM.Iterable"] },
   "include": [
     "packages/cortico-world-desktop-pet/src/**/*.ts",
     "packages/cortico-world-desktop-pet/tests/**/*.ts",
