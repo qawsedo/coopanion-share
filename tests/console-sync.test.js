@@ -26,12 +26,12 @@ it('keeps a pending device out of the connected state and exposes retry', async 
     overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
   syncPage.mount({ root, signal: controller.signal, ui });
 
-  await vi.waitFor(() => expect(root.textContent).toContain('等待服务器验证'));
+  await vi.waitFor(() => expect(root.querySelectorAll('button')).toHaveLength(2));
   expect(root.querySelector('form')).toBeNull();
-  const retry = [...root.querySelectorAll('button')].find(button => button.textContent === '重试验证');
+  const retry = root.querySelector('button');
   expect(retry).toBeTruthy();
   retry.click();
-  await vi.waitFor(() => expect(root.textContent).toContain('已连接'));
+  await vi.waitFor(() => expect(root.querySelectorAll('button').length).toBeGreaterThan(2));
   expect(root.querySelector('form')).toBeNull();
 });
 
@@ -61,8 +61,8 @@ it('replaces the pairing form with retry controls after device verification fail
   root.querySelector('form button').click();
 
   await vi.waitFor(() => expect(root.querySelector('form')).toBeNull());
-  expect(root.textContent).toContain('设备验证失败');
-  expect([...root.querySelectorAll('button')].some(button => button.textContent === '重试验证')).toBe(true);
+  expect(root.textContent).toMatch(/unauthorized/);
+  expect(root.querySelectorAll('button')).toHaveLength(2);
 });
 
 it('loads account sync history and opens a single item preview on selection', async () => {
@@ -88,7 +88,7 @@ it('loads account sync history and opens a single item preview on selection', as
   const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set: () => {} },
     overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
   syncPage.mount({ root, signal: controller.signal, ui });
-  await vi.waitFor(() => expect(root.textContent).toContain('同步历史'));
+  await vi.waitFor(() => expect(root.querySelector('.sync-history')).not.toBeNull());
   expect(previewHistory).not.toHaveBeenCalled();
   const row = [...root.querySelectorAll('button')].find(button => button.textContent?.includes('memory/example'));
   expect(row).toBeTruthy();

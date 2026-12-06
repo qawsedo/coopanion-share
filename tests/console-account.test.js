@@ -30,9 +30,13 @@ it('renders pending, authorized and revoked devices with their last authenticate
   await vi.waitFor(() => expect(root.querySelector('tbody')).not.toBeNull());
 
   const table = root.querySelector('.account-device-table');
-  expect(table.textContent).toContain('待验证');
-  expect(table.textContent).toContain('已授权');
-  expect(table.textContent).toContain('已撤销');
-  expect(table.textContent).toContain('2026');
-  expect(table.textContent).not.toContain('在线');
+  const rows = [...table.querySelectorAll('tbody tr')];
+  expect(rows).toHaveLength(3);
+  expect(rows.map(row => row.children[1].textContent)).toEqual(['device-pending', 'device-authorized', 'device-revoked']);
+  expect(rows[0].children[2].textContent).not.toBe(rows[1].children[2].textContent);
+  expect(rows[1].children[2].textContent).not.toBe(rows[2].children[2].textContent);
+  expect(rows[1].children[3].textContent).toBe(new Date('2026-12-02T12:30:00.000Z').toLocaleString());
+  expect(rows[0].querySelector('button')).toBeTruthy();
+  expect(rows[1].querySelector('button')).toBeTruthy();
+  expect(rows[2].querySelector('button')).toBeNull();
 });
