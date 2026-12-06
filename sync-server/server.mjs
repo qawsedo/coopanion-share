@@ -297,7 +297,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     if (!token) return false;
     const actual = createHash('sha256').update(token).digest();
     return actual.length === expectedCoreServiceToken.length && timingSafeEqual(actual, expectedCoreServiceToken);
-  };  };
+  };
   const server = createServer(async (req, res) => {
     const requestedId = String(req.headers['x-request-id'] ?? '');
     const requestId = REQUEST_ID.test(requestedId) ? requestedId : randomUUID();
