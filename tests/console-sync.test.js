@@ -1,7 +1,10 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { syncPage } from '../console/features/sync.ts';
 import { createConsoleUi } from '../console/base/ui/index.ts';
+
+vi.hoisted(() => { vi.stubGlobal('navigator', { language: 'zh-CN' }); });
+afterAll(() => { vi.unstubAllGlobals(); });
 
 const windows = [];
 afterEach(() => {
