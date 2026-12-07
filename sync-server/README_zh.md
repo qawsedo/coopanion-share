@@ -1,9 +1,13 @@
-<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, core/companion.ts, core/notice.ts, console/advanced/features/worlds/index.ts. -->
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/batches.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, core/companion.ts, core/notice.ts, console/advanced/features/worlds/index.ts. -->
 # Coopanion 个人同步服务
 
 已连接桌面端通过 `GET /api/v1/capabilities` 查询能力。批次协议 2 每次最多记录 50,000 项结果，每页最多 200 项且内容不可修改。`POST /api/v1/batches` 开始批次，`PUT /api/v1/batches/:id/pages/:page` 接收经 SHA-256 校验的结果页，`POST /api/v1/batches/:id/finish` 检查页号连续性并计算结果数量。相同请求可重复提交；同页内容不一致返回 `409 batch_page_reused`，结束时缺页返回 `409 batch_incomplete`。
 
 设备通过 `GET /api/v1/batches` 读取批次摘要，通过 `GET /api/v1/batches/:id/items` 分页读取明细。浏览器会话使用对应的 `/api/v1/auth/data/batches` 路由。读取按账户隔离，只有原始设备可写入批次。旧 `/history` 与 `/history/events` 保留原有契约。批次记录保存上报的操作结果，不能据此认定其他设备已经应用数据。
+
+`GET /api/v1/history?protocolVersion=2` 与 `/api/v1/auth/data/history?protocolVersion=2` 返回 `{ protocolVersion: 2, batches, cursor, hasMore }`。摘要支持历史筛选条件，`limit` 为 1–100。每个批次的完整明细继续通过对应的 `/batches/:id/items` 路由读取，每页最多 200 项。省略 `protocolVersion=2` 时保留旧事件响应。
+
+预览与下载接口接受 `{ kind: 'batch-item', batchId, itemId }`。服务端先校验账户保存的明细，再读取对应对象类型的确切版本；下载记录可以引用另一台设备上传的版本。Memory、对话、共享配置与扩展数据在状态为 `uploaded` 或 `applied` 且具有确切版本时可读取内容。旧格式 Memory 与扩展文件在预览脱敏前解码，下载返回原始文件字节。显式传入 `reveal: true` 或下载时，访问审计记录批次与明细引用。引用不存在或属于其他账户时返回 `404`；扩展包、作用域、清单、待处理结果与不支持的文件对象格式返回 `415 batch_item_content_unsupported`。旧格式二进制文件需下载查看。
 
 服务提供账户登录、设备连接、服务器 Core 网页控制台、加密快照和追加式共享变更日志。网页对话与模型配置保存在服务器 Core 的数据目录；已连接的桌面端同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据。扩展包按不可变版本保存并分发到已连接设备；扩展是否启用由每台设备本地决定。
 

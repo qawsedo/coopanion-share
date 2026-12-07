@@ -30,6 +30,8 @@ const DEVICE_ID = /^[0-9a-f-]{36}$/i;
 const SESSION_MS = 8 * 60 * 60 * 1000;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const HISTORY_EVENT_ID = /^[A-Za-z0-9:._-]{1,128}$/u;
+const validBatchReference = value => REQUEST_ID.test(value.batchId ?? '') && typeof value.itemId === 'string'
+  && value.itemId.length > 0 && Buffer.byteLength(value.itemId) <= 128 && !/[\u0000-\u001f\u007f]/u.test(value.itemId);
 const isSyncApiRoute = path => path === '/api/v1/changes' || path === '/api/v1/changes/ack'
   || path === '/api/v1/capabilities' || path === '/api/v1/batches' || path.startsWith('/api/v1/batches/')
   || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
@@ -295,6 +297,52 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     })();
     return { revision, entry, bytes, text };
   };
+  const batchItemForAccount = (accountId, reference, download = false) => {
+    const item = batches.readItem({ accountId, batchId: reference.batchId, itemId: reference.itemId });
+    if (!item) return { status: 404, error: 'batch_item_not_found' };
+    if (!['memory', 'conversation', 'shared-config', 'extension-data'].includes(item.objectType)
+      || !['uploaded', 'applied'].includes(item.status) || !Number.isSafeInteger(item.version) || item.version < 1) {
+      return { status: 415, error: 'batch_item_content_unsupported' };
+    }
+    const payload = store.readBatchChangePayload(accountId, item);
+    if (payload === null) return { status: 404, error: 'batch_item_not_found' };
+    let content = payload;
+    let bytes = Buffer.from(JSON.stringify(payload));
+    if (['memory', 'extension-data'].includes(item.objectType)) {
+      if (payload.kind !== 'file' || typeof payload.contentBase64 !== 'string') {
+        return { status: 415, error: 'batch_item_content_unsupported' };
+      }
+      bytes = Buffer.from(payload.contentBase64, 'base64');
+      if (!download) {
+        try {
+          if (bytes.includes(0)) return { status: 415, error: 'binary_entry_requires_download' };
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          try { content = JSON.parse(text); } catch { content = text; }
+        } catch { return { status: 415, error: 'binary_entry_requires_download' }; }
+      }
+    }
+    return { content, bytes };
+  };
+  const batchHistoryPage = (accountId, url) => {
+    const filters = Object.fromEntries(['cursor', 'deviceId', 'kind', 'status', 'objectType', 'direction', 'itemStatus', 'from', 'to', 'keyword']
+      .map(key => [key, url.searchParams.get(key) || null]));
+    const rawLimit = url.searchParams.get('limit') ?? '100';
+    filters.limit = Number(rawLimit);
+    if (!/^[1-9][0-9]*$/u.test(rawLimit) || filters.limit > 100
+      || filters.deviceId && !DEVICE_ID.test(filters.deviceId)
+      || filters.kind && !['incremental', 'snapshot-publish', 'snapshot-restore'].includes(filters.kind)
+      || filters.status && !['running', 'success', 'partial', 'conflict', 'failed'].includes(filters.status)
+      || filters.objectType && !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot',
+        'extension-package', 'extension-inventory', 'extension-scope'].includes(filters.objectType)
+      || filters.direction && !['upload', 'download'].includes(filters.direction)
+      || filters.itemStatus && !['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending'].includes(filters.itemStatus)
+      || filters.from && !Number.isFinite(Date.parse(filters.from)) || filters.to && !Number.isFinite(Date.parse(filters.to))
+      || filters.from && filters.to && Date.parse(filters.from) > Date.parse(filters.to)
+      || filters.keyword && Buffer.byteLength(filters.keyword) > 200) {
+      throw Object.assign(new Error('invalid_history_query'), { status: 400, code: 'invalid_history_query' });
+    }
+    return { protocolVersion: 2, ...batches.listBatches({ accountId, filters }) };
+  };
   const coreServiceAuthorized = req => {
     if (!expectedCoreServiceToken) return false;
     const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/u.exec(String(req.headers.authorization ?? ''))?.[1];
@@ -311,6 +359,14 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       const url = new URL(req.url ?? '/', 'http://sync.local');
       const path = url.pathname;
       if (req.method === 'GET' && path === '/healthz') return respond(res, 200, { ok: true });
+      if (req.method === 'GET' && ['/api/v1/history', '/api/v1/auth/data/history'].includes(path)
+        && url.searchParams.get('protocolVersion') === '2') {
+        const accountRead = path.startsWith('/api/v1/auth/');
+        const identity = accountRead ? admin(req, res) : store.authenticateDevice(bearer(req) ?? '');
+        if (!identity) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
+        try { return respond(res, 200, batchHistoryPage(identity.accountId, url)); }
+        catch (error) { if (error.status === 400) return respond(res, 400, { error: error.code }); throw error; }
+      }
       const batchRoute = /^\/api\/v1\/(auth\/data\/)?batches(?:\/([0-9a-f-]{36})\/(items|finish|pages\/([0-9]+)))?$/u.exec(path);
       if (path === '/api/v1/capabilities' || batchRoute) {
         const accountRead = Boolean(batchRoute?.[1]);
@@ -835,7 +891,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let content;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(device.accountId, body);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          content = selected.content;
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
@@ -867,7 +928,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let digest;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(device.accountId, body, true);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          bytes = selected.bytes; digest = createHash('sha256').update(bytes).digest('hex');
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
@@ -899,7 +965,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let content;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(session.accountId, body);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          content = selected.content;
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
@@ -931,7 +1002,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let digest;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(session.accountId, body, true);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          bytes = selected.bytes; digest = createHash('sha256').update(bytes).digest('hex');
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });

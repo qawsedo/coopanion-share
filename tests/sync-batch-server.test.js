@@ -28,7 +28,7 @@ it('advertises batch capabilities only to an authenticated client', async () => 
   } finally { await f.close(); }
 });
 
-it('persists 501 items across pages, retries and account reads', async () => {
+it('persists 501 items across pages, retries, server restarts and account reads', async () => {
   const f = await createSyncFixture();
   try {
     const batch = start();
@@ -50,6 +50,7 @@ it('persists 501 items across pages, retries and account reads', async () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ batch: { itemCount: 501, status: 'success', counts: { uploaded: 501 } } });
     expect((await request(f, `${base}/finish`, 'POST', finish)).status).toBe(200);
+    await f.restart();
     const read = async (account = false) => {
       const received = []; let cursor = null;
       do {

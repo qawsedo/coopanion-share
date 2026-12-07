@@ -100,11 +100,33 @@ export function createBatchRepository({ db }) {
       return { batch: summary(batch), items: rows.slice(0, limit).map(row => JSON.parse(row.item_json)), hasMore,
         cursor: hasMore ? encodeCursor({ batchId, offset: offset + limit }) : null };
     },
+    readItem({ accountId, batchId, itemId }) {
+      const row = db.prepare(`SELECT i.item_json FROM sync_batch_items i
+        JOIN sync_batches b ON b.batch_id = i.batch_id
+        WHERE b.account_id = ? AND b.batch_id = ? AND i.item_id = ?`).get(accountId, batchId, itemId);
+      return row ? JSON.parse(row.item_json) : null;
+    },
     listBatches({ accountId, filters = {} }) {
       const after = decodeCursor(filters.cursor);
       if (after && (typeof after.startedAt !== 'string' || typeof after.batchId !== 'string')) fail(400, 'invalid_batch_cursor');
       const clauses = ['account_id = ?']; const args = [accountId];
       if (filters.deviceId) { clauses.push('device_id = ?'); args.push(filters.deviceId); }
+      if (filters.kind) { clauses.push("json_extract(start_json, '$.kind') = ?"); args.push(filters.kind); }
+      if (filters.status) { clauses.push('status = ?'); args.push(filters.status); }
+      if (filters.from) { clauses.push('started_at >= ?'); args.push(new Date(filters.from).toISOString()); }
+      if (filters.to) { clauses.push('started_at <= ?'); args.push(new Date(filters.to).toISOString()); }
+      const itemClauses = [];
+      for (const field of ['objectType', 'direction', 'itemStatus']) {
+        if (filters[field]) {
+          itemClauses.push(`json_extract(i.item_json, '$.${field === 'itemStatus' ? 'status' : field}') = ?`);
+          args.push(filters[field]);
+        }
+      }
+      if (filters.keyword) {
+        itemClauses.push("(instr(lower(json_extract(i.item_json, '$.objectId')), lower(?)) > 0 OR instr(lower(json_extract(i.item_json, '$.path')), lower(?)) > 0)");
+        args.push(filters.keyword, filters.keyword);
+      }
+      if (itemClauses.length) clauses.push(`EXISTS (SELECT 1 FROM sync_batch_items i WHERE i.batch_id = sync_batches.batch_id AND ${itemClauses.join(' AND ')})`);
       if (after) { clauses.push('(started_at < ? OR (started_at = ? AND batch_id < ?))'); args.push(after.startedAt, after.startedAt, after.batchId); }
       const limit = filters.limit ?? 100;
       const rows = db.prepare(`SELECT * FROM sync_batches WHERE ${clauses.join(' AND ')} ORDER BY started_at DESC,batch_id DESC LIMIT ?`).all(...args, limit + 1);
