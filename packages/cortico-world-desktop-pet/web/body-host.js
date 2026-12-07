@@ -182,6 +182,14 @@ export function loadBody({ layer, pack, start, theme, bounds, onEvent, onSound, 
     const touches = touchGate();
     const waits = new Map();
     const post = (m) => { if (!gone) frame.contentWindow?.postMessage(m, '*'); };
+    const continueEdge = (t, edge, position, run) => {
+      if (gone) return Promise.resolve(false);
+      const s = ++seq;
+      return new Promise((done) => {
+        waits.set(s, done);
+        post({ t, edge, position, run, seq: s });
+      });
+    };
     const timer = setTimeout(() => fail(new Error(t('figure.notReady', { seconds: READY_MS / 1000 }))), READY_MS);
 
     function close() {
@@ -190,7 +198,7 @@ export function loadBody({ layer, pack, start, theme, bounds, onEvent, onSound, 
       clearTimeout(timer);
       removeEventListener('message', onMessage);
       clip.remove();
-      for (const done of waits.values()) done();
+      for (const done of waits.values()) done(false);
       waits.clear();
     }
     function fail(err) {
@@ -220,6 +228,10 @@ export function loadBody({ layer, pack, start, theme, bounds, onEvent, onSound, 
       /** The windows (`{ ledges, windows }` in stage pixels, or null), passed on only when the pack asked for them. */
       setWindows(desk) { if (body.needsWindows) post({ t: 'windows', ledges: desk?.ledges ?? null, windows: desk?.windows ?? null }); },
       stopWalk: (id) => post({ t: 'stop-walk', id }),
+      /** Resolves after the frame has placed and drawn the body at the display edge. */
+      continueAcrossEdge: (edge, position, run = false) => continueEdge('continue-across-edge', edge, position, run),
+      turnInAtEdge: (edge, position, run = false) => continueEdge('turn-in-at-edge', edge, position, run),
+      resumeRoaming: () => post({ t: 'resume-roaming' }),
       /** `type`: down, move, up, cancel, leave; `p` in stage pixels with `t` (ms). */
       pointer(type, p) { if (type !== 'leave') touches.input(performance.now()); post({ t: 'pointer', type, p }); },
       drop(p) { touches.input(performance.now()); post({ t: 'drop', p }); },
@@ -287,6 +299,9 @@ export function loadBody({ layer, pack, start, theme, bounds, onEvent, onSound, 
           if (ev.kind === 'touch' && !touches.take(d.kind, performance.now())) continue;
           onEvent?.(ev.kind, ev.kind === 'touch' ? readTouch(d) : d);
         }
+      } else if (m.t === 'edge-result') {
+        waits.get(m.seq)?.(m.ok === true);
+        waits.delete(m.seq);
       } else if (m.t === 'scheme') {
         z = typeof m.z === 'string' ? m.z : null;
         waits.get(m.seq)?.();

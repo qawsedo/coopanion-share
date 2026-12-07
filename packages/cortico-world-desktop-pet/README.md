@@ -1,4 +1,4 @@
-<!-- Owner: package.json, src/definition.ts, src/tools.ts, src/server.ts, src/webui/client.ts, src/cua/cua.ts, src/cua/engine/user-activity.ts, src/cua/engine/wait-idle.ts, src/cua/engine/foreground.ts, src/world.ts, src/config.ts, src/asr/hotkey.ts, src/asr/system-recognizer.ts, src/asr/transcription-api.ts, web/mic.js, web/pet-app.js, web/pet.css, web/pet.html, web/meme-layout.js, host/display-neighbor.cjs, host/electron-main.cjs, host/preload.cjs, host/app-store.cjs -->
+<!-- Owner: package.json, src/definition.ts, src/tools.ts, src/server.ts, src/webui/client.ts, src/cua/cua.ts, src/cua/engine/user-activity.ts, src/cua/engine/wait-idle.ts, src/cua/engine/foreground.ts, src/world.ts, src/config.ts, src/asr/hotkey.ts, src/asr/system-recognizer.ts, src/asr/transcription-api.ts, web/mic.js, web/pet-app.js, web/pet.css, web/pet.html, web/meme-layout.js, host/display-neighbor.cjs, host/electron-main.cjs, host/preload.cjs, host/app-store.cjs, web/body-host.js, web/figure-frame.js -->
 
 <p align="center">
   <picture>
@@ -70,6 +70,8 @@ World 在 `127.0.0.1:7797`(被占向上顺延)起一个页面服务:`/pet` 是�
 桌宠窗口是一个 Electron 进程(`host/electron-main.cjs`):透明、无边框、置顶,盖住一块显示器的工作区
 (启动时是主显示器)。Windows 上任务栏在底边时,窗口再往下盖住任务栏,离显示器底边留 3 DIP;地面仍在工作区底边,
 形象画在地面以下的部分(比如坐在边沿时垂下的腿)显示在任务栏上;`window.overTaskbar` 关着时窗口到工作区底边为止。
+自主漫游跨屏时从相邻显示器的对应边缘进入并沿原方向行走；到达没有相邻显示器的外侧边缘时转身向内行走。走动频率遵循原有漫游设置。
+
 `window.hideFromCapture`(Windows,默认关)开着时窗口进程对桌宠窗口调 `setContentProtection(true)`,别的程序截到的屏幕画面里没有桌宠窗口,`pet_cua_screenshot` 的截屏也一样。`window.roamAcrossDisplays` 默认开启,自主漫游会沿相接的显示器边缘进入相邻显示器;显示器之间有空隙时不会跨越。桌宠被拎着拖到另一块显示器上时,窗口当场挪到那块显示器,拖动中桌宠一直跟着光标,松手就在那块显示器上落下。窗口所在的显示器被拔掉时回到主显示器。`pet_move_to` 的 0–1 和事件里的横向位置都按当前这块显示器算。
 鼠标只在身体、气泡、右键菜单和悬停按钮上时才接收点击,其余位置点击穿透。Wayland 会话里窗口的 X 输入形状只留这几块(`host/input-shape.cjs`),合成器把落在上面的点击交给窗口。托盘图标可以显示、隐藏、关闭它;托盘的「鼠标穿透」打开时窗口一概不接收点击，也不弹悬停按钮，由窗口进程的鼠标租约(`host/mouse-lease.cjs` 的 `lock`)执行。暂停穿透键按住期间,以及打字框、提问、确认卡片、右键菜单、装扮轮盘或钉住的滑条打开时、身体被按住或滑条、打字框滚动条被拖着时,桌宠页经 `lendClicks` 让窗口进程暂时解开这把锁,托盘穿透和全屏穿透都一样。和 World 的连接断开时页面当作键已松开。悬停按钮 `through` 是托盘穿透的开关：桌宠页发 `prefs` 的 `clickThrough`,和 pet 面板的 `setClickThrough` 改的是同一个值，每次改变都调用 `onClickThroughChange`,Coopanion 经它让托盘菜单跟上。
 macOS 上 App Store 是当前应用时,窗口降到普通层级、排在所有窗口后面,换到别的应用后回到置顶(`host/app-store.cjs`):
