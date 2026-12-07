@@ -1,4 +1,4 @@
-<!-- Owner: src/definition.ts (WorldDefinition) -->
+<!-- Owner: src/definition.ts (WorldDefinition), src/webui/client.ts, src/meme-install.ts -->
 
 # 表情包管理器
 
@@ -6,12 +6,16 @@
 
 ## 安装
 
-先将 Coopanion 更新到支持桌宠显示图片的版本，再从「World 扩展」市场安装 `cortico-world-meme-manager`。从本机目录安装时，先在扩展包目录运行 `corepack pnpm build`，再在扩展页面选择该目录。安装扩展后重启 Core，再启用表情包管理器 World。
+Coopanion 内置表情包管理器，默认关闭。在设置中启用表情包管理器 World 后即可打开其页面。
 
-打开表情包管理器 World 页面安装资源包。已安装分类以 `<packId>/<categoryKey>` 形式提供给 Coo。`meme_show` 返回图片附件；Coo 可将附件句柄传给 Desktop Pet World 的 `pet_show_meme` 显示图片。
+未内置此 World 的 Cortico 部署可从「World 扩展」市场安装已发布的 `cortico-world-meme-manager`。从本机目录安装时，先在扩展包目录运行 `corepack pnpm build`，再在扩展页面选择该目录。安装扩展后重启 Core，再启用表情包管理器 World。
+
+打开表情包管理器 World 页面后，可在「资源市场」安装资源包，并在「已安装表情」查看本机图库。选择资源包后，页面只显示该包自己的分类和图片。选择图片可查看大图、文件名、资源包、分类、来源与许可。市场和本机图库分别加载；市场不可用时，已安装图库仍可查看。浏览图库不会调用桌宠显示工具。
+
+已安装分类以 `<packId>/<categoryKey>` 形式提供给 Coo。`meme_show` 返回图片附件；Coo 可将附件句柄传给 Desktop Pet World 的 `pet_show_meme` 显示图片。
 
 ## 数据与许可
 
 资源包保存在运行 Core 的主机上，路径为 `dataDir/meme-manager/packs/`。已安装的资源包可离线使用。扩展代码使用 MIT 许可；每个图片资源包各自声明许可，并显示在市场和已安装列表中。
 
-面板显示资源包说明、维护者、GitHub 来源和声明许可，不提供修改资源包内容的功能。
+市场显示资源包说明、维护者、GitHub 来源和声明许可；图库显示所选资源包的来源与声明许可。

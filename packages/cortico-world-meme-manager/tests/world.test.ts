@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ToolCallContext, ToolOutcome } from 'cortico/core/types.ts';
+import { COMMUNITY_INDEX_URL } from '../src/market.ts';
 import { MemeManagerWorld } from '../src/world.ts';
 
 const roots: string[] = [];
@@ -70,5 +71,66 @@ describe('MemeManagerWorld.meme_show', () => {
     const outcome = await world.tools()[0].handler({ categoryRef: 'synthetic-pack/faces' }, {} as ToolCallContext) as ToolOutcome;
     const blob = outcome.blobs?.[0];
     expect(blob && 'bytes' in blob ? blob.bytes : undefined).toEqual(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 2]));
+  });
+});
+
+describe('MemeManagerWorld gallery panel', () => {
+  it('returns installed image metadata and one image as a binary panel response', async () => {
+    const dataDir = await packRoot();
+    await writePack(dataDir, 'greetings', 'png', [137, 80, 78, 71, 13, 10, 26, 10, 9]);
+    const packDir = join(dataDir, 'meme-manager', 'packs', 'synthetic-pack');
+    await writeFile(join(packDir, 'source.json'), JSON.stringify({ source: { type: 'github', repo: 'fixture/repo', ref: 'v1', subpath: 'packs/sample' }, license: 'CC0' }));
+    const world = new MemeManagerWorld({ dataDir, timezone: 'UTC' });
+    const invoke = world.webUi('zh').invoke;
+    const installed = await invoke?.('market', 'installed', []) as Array<Record<string, unknown>>;
+
+    expect(installed).toEqual([expect.objectContaining({
+      id: 'synthetic-pack', source: { type: 'github', repo: 'fixture/repo', ref: 'v1', subpath: 'packs/sample' }, license: 'CC0',
+      categories: [{ key: 'greetings', name: 'Sample category', description: '', imageCount: 1, images: [{ fileName: 'image.png', mime: 'image/png' }] }],
+    })]);
+    expect(JSON.stringify(installed)).not.toContain(dataDir);
+    await expect(invoke?.('market', 'image', ['synthetic-pack', 'greetings', 'image.png'])).resolves.toEqual({
+      $binary: { mime: 'image/png', base64: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 9]).toString('base64') },
+    });
+  });
+
+  it('rejects an uninstalled pack, a cross-pack category and an unknown filename', async () => {
+    const dataDir = await packRoot();
+    await writePack(dataDir, 'greetings', 'png', [137, 80, 78, 71, 13, 10, 26, 10]);
+    const invoke = new MemeManagerWorld({ dataDir, timezone: 'UTC' }).webUi('zh').invoke;
+    await expect(invoke?.('market', 'image', ['missing', 'greetings', 'image.png'])).rejects.toThrow(/pack/i);
+    await expect(invoke?.('market', 'image', ['synthetic-pack', 'missing', 'image.png'])).rejects.toThrow(/categor/i);
+    await expect(invoke?.('market', 'image', ['synthetic-pack', 'greetings', 'missing.png'])).rejects.toThrow(/image|file/i);
+  });
+});
+
+describe('MemeManagerWorld market index', () => {
+  it('uses the GitHub Contents API when the raw index host is unreachable', async () => {
+    const attempts: Array<{ url: string; accept: string | null }> = [];
+    const index = {
+      schema_version: '1.0.0',
+      packs: [{
+        id: 'sample-pack', name: 'Sample pack', description: 'Fixture pack', maintainer: 'Fixture',
+        source: { type: 'github', repo: 'fixture/repo', ref: 'main', subpath: 'packs/sample' },
+        previews: ['https://raw.githubusercontent.com/fixture/repo/main/preview.png'], tags: ['sample'], license: 'CC0',
+      }],
+    };
+    const world = new MemeManagerWorld({
+      dataDir: await packRoot(),
+      timezone: 'UTC',
+      fetcher: async (input, init) => {
+        const url = String(input);
+        attempts.push({ url, accept: new Headers(init?.headers).get('accept') });
+        if (url === COMMUNITY_INDEX_URL) throw new TypeError('fetch failed');
+        if (!url.startsWith('https://api.github.com/repos/')) throw new Error(`Unexpected index host: ${url}`);
+        return new Response(JSON.stringify(index));
+      },
+    });
+
+    await expect(world.webUi('zh').invoke?.('market', 'market', [])).resolves.toMatchObject([{ id: 'sample-pack' }]);
+    expect(attempts).toEqual([
+      { url: COMMUNITY_INDEX_URL, accept: null },
+      { url: expect.stringMatching(/^https:\/\/api\.github\.com\/repos\/.+\/contents\/community-index\.json\?ref=main$/), accept: 'application/vnd.github.raw' },
+    ]);
   });
 });

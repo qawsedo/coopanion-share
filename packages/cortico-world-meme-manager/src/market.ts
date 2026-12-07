@@ -1,4 +1,5 @@
 export const COMMUNITY_INDEX_URL = 'https://raw.githubusercontent.com/anka-afk/astrbot-meme-pack-index/main/community-index.json';
+export const COMMUNITY_INDEX_API_URL = 'https://api.github.com/repos/anka-afk/astrbot-meme-pack-index/contents/community-index.json?ref=main';
 
 export interface PackSource {
   type: 'github';
