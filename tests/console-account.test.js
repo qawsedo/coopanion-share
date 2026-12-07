@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { accountPage } from '../console/features/account.ts';
 import { createConsoleUi } from '../console/base/ui/index.ts';
+import { LANGUAGE } from '../console/base/language.ts';
 
 const windows = [];
 afterEach(() => {
@@ -31,11 +32,16 @@ it('renders pending, authorized and revoked devices with their last authenticate
 
   const table = root.querySelector('.account-device-table');
   const rows = [...table.querySelectorAll('tbody tr')];
+  const headers = [...table.querySelectorAll('th')].map(cell => cell.textContent);
+  const labels = LANGUAGE === 'zh' ? ['状态', '最近认证'] : LANGUAGE === 'zh-Hant' ? ['狀態', '最近驗證'] : ['Status', 'Last authenticated'];
+  const statusColumn = headers.indexOf(labels[0]);
+  const authenticatedColumn = headers.indexOf(labels[1]);
+  expect(statusColumn).toBeGreaterThanOrEqual(0);
+  expect(authenticatedColumn).toBeGreaterThanOrEqual(0);
   expect(rows).toHaveLength(3);
   expect(rows.map(row => row.children[1].textContent)).toEqual(['device-pending', 'device-authorized', 'device-revoked']);
-  expect(rows[0].children[2].textContent).not.toBe(rows[1].children[2].textContent);
-  expect(rows[1].children[2].textContent).not.toBe(rows[2].children[2].textContent);
-  expect(rows[1].children[3].textContent).toBe(new Date('2026-12-02T12:30:00.000Z').toLocaleString());
+  expect(new Set(rows.map(row => row.children[statusColumn].textContent)).size).toBe(3);
+  expect(rows[1].children[authenticatedColumn].textContent).toBe(new Date('2026-12-02T12:30:00.000Z').toLocaleString());
   expect(rows[0].querySelector('button')).toBeTruthy();
   expect(rows[1].querySelector('button')).toBeTruthy();
   expect(rows[2].querySelector('button')).toBeNull();
