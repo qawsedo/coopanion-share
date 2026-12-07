@@ -19,4 +19,8 @@ it('normalizes source results with stable ids and decoded display paths', () => 
   expect(validateBatchItem(first)).toBe(true);
   expect(first).toMatchObject({ path: 'test/a.md', bytes: null, sha256: null, action: 'update' });
   expect(normalizeTransferItem(source).itemId).toBe(first.itemId);
+  expect(normalizeTransferItem({ ...source, status: 'failed', errorCode: 'offline' }).itemId).toBe(first.itemId);
+  expect(normalizeTransferItem({ ...source, version: 2 }).itemId).not.toBe(first.itemId);
+  expect(normalizeTransferItem({ ...source, operationId: 'same-operation', version: null }).itemId)
+    .toBe(normalizeTransferItem({ ...source, operationId: 'same-operation' }).itemId);
 });

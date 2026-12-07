@@ -21,7 +21,9 @@ function normalizeTransferItem(input) {
     bytes: input.bytes ?? null, sha256: input.sha256 ?? null, version: input.version ?? null,
     status: input.status === 'unknown' ? 'pending' : input.status, applyStatus: input.applyStatus ?? null,
     errorCode: input.status === 'unknown' ? 'outcome_unknown' : input.errorCode ?? null };
-  item.itemId = input.itemId ?? createHash('sha256').update(canonicalJson(item)).digest('hex');
+  item.itemId = input.itemId ?? createHash('sha256').update(canonicalJson({ objectId: item.objectId,
+    objectType: item.objectType, direction: item.direction, action: item.action, scopeId: item.scopeId,
+    source: input.operationId ?? input.sourceVersion ?? item.version ?? item.sha256 })).digest('hex');
   if (!validateBatchItem(item)) throw new TypeError('invalid_batch_item');
   return item;
 }
