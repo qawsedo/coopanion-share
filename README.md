@@ -1,4 +1,4 @@
-<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts. -->
+<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -141,6 +141,8 @@ These are the defaults from the app's [vendor table](packages/cortico-provider-c
 - **Alarms**: the alarms Coo has set are listed under **Alarms** on the App notifications page, where you can delete them; Coo is told when you do. Daily alarms keep ringing at the same local time across daylight-saving changes. Alarms missed while the app was closed go off the next time it starts.
 - **Holidays**: on Christmas Day and on January 1, 2027, Coo learns it is a holiday when it first appears on your desktop that day, or at midnight if it is already there. When it learns of the New Year, Coo can light fireworks behind itself that spell out 2027, once.
 - **Touch**: click to poke Coo, rub back and forth over its head to pat it, or drag to pick it up. Let go mid-swing to throw it; drop it on another display and it stays there. **Habits → Response mode** decides which touches Coo answers right away.
+
+Automatic roaming enters an adjacent display from its shared edge and continues in the same direction. At an outer edge it turns inward. Walking frequency follows the existing roaming setting.
 
 Speech is recognized locally by default: FunASR for Chinese, English, Japanese and Korean, Whisper for French, German, Spanish, Portuguese, Italian and Russian, and on Windows you can also use the system recognizer. You can switch to an **OpenAI-compatible** transcription service on the Voice input page instead; each sentence you say is then sent to that service as audio.
 

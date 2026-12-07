@@ -30,7 +30,8 @@
  *   for a body that stands off the floor, which the World then keeps with its position and hands back as `start.y`); `resize()` takes new
  *   bounds (`set({ bounds })` from the page changes what `host.bounds()` returns, then calls it); `do(word)`, `walk(x, run, id)`,
  *   `move({ to, run, params }, id)` (one of the manifest's `moves`, its `params` by id as the World checked them),
- *   `stopWalk(id)` (a walk's or a move's), `pointer(type, p)` (`down`, `move`, `up`, `leave`, and `cancel` when the
+ *   `stopWalk(id)` (a walk's or a move's), `continueAcrossEdge(entryEdge, position, run)`, `turnInAtEdge(edge, position, run)`
+ *   (true when an edge-waiting body starts moving inward), `resumeRoaming()`, `pointer(type, p)` (`down`, `move`, `up`, `leave`, and `cancel` when the
  *   system took the pointer away: it lets go like `up` and is no tap), `drop(p)`, `shift(dx, dy)`, `place(x, facing, y)`,
  *   `set(state)` (the kit's `set`, with `status`: the kind of work the page's status bubble shows, or null; `motion`: the
  *   motion level, system, low, medium or high; `optionCount`: how many preset answers the question bubble offers now,
@@ -47,7 +48,8 @@
  * for the frame's own error messages), then `tick { dt, draw }`
  * once a frame, `windows { ledges, windows }` (null when there are none to read) and the calls above by name. Out: `loaded`, `ready { z, words }`, `frame { layout, events: [{ kind,
  * detail }], sounds: [{ name, kind, args }], z }` after each tick, `scheme { seq, z }`, and `error { message }`
- * once, after which it stops.
+ * once, after which it stops. Edge continuation messages carry `seq`; `edge-result { seq, ok }` follows the
+ * frame drawn at the entry edge, so the page can reveal the destination after placement.
  */
 import * as kit from './kit/body.js';
 import { t, useLanguage } from './i18n.js';
@@ -83,6 +85,12 @@ const host = {
   sound: (name, kind, ...args) => sounds.push({ name, kind, args }),
 };
 
+function drawFrame(dt, draw) {
+  body.step(dt, draw);
+  post({ t: 'frame', layout: body.layout(), events, sounds, z: body.z ?? null });
+  events = []; sounds = [];
+}
+
 addEventListener('message', async (e) => {
   if (e.source !== parent || dead) return;
   const m = e.data || {};
@@ -105,9 +113,15 @@ addEventListener('message', async (e) => {
     } else if (!body) {
       // calls that come before the body is ready have nothing to act on
     } else if (m.t === 'tick') {
-      body.step(m.dt, m.draw);
-      post({ t: 'frame', layout: body.layout(), events, sounds, z: body.z ?? null });
-      events = []; sounds = [];
+      drawFrame(m.dt, m.draw);
+    } else if (m.t === 'continue-across-edge' || m.t === 'turn-in-at-edge') {
+      const ok = (m.t === 'continue-across-edge'
+        ? body.continueAcrossEdge?.(m.edge, m.position, m.run)
+        : body.turnInAtEdge?.(m.edge, m.position, m.run)) === true;
+      if (ok) drawFrame(0, true);
+      post({ t: 'edge-result', seq: m.seq, ok });
+    } else if (m.t === 'resume-roaming') {
+      body.resumeRoaming?.();
     } else if (m.t === 'scheme') {
       // the fade starts at the body's next frame: the page's clock is not the body's
       await body.setScheme?.(m.id, { fade: m.fade });

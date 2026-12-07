@@ -577,11 +577,11 @@ async function crossDisplayEdge(d) {
     try { to = await host.crossEdge(d.edge, d.position); }
     catch { body?.resumeRoaming?.(); return; }
     if (!to) {
-      if (!body?.turnInAtEdge?.(d.edge, d.position, d.run === true)) body?.resumeRoaming?.();
+      if (!await body?.turnInAtEdge?.(d.edge, d.position, d.run === true)) body?.resumeRoaming?.();
       return;
     }
     await settleSize(to);
-    if (!body?.continueAcrossEdge?.(to.entryEdge, to.position, d.run === true)) body?.resumeRoaming?.();
+    if (!await body?.continueAcrossEdge?.(to.entryEdge, to.position, d.run === true)) body?.resumeRoaming?.();
   } finally {
     document.body.style.opacity = '';
     crossingDisplay = false;

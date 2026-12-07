@@ -1,4 +1,4 @@
-<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts. -->
+<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -37,6 +37,8 @@ Coopanion 是一只住在屏幕底边的桌宠，名叫 Coo。它在底边走来
 界面有简体中文、繁體中文、English、日本語、한국어、Français、Deutsch、Español (Latinoamérica)、Português (Brasil)、Italiano、Русский 11 种语言。第一次启动时跟随系统语言，系统语言不在其中就用英文，之后可以在「习惯」页的「语言」里改。Coo 也用界面语言跟你说话。除简体中文和英文外，译文由模型翻译，发现不通顺的地方欢迎提 PR。
 
 <p align="center"><img src="image/README/start-zh.png" alt="Coopanion 设置窗口：连接模型与 Coo 预览" width="960"></p>
+
+自主漫游跨屏时从相邻显示器的对应边缘进入并沿原方向行走；到达没有相邻显示器的外侧边缘时转身向内行走。走动频率遵循原有漫游设置。
 
 ## 功能
 
