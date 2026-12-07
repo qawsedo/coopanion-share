@@ -19,6 +19,8 @@ import { createBackupScheduler, nextBackupTime } from './backup-scheduler.mjs';
 import { createS3BackupRemote } from './backup-remote.mjs';
 import { createMonitoring } from './monitoring.mjs';
 import { formatPreview } from './content-preview.mjs';
+import { createBatchRepository } from './batches.mjs';
+import { SYNC_V2_LIMITS, validateBatchStart, validateBatchPage, validateBatchFinish } from '../app/sync/protocol.cjs';
 
 const JSON_LIMIT = 16 * 1024;
 const CHANGE_LIMIT = 1024 * 1024;
@@ -29,6 +31,7 @@ const SESSION_MS = 8 * 60 * 60 * 1000;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const HISTORY_EVENT_ID = /^[A-Za-z0-9:._-]{1,128}$/u;
 const isSyncApiRoute = path => path === '/api/v1/changes' || path === '/api/v1/changes/ack'
+  || path === '/api/v1/capabilities' || path === '/api/v1/batches' || path.startsWith('/api/v1/batches/')
   || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
 const encodePageCursor = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const decodePageCursor = value => {
@@ -143,6 +146,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   const core = coreOrigin ? new URL(coreOrigin) : null;
   if (core && !['http:', 'https:'].includes(core.protocol)) throw new Error('invalid Core origin');
   const store = new SyncStore({ dataDir, encryptionKey, ownerEmail, ownerPasswordHash });
+  const batches = createBatchRepository({ db: store.db });
   const backupKeyId = createHash('sha256').update(encryptionKey).digest('hex').slice(0, 16);
   const backupRoots = {
     ...(coreDataDir ? { 'core-data': resolve(coreDataDir) } : {}),
@@ -307,6 +311,53 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       const url = new URL(req.url ?? '/', 'http://sync.local');
       const path = url.pathname;
       if (req.method === 'GET' && path === '/healthz') return respond(res, 200, { ok: true });
+      const batchRoute = /^\/api\/v1\/(auth\/data\/)?batches(?:\/([0-9a-f-]{36})\/(items|finish|pages\/([0-9]+)))?$/u.exec(path);
+      if (path === '/api/v1/capabilities' || batchRoute) {
+        const accountRead = Boolean(batchRoute?.[1]);
+        const identity = accountRead ? admin(req, res) : store.authenticateDevice(bearer(req) ?? '');
+        if (!identity) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
+        if (accountRead && req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
+        if (path === '/api/v1/capabilities') return req.method === 'GET'
+          ? respond(res, 200, { batches: 2, limits: { batchPageItems: SYNC_V2_LIMITS.batchPageItems,
+            batchMaxItems: SYNC_V2_LIMITS.batchMaxItems, batchPageBytes: SYNC_V2_LIMITS.batchPageBytes } })
+          : respond(res, 405, { error: 'method_not_allowed' });
+        const input = { accountId: identity.accountId, deviceId: identity.id, batchId: batchRoute[2] };
+        try {
+          if (req.method === 'GET') {
+            const rawLimit = url.searchParams.get('limit') ?? '100';
+            const limit = Number(rawLimit);
+            if (!/^[1-9][0-9]*$/u.test(rawLimit) || limit > SYNC_V2_LIMITS.batchPageItems) return respond(res, 400, { error: 'invalid_batch_query' });
+            const cursor = url.searchParams.get('cursor');
+            if (batchRoute[3] === 'items') return respond(res, 200, batches.listItems({ ...input, cursor, limit }));
+            if (!batchRoute[2]) return respond(res, 200, batches.listBatches({ ...input,
+              filters: { cursor, limit, deviceId: url.searchParams.get('deviceId') } }));
+            return respond(res, 405, { error: 'method_not_allowed' });
+          }
+          if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+          let body;
+          try { body = JSON.parse((await readBody(req, batchRoute[4] ? SYNC_V2_LIMITS.batchPageBytes : JSON_LIMIT)).toString('utf8')); }
+          catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_batch_request' }); }
+          if (!batchRoute[2] && req.method === 'POST') {
+            if (!validateBatchStart(body)) return respond(res, 400, { error: 'invalid_batch_start' });
+            const result = batches.begin({ ...input, batch: body });
+            return respond(res, result.duplicate ? 200 : 201, result);
+          }
+          if (batchRoute[4] && req.method === 'PUT') {
+            const page = Number(batchRoute[4]);
+            if (!Number.isSafeInteger(page) || page < 0 || page >= Math.ceil(SYNC_V2_LIMITS.batchMaxItems / SYNC_V2_LIMITS.batchPageItems)
+              || !validateBatchPage(body)) return respond(res, 400, { error: 'invalid_batch_page' });
+            return respond(res, 200, batches.putPage({ ...input, page, ...body }));
+          }
+          if (batchRoute[3] === 'finish' && req.method === 'POST') {
+            if (!validateBatchFinish(body)) return respond(res, 400, { error: 'invalid_batch_finish' });
+            return respond(res, 200, batches.finish({ ...input, ...body }));
+          }
+          return respond(res, 405, { error: 'method_not_allowed' });
+        } catch (error) {
+          if (error.code && [400, 404, 409].includes(error.status)) return respond(res, error.status, { error: error.code });
+          throw error;
+        }
+      }
       if (req.method === 'GET' && path === '/favicon.ico') return respond(res, 204);
       if (req.method === 'GET' && path === '/api/v1/downloads/windows-x64') {
         if (!admin(req, res)) return;
