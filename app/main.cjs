@@ -315,6 +315,7 @@ const { createDesktopSyncManager } = require('./sync/desktop-manager.cjs');
 const { createSyncSourceAdapter } = require('./sync/source-adapter.cjs');
 const { createSyncSourceState, createSyncCoordinator } = require('./sync/source-coordinator.cjs');
 const { createSyncRunner } = require('./sync/runner.cjs');
+const { createSyncOperationQueue } = require('./sync/operation-queue.cjs');
 const { createExtensionPublisher } = require('./sync/extension-publisher.cjs');
 const { createExtensionAgent } = require('./sync/extension-agent.cjs');
 const { createExtensionSync } = require('./sync/extension-sync.cjs');
@@ -375,7 +376,7 @@ const syncCoordinator = createSyncCoordinator({
   manager: syncManager,
 });
 const syncRunner = createSyncRunner({
-  syncOnce: async () => {
+  syncOnce: () => runSyncOperation(async () => {
     const connection = syncDeviceStore.read();
     if (connection && !syncManager.status().needsRestore) {
       try {
@@ -383,8 +384,8 @@ const syncRunner = createSyncRunner({
       }
       catch (error) { console.warn('[sync] extension synchronization failed', error?.code ?? error?.message ?? error); }
     }
-    return runSyncOperation(() => syncCoordinator.syncOnce());
-  },
+    return syncCoordinator.syncOnce();
+  }),
   onResult: ({ result }) => {
     if (result?.restartRequired && core.state === 'running') return core.restart();
   },
@@ -415,13 +416,7 @@ async function recordSnapshotHistory(kind, result) {
 }
 core.on('ready', () => { void syncRunner.coreReady(); });
 app.on('before-quit', () => syncRunner.stop());
-let syncOperation = false;
-async function runSyncOperation(operation) {
-  if (syncOperation) throw Object.assign(new Error('sync_operation_in_progress'), { code: 'sync_operation_in_progress' });
-  syncOperation = true;
-  try { return await operation(); }
-  finally { syncOperation = false; }
-}
+const runSyncOperation = createSyncOperationQueue();
 
 let settings = null;
 /** True while a same-port Core restart reload should leave unsaved edits intact. */
