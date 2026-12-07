@@ -52,7 +52,7 @@ it('opens an authenticated data browser with on-demand previews', async () => {
     const body = String(path).includes('/auth/session') ? { authenticated: true, csrfToken: 'fixture' }
       : String(path).includes('/auth/devices') ? { devices: [{ id: 'device-1', label: 'desktop', status: 'authorized', createdAt: '2026-12-01T00:00:00Z' }] }
         : String(path).includes('/auth/data/history') ? { events: [{ eventId: '00000000-0000-4000-8000-000000000001', kind: 'incremental', status: 'success',
-          startedAt: '2026-12-06T01:00:00.000Z', finishedAt: '2026-12-06T01:00:01.000Z', deviceName: 'desktop',
+          startedAt: '2026-12-06T01:00:00.000Z', finishedAt: '2026-12-06T01:00:01.000Z', deviceName: 'desktop', errorCode: 'sync_offline', counts: { uploaded: 1 },
           items: [{ itemIndex: 0, objectId: 'memory/example', objectType: 'memory', direction: 'upload', status: 'uploaded' }] }], cursor: null, hasMore: false }
           : String(path).includes('/auth/data/snapshots') ? { snapshots: [], entries: [], cursor: null, hasMore: false }
             : { snapshots: [], latestRevision: null, conflicts: [] };
@@ -67,6 +67,8 @@ it('opens an authenticated data browser with on-demand previews', async () => {
   expect(dom.window.document.querySelector('h1').textContent).toBe('Data');
   expect(requests.some(path => path.startsWith('/api/v1/auth/data/history'))).toBe(true);
   expect(dom.window.document.querySelector('.data-event').textContent).toContain('2026-12-06 09:00:01 UTC+8');
+  expect(dom.window.document.querySelector('.data-event').textContent).toContain('sync_offline');
+  expect(dom.window.document.querySelector('.data-event').textContent).toContain('Uploaded: 1');
   const dates = dom.window.document.querySelectorAll('input[type="datetime-local"]');
   dates[0].value = '2026-12-06T09:00';
   dates[1].value = '2026-12-07T00:00';

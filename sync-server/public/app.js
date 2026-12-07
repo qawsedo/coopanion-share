@@ -206,6 +206,9 @@
           const time = el('time', 'data-event-time', date(timestamp)); time.dateTime = timestamp;
           summary.append(time, el('span', '', event.deviceName), el('span', 'data-event-state', statusLabel(event.status)));
           group.append(summary);
+          const counts = event.counts ?? {};
+          group.append(el('p', 'subhead', `${D.uploaded}: ${counts.uploaded ?? 0} · ${D.applied}: ${counts.applied ?? 0} · ${D.conflict}: ${counts.conflicts ?? 0} · ${D.skipped}: ${counts.skipped ?? 0} · ${D.failed}: ${counts.failed ?? 0}`));
+          if (event.errorCode) group.append(el('code', '', event.errorCode));
           for (const item of event.items) {
             const row = el('button', 'button data-history-row'); row.type = 'button';
             row.textContent = `${item.objectId} · ${typeLabel(item.objectType)} · ${item.direction === 'upload' ? D.upload : D.download} · ${statusLabel(item.status)}`;
