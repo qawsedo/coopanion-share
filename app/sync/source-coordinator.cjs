@@ -106,8 +106,9 @@ function createSyncCoordinator({ source, state, queue, manager }) {
     return queued;
   }
 
-  async function exchange() {
+  async function exchange(onItem) {
     return manager.syncChanges({
+      onItem,
       applyChange: applyRemote,
       applyResolution,
       onUploaded: async (change, receipt) => {
@@ -119,7 +120,7 @@ function createSyncCoordinator({ source, state, queue, manager }) {
 
   return Object.freeze({
     collect,
-    async syncOnce() {
+    async syncOnce({ onItem } = {}) {
       if (active) return { busy: true, queued: 0, uploaded: 0, applied: 0 };
       active = true;
       try {
@@ -129,22 +130,28 @@ function createSyncCoordinator({ source, state, queue, manager }) {
         if (before.needsRestore) return { needsRestore: true, queued: 0, uploaded: 0, applied: 0 };
         const queuedBefore = collect();
         let initial;
-        try { initial = await exchange(); }
+        try { initial = await exchange(onItem); }
         catch (error) {
           if (error instanceof TypeError || error?.code === 'ECONNREFUSED' || error?.code === 'ETIMEDOUT') {
-            return { offline: true, queued: queuedBefore, pending: queue.pending(500).length, uploaded: 0, applied: 0 };
+            return { ...(error.partialResult ?? {}), offline: true, queued: queuedBefore,
+              pending: queue.pending(500).length, uploaded: error.partialResult?.uploaded ?? 0, applied: error.partialResult?.applied ?? 0 };
           }
           throw error;
         }
         if (initial.conflict || initial.pending) return { ...initial, queued: queuedBefore, restartRequired };
         const queued = queuedBefore + collect();
         let after;
-        try { after = await exchange(); }
+        try { after = await exchange(onItem); }
         catch (error) {
           if (error instanceof TypeError || error?.code === 'ECONNREFUSED' || error?.code === 'ETIMEDOUT') {
-            return { offline: true, queued, pending: queue.pending(500).length, uploaded: initial.uploaded, applied: initial.applied,
-              cursor: initial.cursor, items: initial.items ?? [], conflicts: initial.conflicts ?? [], restartRequired };
+            return { offline: true, queued, pending: queue.pending(500).length,
+              uploaded: initial.uploaded + (error.partialResult?.uploaded ?? 0), applied: initial.applied + (error.partialResult?.applied ?? 0),
+              cursor: initial.cursor, items: [...(initial.items ?? []), ...(error.partialResult?.items ?? [])],
+              conflicts: [...(initial.conflicts ?? []), ...(error.partialResult?.conflicts ?? [])], restartRequired };
           }
+          error.partialResult = { ...(error.partialResult ?? {}),
+            uploaded: initial.uploaded + (error.partialResult?.uploaded ?? 0), applied: initial.applied + (error.partialResult?.applied ?? 0),
+            items: [...(initial.items ?? []), ...(error.partialResult?.items ?? [])] };
           throw error;
         }
         return { ...after, queued, uploaded: initial.uploaded + after.uploaded, applied: initial.applied + after.applied,

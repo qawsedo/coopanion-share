@@ -25,6 +25,7 @@ it('validates batch boundaries and preserves all v2 metadata', () => {
   expect(p.validateBatchItem({ ...item(), bytes: -1 })).toBe(false);
   expect(p.validateBatchItem({ ...item(), objectId: 'x'.repeat(4097) })).toBe(false);
   expect(p.validateBatchItem({ ...item(), status: 'invented' })).toBe(false);
+  expect(p.validateBatchItem({ ...item(), extensionName: '@fixture~scope/fixture~extension' })).toBe(true);
   expect(p.validateBatchFinish({ pageCount: 3, finishedAt: new Date().toISOString() })).toBe(true);
 });
 

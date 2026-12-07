@@ -4,18 +4,18 @@ function createSyncRunner({ syncOnce, intervalMs = 30_000, onResult = () => {}, 
   let stopped = false;
   let active = null;
 
-  function run() {
+  function run(trigger = 'manual') {
     if (stopped) return Promise.resolve(null);
     if (active) return active;
     const startedAt = new Date().toISOString();
-    active = Promise.resolve().then(syncOnce).then(async (result) => {
-      const event = result?.needsRestore || result?.disconnected || result?.busy ? null
+    active = Promise.resolve().then(() => syncOnce({ trigger })).then(async (result) => {
+      const event = result?.needsRestore || result?.disconnected || result?.busy || result?.batchSuppressed ? null
         : createHistoryEvent({ result, startedAt, error: null });
       await persistAndReport(event);
       await onResult({ result, error: null, event });
       return result;
     }, async (error) => {
-      const event = createHistoryEvent({ result: null, startedAt, error });
+      const event = createHistoryEvent({ result: error.partialResult ?? null, startedAt, error });
       await persistAndReport(event);
       await onResult({ result: null, error, event });
       throw error;
@@ -25,7 +25,9 @@ function createSyncRunner({ syncOnce, intervalMs = 30_000, onResult = () => {}, 
   }
 
   function createHistoryEvent({ result, startedAt, error }) {
-    const items = Array.isArray(result?.items) ? result.items.slice(0, 500).map(item => ({
+    const allItems = Array.isArray(result?.items) ? result.items : [];
+    const legacyTypes = ['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'];
+    const items = allItems.filter(item => legacyTypes.includes(item.objectType)).slice(0, 500).map(item => ({
       objectId: item.objectId,
       objectType: item.objectType,
       direction: item.direction,
@@ -34,16 +36,16 @@ function createSyncRunner({ syncOnce, intervalMs = 30_000, onResult = () => {}, 
       errorCode: safeCode(item.errorCode),
     })).filter(item => typeof item.objectId === 'string' && typeof item.objectType === 'string'
       && ['upload', 'download'].includes(item.direction)
-      && ['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending', 'unknown'].includes(item.status)) : [];
+      && ['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending', 'unknown'].includes(item.status));
     const counts = {
       uploaded: result?.uploaded ?? 0,
       applied: result?.applied ?? 0,
       conflicts: result?.conflicts?.length ?? items.filter(item => item.status === 'conflict').length,
       skipped: items.filter(item => item.status === 'skipped').length,
-      failed: error ? 1 : items.filter(item => item.status === 'failed').length,
+      failed: result?.batch?.counts?.failed ?? (error ? 1 : allItems.filter(item => item.status === 'failed').length),
     };
-    const status = error ? 'failed' : counts.failed ? 'partial'
-      : counts.conflicts ? 'conflict' : result?.pending || result?.offline || result?.disconnected || result?.needsRestore ? 'partial' : 'success';
+    const status = result?.batch?.status ?? (error ? 'failed' : counts.failed ? 'partial'
+      : counts.conflicts ? 'conflict' : result?.pending || result?.offline || result?.disconnected || result?.needsRestore ? 'partial' : 'success');
     return {
       eventId: randomUUID(),
       kind: 'incremental',
@@ -60,7 +62,7 @@ function createSyncRunner({ syncOnce, intervalMs = 30_000, onResult = () => {}, 
 
   async function persistAndReport(event) {
     if (!historyStore) return;
-    if (event) { try { historyStore.enqueue(event); } catch { return; } }
+    if (event) { try { historyStore.enqueue(event); } catch { /* v2 results remain in the batch journal. */ } }
     if (!reportHistory) return;
     for (const pending of historyStore.pending(50)) {
       try {
@@ -75,7 +77,7 @@ function createSyncRunner({ syncOnce, intervalMs = 30_000, onResult = () => {}, 
     return typeof value === 'string' && /^[a-z0-9_-]{1,80}$/u.test(value) ? value : null;
   }
 
-  function runInBackground() { return run().catch(() => null); }
+  function runInBackground() { return run('background').catch(() => null); }
 
   const timer = setInterval(() => { void runInBackground(); }, intervalMs);
   timer.unref?.();

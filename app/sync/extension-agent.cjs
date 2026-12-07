@@ -89,11 +89,13 @@ function createExtensionAgent({ extensionsDir, stateFile, fetcher = fetch, insta
       writeState(state);
       return results;
     },
-    async syncFromServer({ serverUrl, deviceToken }) {
+    async syncFromServer({ serverUrl, deviceToken, excludeNames = [] }) {
       const client = createSyncClient({ baseUrl: serverUrl, deviceToken, fetcher });
       const listed = await client.listExtensions();
+      const excluded = new Set(excludeNames);
       const packages = [];
       for (const extension of listed.extensions ?? []) {
+        if (excluded.has(extension.name)) continue;
         const selected = extension.device?.lockedVersion
           ? extension.versions.find(item => item.version === extension.device.lockedVersion)
           : extension.versions[0];

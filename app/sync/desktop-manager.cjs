@@ -45,7 +45,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
 
     pendingChanges() { return changeQueue?.pending(500) ?? []; },
 
-    async syncChanges({ applyChange, onUploaded = () => {}, applyResolution = null }) {
+    async syncChanges({ applyChange, onUploaded = () => {}, applyResolution = null, onItem = async () => {} }) {
       let current = state();
       if (!current) throw failure('sync_device_not_connected', 401);
       if (!changeQueue) throw failure('sync_change_queue_unavailable', 503);
@@ -54,103 +54,122 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
       let uploaded = 0;
       let applied = 0;
       const items = [];
+      const record = async item => { await onItem(item); items.push(item); };
+      const actionFor = change => change.payload?.kind === 'deleted' ? 'delete' : change.baseVersion === null ? 'create' : 'update';
+      const metadataFor = change => {
+        const payload = change.payload;
+        const bytes = payload?.kind === 'deleted' || payload === undefined ? null
+          : payload.kind === 'file' && typeof payload.contentBase64 === 'string'
+            ? Buffer.from(payload.contentBase64, 'base64') : Buffer.from(JSON.stringify(payload));
+        return { operationId: change.operationId, action: actionFor(change), bytes: bytes?.length ?? null,
+          sha256: bytes ? createHash('sha256').update(bytes).digest('hex') : null,
+          ...(change.objectType === 'extension-data' && typeof payload?.path === 'string' ? { path: payload.path } : {}) };
+      };
       const blocked = new Set(Object.keys(current.changeConflicts ?? {}));
       const conflicts = new Map();
-      for (const change of changeQueue.pending(500)) {
-        if (blocked.has(change.objectId)) {
-          items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'upload', status: 'skipped', errorCode: 'change_conflict' });
-          continue;
-        }
-        let receipt;
-        try { receipt = await client.appendChange(change); }
-        catch (error) {
-          if (error.code === 'change_conflict') {
-            const conflict = error.details.change ?? {};
-            blocked.add(change.objectId);
-            conflicts.set(change.objectId, { objectId: change.objectId, conflictId: conflict.conflictId ?? null,
-              branchOperationIds: [change.operationId] });
-            items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'upload',
-              ...(Number.isSafeInteger(conflict.version) ? { version: conflict.version } : {}), status: 'conflict', errorCode: 'change_conflict' });
-            current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [change.objectId]: conflicts.get(change.objectId) } };
-            store.write(current);
-            continue;
-          }
-          throw error;
-        }
-        await onUploaded(change, receipt);
-        changeQueue.acknowledge([change.operationId]);
-        uploaded++;
-        items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'upload',
-          ...(Number.isSafeInteger(receipt.version) ? { version: receipt.version } : {}), status: 'uploaded', errorCode: null });
-      }
-
-      let cursor = current.changeCursor ?? 0;
-      while (true) {
-        const page = await client.listChanges({ after: cursor, limit: 100 });
-        for (const conflict of page.conflicts ?? []) {
-          blocked.add(conflict.objectId);
-          conflicts.set(conflict.objectId, conflict);
-          items.push({ objectId: conflict.objectId, objectType: conflict.objectType, direction: 'download',
-            status: 'conflict', errorCode: 'change_conflict' });
-          current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [conflict.objectId]: conflict } };
-        }
-        if (conflicts.size) store.write(current);
-        for (const resolution of page.resolutions ?? []) {
-          const localBranches = changeQueue.pending(500).filter(change => resolution.branchOperationIds?.includes(change.operationId));
-          const result = applyResolution
-            ? await applyResolution(resolution, localBranches)
-            : localBranches.length && !localBranches.some(change => createHash('sha256').update(JSON.stringify(change.payload)).digest('hex') === resolution.payloadDigest)
-              ? 'changed' : await applyChange(resolution);
-          if (result === 'changed') {
-            items.push({ objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
-              ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'pending', errorCode: null });
-            return { uploaded, applied, cursor, pending: resolution, items };
-          }
-          if (result === true) applied++;
-          else if (result !== 'branched') {
-            items.push({ objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
-              ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'pending', errorCode: null });
-            return { uploaded, applied, cursor, pending: resolution, items };
-          }
-          if (result === true) items.push({ objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
-            ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'applied', errorCode: null });
-          if (localBranches.length) changeQueue.acknowledge(localBranches.map(change => change.operationId));
-          const nextConflicts = { ...(current.changeConflicts ?? {}) };
-          if (result !== 'branched') delete nextConflicts[resolution.objectId];
-          current = { ...current, changeConflicts: nextConflicts };
-          store.write(current);
-        }
-        for (const change of page.changes) {
+      try {
+        for (const change of changeQueue.pending(500)) {
           if (blocked.has(change.objectId)) {
-            items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'download',
-              ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'skipped', errorCode: 'change_conflict' });
+            await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'upload', status: 'skipped', errorCode: 'change_conflict' });
             continue;
           }
-          if (change.deviceId !== current.deviceId) {
-            const didApply = await applyChange(change);
-            if (didApply !== true) {
-              items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'download',
-                ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'pending', errorCode: null });
-              return { uploaded, applied, cursor, pending: change, items };
+          let receipt;
+          try { receipt = await client.appendChange(change); }
+          catch (error) {
+            if (error.code === 'change_conflict') {
+              const conflict = error.details.change ?? {};
+              blocked.add(change.objectId);
+              conflicts.set(change.objectId, { objectId: change.objectId, conflictId: conflict.conflictId ?? null,
+                branchOperationIds: [change.operationId] });
+              await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'upload',
+                ...(Number.isSafeInteger(conflict.version) ? { version: conflict.version } : {}), status: 'conflict', errorCode: 'change_conflict' });
+              current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [change.objectId]: conflicts.get(change.objectId) } };
+              store.write(current);
+              continue;
             }
-            applied++;
-            items.push({ objectId: change.objectId, objectType: change.objectType, direction: 'download',
-              ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'applied', errorCode: null });
+            await record({ ...metadataFor(change), objectId: change.objectId,
+              objectType: change.objectType, direction: 'upload', status: 'failed',
+              errorCode: /^[a-z0-9_-]{1,80}$/u.test(error.code ?? '') ? error.code : 'sync_upload_failed' });
+            throw error;
           }
-          await client.acknowledgeChanges(change.sequence);
-          cursor = change.sequence;
-          current = { ...current, changeCursor: cursor };
-          store.write(current);
+          await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'upload',
+            ...(Number.isSafeInteger(receipt.version) ? { version: receipt.version } : {}), status: 'uploaded', errorCode: null });
+          uploaded++;
+          await onUploaded(change, receipt);
+          changeQueue.acknowledge([change.operationId]);
         }
-        if (page.cursor > cursor) {
-          await client.acknowledgeChanges(page.cursor);
-          cursor = page.cursor;
-          current = { ...current, changeCursor: cursor };
-          store.write(current);
+
+        let cursor = current.changeCursor ?? 0;
+        while (true) {
+          const page = await client.listChanges({ after: cursor, limit: 100 });
+          for (const conflict of page.conflicts ?? []) {
+            blocked.add(conflict.objectId);
+            conflicts.set(conflict.objectId, conflict);
+            await record({ ...metadataFor(conflict), objectId: conflict.objectId, objectType: conflict.objectType, direction: 'download',
+              status: 'conflict', errorCode: 'change_conflict' });
+            current = { ...current, changeConflicts: { ...(current.changeConflicts ?? {}), [conflict.objectId]: conflict } };
+          }
+          if (conflicts.size) store.write(current);
+          for (const resolution of page.resolutions ?? []) {
+            const localBranches = changeQueue.pending(500).filter(change => resolution.branchOperationIds?.includes(change.operationId));
+            const result = applyResolution
+              ? await applyResolution(resolution, localBranches)
+              : localBranches.length && !localBranches.some(change => createHash('sha256').update(JSON.stringify(change.payload)).digest('hex') === resolution.payloadDigest)
+                ? 'changed' : await applyChange(resolution);
+            if (result === 'changed') {
+              await record({ ...metadataFor(resolution), objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
+                ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'pending', errorCode: null });
+              return { uploaded, applied, cursor, pending: resolution, items };
+            }
+            if (result === true) applied++;
+            else if (result !== 'branched') {
+              await record({ ...metadataFor(resolution), objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
+                ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'pending', errorCode: null });
+              return { uploaded, applied, cursor, pending: resolution, items };
+            }
+            if (result === true) await record({ ...metadataFor(resolution), objectId: resolution.objectId, objectType: resolution.objectType, direction: 'download',
+              ...(Number.isSafeInteger(resolution.version) ? { version: resolution.version } : {}), status: 'applied', errorCode: null });
+            if (localBranches.length) changeQueue.acknowledge(localBranches.map(change => change.operationId));
+            const nextConflicts = { ...(current.changeConflicts ?? {}) };
+            if (result !== 'branched') delete nextConflicts[resolution.objectId];
+            current = { ...current, changeConflicts: nextConflicts };
+            store.write(current);
+          }
+          for (const change of page.changes) {
+            if (blocked.has(change.objectId)) {
+              await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'download',
+                ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'skipped', errorCode: 'change_conflict' });
+              continue;
+            }
+            if (change.deviceId !== current.deviceId) {
+              const didApply = await applyChange(change);
+              if (didApply !== true) {
+                await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'download',
+                  ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'pending', errorCode: null });
+                return { uploaded, applied, cursor, pending: change, items };
+              }
+              applied++;
+              await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'download',
+                ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'applied', errorCode: null });
+            }
+            await client.acknowledgeChanges(change.sequence);
+            cursor = change.sequence;
+            current = { ...current, changeCursor: cursor };
+            store.write(current);
+          }
+          if (page.cursor > cursor) {
+            await client.acknowledgeChanges(page.cursor);
+            cursor = page.cursor;
+            current = { ...current, changeCursor: cursor };
+            store.write(current);
+          }
+          if (!page.hasMore) break;
         }
-        if (!page.hasMore) break;
+        return { uploaded, applied, cursor, conflicts: [...conflicts.values()], items };
+      } catch (error) {
+        error.partialResult = { uploaded, applied, items, conflicts: [...conflicts.values()] };
+        throw error;
       }
-      return { uploaded, applied, cursor, conflicts: [...conflicts.values()], items };
     },
 
     async connect({ serverUrl, pairingCode, deviceName }) {

@@ -40,7 +40,7 @@ function validateBatchItem(value) {
     && text(value.objectId, SYNC_V2_LIMITS.objectIdBytes) && /^[\x20-\x7e]+$/u.test(value.objectId)
     && objectTypes.includes(value.objectType) && ['upload', 'download'].includes(value.direction)
     && ['create', 'update', 'delete', 'report', 'install'].includes(value.action)
-    && nullable(value.extensionName, name => text(name, 214) && /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/u.test(name))
+    && nullable(value.extensionName, name => text(name, 214) && /^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u.test(name))
     && nullable(value.scopeId, id => text(id, 128)) && nullable(value.path, relativePath)
     && nullable(value.bytes, integer) && nullable(value.sha256, digest)
     && nullable(value.version, version => integer(version) && version > 0)

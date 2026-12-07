@@ -18,6 +18,7 @@ function collect(root, current = root, output = {}) {
 
 function archiveExtension(directory) {
   if (!existsSync(directory)) throw new Error('extension_not_found');
+  if (lstatSync(directory).isSymbolicLink()) throw new Error('extension_symlink_forbidden');
   return Buffer.from(zipSync(collect(directory), { mtime: new Date(2000, 0, 1) }));
 }
 
@@ -34,17 +35,22 @@ function installedExtensionDirectory(extensionsDir, name) {
   return existsSync(nodeModule) ? nodeModule : join(extensionsDir, ...name.split('/'));
 }
 
-function installedPackages(extensionsDir) {
+function installedPackages(extensionsDir, { tolerateErrors = false } = {}) {
   const manifestFile = join(extensionsDir, 'package.json');
   if (!existsSync(manifestFile)) return [];
   const manifest = JSON.parse(readFileSync(manifestFile, 'utf8').replace(/^\uFEFF/u, ''));
   const dependencies = manifest?.dependencies ?? {};
   if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies)) throw new Error('invalid_extensions_manifest');
   return Object.keys(dependencies).sort().map(name => {
-    const archive = archiveExtension(installedExtensionDirectory(extensionsDir, name));
-    const parsed = validateExtensionArchive(archive);
-    if (parsed.name !== name) throw new Error('extension_identity_mismatch');
-    return { ...parsed, archive };
+    try {
+      const archive = archiveExtension(installedExtensionDirectory(extensionsDir, name));
+      const parsed = validateExtensionArchive(archive);
+      if (parsed.name !== name) throw new Error('extension_identity_mismatch');
+      return { ...parsed, archive };
+    } catch (error) {
+      if (!tolerateErrors) throw error;
+      return { name, error };
+    }
   });
 }
 
@@ -52,6 +58,7 @@ function createExtensionPublisher({ extensionsDir, connection, publish }) {
   if (typeof extensionsDir !== 'string' || typeof connection !== 'function' || typeof publish !== 'function') throw new TypeError('invalid extension publisher');
   return Object.freeze({
     installed: () => installedPackages(extensionsDir),
+    scanInstalled: () => installedPackages(extensionsDir, { tolerateErrors: true }),
     async publishInstalled(name) {
       if (typeof name !== 'string' || !/^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u.test(name)) throw new TypeError('invalid extension name');
       const archive = archiveExtension(installedExtensionDirectory(extensionsDir, name));

@@ -40,7 +40,7 @@
  */
 const { app, crashReporter, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, net, safeStorage, screen, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const http = require('node:http');
 const { Readable } = require('node:stream');
 const { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
@@ -311,6 +311,10 @@ const core = new CoreHost({
 const { createDeviceStore } = require('./sync/device-store.cjs');
 const { createChangeQueue } = require('./sync/change-queue.cjs');
 const { createSyncHistoryStore } = require('./sync/history-store.cjs');
+const { createBatchJournal } = require('./sync/batch-journal.cjs');
+const { runBatchSession } = require('./sync/batch-session.cjs');
+const { normalizeTransferItem } = require('./sync/batch-result.cjs');
+const { migrateLegacyHistory } = require('./sync/history-migration.cjs');
 const { createDesktopSyncManager } = require('./sync/desktop-manager.cjs');
 const { createSyncSourceAdapter } = require('./sync/source-adapter.cjs');
 const { createSyncSourceState, createSyncCoordinator } = require('./sync/source-coordinator.cjs');
@@ -376,15 +380,32 @@ const syncCoordinator = createSyncCoordinator({
   manager: syncManager,
 });
 const syncRunner = createSyncRunner({
-  syncOnce: () => runSyncOperation(async () => {
+  syncOnce: ({ trigger }) => runSyncOperation(async () => {
     const connection = syncDeviceStore.read();
-    if (connection && !syncManager.status().needsRestore) {
-      try {
-        await extensionSync.sync({ serverUrl: connection.serverUrl, deviceToken: connection.token });
+    if (!connection || !syncManager.status().connected || syncManager.status().needsRestore) return syncCoordinator.syncOnce();
+    migrateLegacyHistory({ filePath: join(DATA, 'sync-local', 'history.bin'),
+      directory: join(DATA, 'sync-local', 'legacy-history'), safeStorage });
+    const namespace = createHash('sha256').update(`${connection.serverUrl}:${connection.deviceId}`).digest('hex');
+    const journal = createBatchJournal({ directory: join(DATA, 'sync-local', 'batches', namespace), safeStorage });
+    const client = createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch });
+    return runBatchSession({ journal, client, trigger, syncOnce: async ({ onItem }) => {
+      let extensionItems;
+      try { extensionItems = (await extensionSync.sync({ serverUrl: connection.serverUrl, deviceToken: connection.token })).items; }
+      catch (error) {
+        extensionItems = [normalizeTransferItem({ objectId: 'extension-inventory', objectType: 'extension-inventory',
+          action: 'report', direction: 'upload', status: 'failed', errorCode: 'extension_sync_failed' })];
+        console.warn('[sync] extension synchronization failed', error?.code ?? 'extension_sync_failed');
       }
-      catch (error) { console.warn('[sync] extension synchronization failed', error?.code ?? error?.message ?? error); }
-    }
-    return syncCoordinator.syncOnce();
+      for (const item of extensionItems) await onItem(item);
+      try {
+        const ordinary = await syncCoordinator.syncOnce({ onItem });
+        return { ...ordinary, items: [...extensionItems, ...(ordinary.items ?? [])] };
+      } catch (error) {
+        error.partialResult = { ...(error.partialResult ?? {}),
+          items: [...extensionItems, ...(error.partialResult?.items ?? [])] };
+        throw error;
+      }
+    } });
   }),
   onResult: ({ result }) => {
     if (result?.restartRequired && core.state === 'running') return core.restart();
