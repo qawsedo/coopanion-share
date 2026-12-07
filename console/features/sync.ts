@@ -26,7 +26,7 @@ declare global {
       connect(input: { serverUrl: string; pairingCode: string; deviceName: string }): Promise<SyncStatus>;
       retryConnection(): Promise<SyncStatus>;
       cancelPendingConnection(): Promise<void>;
-      syncNow(): Promise<{ offline?: boolean; conflict?: unknown; restartRequired?: boolean; pending?: unknown }>;
+      syncNow(): Promise<{ offline?: boolean; conflict?: unknown; conflicts?: unknown[]; restartRequired?: boolean; pending?: unknown; needsRestore?: boolean; disconnected?: boolean }>;
       checkRemote(): Promise<SyncStatus>;
       publish(): Promise<{ published: boolean; unchanged: boolean; snapshot: { revision: string } }>;
       restore(): Promise<{ snapshot: { revision: string } }>;
@@ -239,6 +239,13 @@ async function mount({ root, signal }: PageContext): Promise<void> {
         summary.className = 'sync-history-summary';
         summary.append(time, deviceName, stateLabel);
         group.append(summary);
+        const counts = event.counts ?? {};
+        const totals = root.ownerDocument.createElement('p');
+        totals.textContent = `${H[20]}: ${counts.uploaded ?? 0} · ${H[21]}: ${counts.applied ?? 0} · ${H[18]}: ${counts.conflicts ?? 0} · ${H[22]}: ${counts.skipped ?? 0} · ${H[19]}: ${counts.failed ?? 0}`;
+        group.append(totals);
+        if (event.errorCode) {
+          const reason = root.ownerDocument.createElement('code'); reason.textContent = event.errorCode; group.append(reason);
+        }
         for (const [itemIndex, item] of (event.items ?? []).entries()) {
           const row = root.ownerDocument.createElement('button'); row.type = 'button'; row.className = 'sync-history-row';
           const itemStatus = item.status === 'uploaded' ? H[20] : item.status === 'applied' ? H[21] : item.status === 'conflict' ? H[18]
@@ -335,12 +342,14 @@ async function mount({ root, signal }: PageContext): Promise<void> {
       detail.append(term, description);
     }
     content.append(detail);
-    content.append(button(syncNowLabel, async () => perform(async () => {
+    const syncNow = button(syncNowLabel, async () => perform(async () => {
       const result = await bridge.syncNow();
-      status.textContent = result.offline ? R.offline : result.conflict || result.pending ? R.conflict : result.restartRequired ? R.restart : R.done;
       render(await bridge.status());
-      status.textContent = result.offline ? R.offline : result.conflict || result.pending ? R.conflict : result.restartRequired ? R.restart : R.done;
-    }, R.done)));
+      status.textContent = result.needsRestore ? S.needsRestore : result.disconnected ? S.disconnected
+        : result.offline ? R.offline : result.conflict || result.conflicts?.length ? R.conflict : result.pending ? H[23] : result.restartRequired ? R.restart : R.done;
+    }, R.done));
+    syncNow.disabled = value.needsRestore;
+    content.append(syncNow);
     if (value.needsRestore) {
       const notice = root.ownerDocument.createElement('p'); notice.className = 'sync-notice'; notice.textContent = C.updated; content.append(notice);
       content.append(button(S.restore, async () => perform(async () => { await bridge.restore(); render(await bridge.status()); }, S.okRestore)));
@@ -356,7 +365,9 @@ async function mount({ root, signal }: PageContext): Promise<void> {
   };
   const perform = async (run: () => Promise<void>, success: string) => {
     status.textContent = S.loading;
-    for (const control of content.querySelectorAll('button,input')) (control as HTMLButtonElement | HTMLInputElement).disabled = true;
+    const controls = [...content.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('button,input,select')]
+      .map(control => ({ control, disabled: control.disabled }));
+    for (const { control } of controls) control.disabled = true;
     try { await run(); if (!status.textContent || status.textContent === S.loading) status.textContent = success; }
     catch (error) {
       const stage = error && typeof error === 'object' && 'stage' in error ? error.stage : null;
@@ -367,6 +378,8 @@ async function mount({ root, signal }: PageContext): Promise<void> {
         : stage === 'device-verification' ? `${S.verificationFailed}: ${errorText(error)}`
           : stage === 'local-credential-storage' ? S.storageFailed : `${S.failed}: ${errorText(error)}`;
       status.textContent = message;
+    } finally {
+      for (const { control, disabled } of controls) if (control.isConnected) control.disabled = disabled;
     }
   };
   try { render(await bridge.status()); }

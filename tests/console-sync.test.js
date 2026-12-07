@@ -26,12 +26,12 @@ it('keeps a pending device out of the connected state and exposes retry', async 
     overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
   syncPage.mount({ root, signal: controller.signal, ui });
 
-  await vi.waitFor(() => expect(root.querySelectorAll('button')).toHaveLength(2));
+  await vi.waitFor(() => expect(root.textContent).toContain('等待服务器验证'));
   expect(root.querySelector('form')).toBeNull();
-  const retry = root.querySelector('button');
+  const retry = [...root.querySelectorAll('button')].find(button => button.textContent === '重试验证');
   expect(retry).toBeTruthy();
   retry.click();
-  await vi.waitFor(() => expect(root.querySelectorAll('button').length).toBeGreaterThan(2));
+  await vi.waitFor(() => expect(root.textContent).toContain('已连接'));
   expect(root.querySelector('form')).toBeNull();
 });
 
@@ -61,8 +61,8 @@ it('replaces the pairing form with retry controls after device verification fail
   root.querySelector('form button').click();
 
   await vi.waitFor(() => expect(root.querySelector('form')).toBeNull());
-  expect(root.textContent).toMatch(/unauthorized/);
-  expect(root.querySelectorAll('button')).toHaveLength(2);
+  expect(root.textContent).toContain('设备验证失败');
+  expect([...root.querySelectorAll('button')].some(button => button.textContent === '重试验证')).toBe(true);
 });
 
 it('loads account sync history and opens a single item preview on selection', async () => {
@@ -70,7 +70,7 @@ it('loads account sync history and opens a single item preview on selection', as
   windows.push(dom);
   const root = dom.window.document.querySelector('main');
   const controller = new dom.window.AbortController();
-  const event = { eventId: '00000000-0000-4000-8000-000000000201', kind: 'incremental', status: 'success',
+  const event = { eventId: '00000000-0000-4000-8000-000000000201', kind: 'incremental', status: 'failed', errorCode: 'sync_operation_in_progress',
     startedAt: '2026-12-06T01:00:00.000Z', finishedAt: '2026-12-06T01:00:01.000Z', deviceName: 'fixture desktop',
     counts: { uploaded: 1 }, items: [{ itemIndex: 0, objectId: 'memory/example', objectType: 'memory', direction: 'upload', version: 1, status: 'uploaded' }] };
   const previewHistory = vi.fn(async () => ({ content: { text: 'preview value' }, redacted: true }));
@@ -89,13 +89,15 @@ it('loads account sync history and opens a single item preview on selection', as
   const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set: () => {} },
     overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
   syncPage.mount({ root, signal: controller.signal, ui });
-  await vi.waitFor(() => expect(root.querySelector('.sync-history')).not.toBeNull());
+  await vi.waitFor(() => expect(root.textContent).toContain('同步历史'));
   expect(root.textContent).toContain('2026-12-06 09:00:01 UTC+8');
   expect(root.textContent).toContain('2026-12-06 09:00:02 UTC+8');
+  expect(root.textContent).toContain('sync_operation_in_progress');
+  expect(root.textContent).toContain('已上传: 1');
   const dates = root.querySelectorAll('input[type="datetime-local"]');
   dates[0].value = '2026-12-06T09:00';
   dates[1].value = '2026-12-07T00:00';
-  root.querySelector('.sync-history button').click();
+  [...root.querySelectorAll('button')].find(button => button.textContent === '搜索').click();
   await vi.waitFor(() => expect(historyQueries.at(-1)).toMatchObject({ from: '2026-12-06T01:00:00.000Z', to: '2026-12-06T16:00:00.000Z' }));
   expect(previewHistory).not.toHaveBeenCalled();
   const row = [...root.querySelectorAll('button')].find(button => button.textContent?.includes('memory/example'));
@@ -103,4 +105,55 @@ it('loads account sync history and opens a single item preview on selection', as
   row.click();
   await vi.waitFor(() => expect(previewHistory).toHaveBeenCalledWith({ kind: 'change', eventId: event.eventId, itemIndex: 0 }, { reveal: false }));
   expect(root.textContent).toContain('preview value');
+});
+
+it('disables immediate sync while the server snapshot requires restoration', async () => {
+  const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' });
+  windows.push(dom);
+  const root = dom.window.document.querySelector('main');
+  const controller = new dom.window.AbortController();
+  dom.window.coopanionSync = { status: async () => ({ connected: true, needsRestore: true, deviceName: 'fixture desktop' }) };
+  const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set() {} }, overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
+  syncPage.mount({ root, signal: controller.signal, ui });
+  await vi.waitFor(() => expect(root.textContent).toContain('恢复服务器数据'));
+  expect([...root.querySelectorAll('button')].find(button => button.textContent === '立即同步').disabled).toBe(true);
+});
+
+it('allows retrying a failed manual sync without reloading the page', async () => {
+  const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' });
+  windows.push(dom);
+  const root = dom.window.document.querySelector('main');
+  const controller = new dom.window.AbortController();
+  let attempts = 0;
+  dom.window.coopanionSync = {
+    status: async () => ({ connected: true, needsRestore: false, deviceName: 'fixture desktop' }),
+    syncNow: async () => { if (++attempts === 1) throw new Error('fixture failure'); return { uploaded: 1 }; },
+  };
+  const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set() {} }, overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
+  syncPage.mount({ root, signal: controller.signal, ui });
+  const syncButton = () => [...root.querySelectorAll('button')].find(button => button.textContent === '立即同步');
+  await vi.waitFor(() => expect(syncButton()).toBeTruthy());
+  syncButton().click();
+  await vi.waitFor(() => expect(root.textContent).toContain('fixture failure'));
+  expect(syncButton().disabled).toBe(false);
+  syncButton().click();
+  await vi.waitFor(() => expect(root.querySelector('[role="status"]').textContent).toBe('同步完成。'));
+  expect(attempts).toBe(2);
+});
+
+it('shows returned object conflicts instead of reporting manual sync complete', async () => {
+  const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' });
+  windows.push(dom);
+  const root = dom.window.document.querySelector('main');
+  const controller = new dom.window.AbortController();
+  dom.window.coopanionSync = {
+    status: async () => ({ connected: true, needsRestore: false }),
+    syncNow: async () => ({ conflicts: [{ objectId: 'memory/shared' }] }),
+  };
+  const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set() {} }, overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
+  syncPage.mount({ root, signal: controller.signal, ui });
+  const syncButton = () => [...root.querySelectorAll('button')].find(button => button.textContent === '立即同步');
+  await vi.waitFor(() => expect(syncButton()).toBeTruthy());
+  syncButton().click();
+  await vi.waitFor(() => expect(root.querySelector('[role="status"]').textContent).toContain('同步冲突'));
 });
