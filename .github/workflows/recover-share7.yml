@@ -1,0 +1,101 @@
+name: recover share.7 publication
+
+on:
+  push:
+    branches: [codex/recover-share7]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: recover-share7-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: qawsedo/coopanion-share
+      SOURCE_COMMIT: 30d799ed4e966353d32f53fbf099f0e2687a17b1
+      SOURCE_RUN: '47822369758'
+      RELEASE_TAG: v0.2.28-share.7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 30d799ed4e966353d32f53fbf099f0e2687a17b1
+          persist-credentials: false
+      - name: Verify the source build and tag
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/source-run.json"
+          gh api "repos/$REPO/actions/runs/$SOURCE_RUN/jobs" > "$RUNNER_TEMP/source-jobs.json"
+          test "$(gh api "repos/$REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$SOURCE_COMMIT"
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          run = json.loads((root / 'source-run.json').read_text())
+          jobs = json.loads((root / 'source-jobs.json').read_text())['jobs']
+          assert run['head_sha'] == os.environ['SOURCE_COMMIT']
+          assert run['path'] == '.github/workflows/release.yml'
+          build = next(job for job in jobs if job['name'] == 'build')
+          assert build['conclusion'] == 'success'
+          passed = {step['name'] for step in build['steps'] if step['conclusion'] == 'success'}
+          for name in ['Run pnpm run test', 'Run pnpm run test:worlds', 'Run pnpm run typecheck', 'Run pnpm run typecheck:web', 'Run pnpm run typecheck:worlds', 'Verify the Windows x64 release', 'Exercise the Windows installer']:
+              assert name in passed, name
+          PY
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-x64-release
+          run-id: 47822369758
+          github-token: ${{ github.token }}
+          path: release-artifacts
+      - name: Verify the installer and update metadata
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib, re
+          root = pathlib.Path('release-artifacts')
+          version = os.environ['RELEASE_TAG'][1:]
+          name = f'Coopanion-Setup-{version}.exe'
+          payload = (root / name).read_bytes()
+          manifest = json.loads((root / 'manifest.json').read_text())
+          sha256 = hashlib.sha256(payload).hexdigest()
+          sha512 = base64.b64encode(hashlib.sha512(payload).digest()).decode()
+          assert manifest['version'] == version and manifest['arch'] == 'x64'
+          assert manifest['buildCommit'] == os.environ['SOURCE_COMMIT']
+          assert manifest['fileName'] == name and manifest['bytes'] == len(payload)
+          assert manifest['sha256'] == sha256
+          assert sha256 == '02060760a3c1cc9782beff51e589e6a1ccd6e64c1d7962d85423174c3b829bb3'
+          assert f'{sha256}  {name}' in (root / 'SHA256SUMS.txt').read_text().splitlines()
+          update = (root / 'share.yml').read_text()
+          assert re.search(r'^version:\s*(.+)$', update, re.M)[1].strip() == version
+          assert re.search(r'^sha512:\s*(.+)$', update, re.M)[1].strip() == sha512
+          assert name in update and (root / f'{name}.blockmap').stat().st_size > 0
+          print(json.dumps({'version': version, 'buildCommit': manifest['buildCommit'], 'bytes': len(payload), 'sha256': sha256}))
+          PY
+      - name: Upload the verified assets
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" --repo "$REPO" --clobber \
+            release-artifacts/Coopanion-Setup-0.2.28-share.7.exe \
+            release-artifacts/Coopanion-Setup-0.2.28-share.7.exe.blockmap \
+            release-artifacts/share.yml release-artifacts/SHA256SUMS.txt
+          gh api "repos/$REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          releases = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'releases.json').read_text())
+          release = next(item for item in releases if item['tag_name'] == os.environ['RELEASE_TAG'])
+          assets = {item['name']: item for item in release['assets']}
+          for name in ['Coopanion-Setup-0.2.28-share.7.exe', 'Coopanion-Setup-0.2.28-share.7.exe.blockmap', 'share.yml', 'SHA256SUMS.txt']:
+              payload = (pathlib.Path('release-artifacts') / name).read_bytes()
+              asset = assets[name]
+              assert asset['state'] == 'uploaded' and asset['size'] == len(payload), name
+              assert asset['digest'] == 'sha256:' + hashlib.sha256(payload).hexdigest(), name
+          PY
+      - name: Publish the verified release
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --repo "$REPO" --draft=false --prerelease
+          gh api "repos/$REPO/releases/tags/$RELEASE_TAG" --jq '{tag_name,draft,prerelease,published_at,html_url}'
