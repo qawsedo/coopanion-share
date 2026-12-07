@@ -5,6 +5,36 @@ const require = createRequire(import.meta.url);
 const { createSyncCoordinator } = require('../app/sync/source-coordinator.cjs');
 
 describe('desktop sync coordinator', () => {
+  it('counts the same conflicting object once across exchange passes', async () => {
+    const conflict = { objectId: 'memory/shared', conflictId: 'fixture-conflict' };
+    const coordinator = createSyncCoordinator({ source: { scan: () => [] },
+      state: { read: () => ({ heads: {}, pending: {} }) }, queue: { pending: () => [] },
+      manager: { status: () => ({ connected: true }), syncChanges: async () => ({ uploaded: 0, applied: 0, conflicts: [conflict] }) } });
+    expect((await coordinator.syncOnce()).conflicts).toEqual([conflict]);
+  });
+
+  it('retains completed transfers when the second exchange goes offline', async () => {
+    const uploaded = { objectId: 'memory/local', objectType: 'memory', direction: 'upload', status: 'uploaded' };
+    let exchanges = 0;
+    const coordinator = createSyncCoordinator({ source: { scan: () => [] },
+      state: { read: () => ({ heads: {}, pending: {} }) }, queue: { pending: () => [] },
+      manager: { status: () => ({ connected: true }), syncChanges: async () => {
+        if (exchanges++) throw Object.assign(new Error('offline'), { code: 'ECONNREFUSED' });
+        return { uploaded: 1, applied: 0, items: [uploaded], conflicts: [] };
+      } } });
+    expect(await coordinator.syncOnce()).toMatchObject({ offline: true, uploaded: 1, items: [uploaded] });
+  });
+
+  it('preserves object outcomes from both exchange passes', async () => {
+    const uploaded = { objectId: 'memory/local', objectType: 'memory', direction: 'upload', status: 'uploaded' };
+    const applied = { objectId: 'memory/remote', objectType: 'memory', direction: 'download', status: 'applied' };
+    const exchanges = [{ uploaded: 1, applied: 0, items: [uploaded], conflicts: [] }, { uploaded: 0, applied: 1, items: [applied], conflicts: [] }];
+    const coordinator = createSyncCoordinator({ source: { scan: () => [] },
+      state: { read: () => ({ heads: {}, pending: {} }) }, queue: { pending: () => [] },
+      manager: { status: () => ({ connected: true }), syncChanges: async () => exchanges.shift() } });
+    const result = await coordinator.syncOnce();
+    expect(result).toMatchObject({ uploaded: 1, applied: 1, items: [uploaded, applied] });
+  });
   it('queues a deletion for a previously synchronized shared extension file', () => {
     const pending = [];
     const queue = { pending: () => [...pending], enqueue: change => pending.push(change) };

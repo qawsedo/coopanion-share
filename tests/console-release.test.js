@@ -37,7 +37,7 @@ describe('the version line of a build that updates itself', () => {
     const link = brand.querySelector('a.release-hint');
     expect(link.textContent).toBe(S.updateFailedShort('9.9.9'));
     expect(link.title).toBe(S.updateFailed('9.9.9'));
-    expect(link.href).toMatch(/\/releases\/latest$/);
+    expect(link.href).toBe('https://github.com/qawsedo/coopanion-share/releases');
 
     life.abort();
     expect(run.listening()).toBe(0);

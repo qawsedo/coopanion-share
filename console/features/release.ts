@@ -5,7 +5,7 @@ import { APP_CHANNEL, APP_VERSION } from '../app-version.ts';
 import { S } from './strings.ts';
 
 const REPO_URL = 'https://github.com/qawsedo/coopanion-share';
-const RELEASES_URL = `${REPO_URL}/releases/latest`;
+const RELEASES_URL = `${REPO_URL}/releases`;
 
 /** 更新器的一步(app/updater.cjs)。 */
 export interface UpdateStep { phase: 'downloading' | 'ready' | 'failed'; version: string }

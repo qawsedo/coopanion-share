@@ -9,7 +9,8 @@ function createSyncRunner({ syncOnce, intervalMs = 30_000, onResult = () => {}, 
     if (active) return active;
     const startedAt = new Date().toISOString();
     active = Promise.resolve().then(syncOnce).then(async (result) => {
-      const event = createHistoryEvent({ result, startedAt, error: null });
+      const event = result?.needsRestore || result?.disconnected || result?.busy ? null
+        : createHistoryEvent({ result, startedAt, error: null });
       await persistAndReport(event);
       await onResult({ result, error: null, event });
       return result;
@@ -51,14 +52,15 @@ function createSyncRunner({ syncOnce, intervalMs = 30_000, onResult = () => {}, 
       status,
       counts,
       requestId: randomUUID(),
-      errorCode: error ? safeCode(error.code) ?? 'sync_failed' : null,
+      errorCode: error ? safeCode(error.code) ?? 'sync_failed'
+        : result?.offline ? 'sync_offline' : result?.pending ? 'sync_pending' : null,
       items,
     };
   }
 
   async function persistAndReport(event) {
     if (!historyStore) return;
-    try { historyStore.enqueue(event); } catch { return; }
+    if (event) { try { historyStore.enqueue(event); } catch { return; } }
     if (!reportHistory) return;
     for (const pending of historyStore.pending(50)) {
       try {

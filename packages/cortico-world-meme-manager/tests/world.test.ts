@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import type { ToolCallContext, ToolOutcome } from 'cortico/core/types.ts';
+import { fileURLToPath } from 'node:url';
+import type { ToolCallContext, ToolOutcome, WorldHost } from 'cortico/core/types.ts';
+import { renderTemplate, templateVarNames } from 'cortico/core/template.ts';
+import { exportDescribe } from 'cortico/extensions/describe-export.ts';
+import { MEME_MANAGER } from '../src/definition.ts';
 import { COMMUNITY_INDEX_URL } from '../src/market.ts';
 import { MemeManagerWorld } from '../src/world.ts';
 
@@ -35,11 +39,25 @@ describe('MemeManagerWorld.meme_show', () => {
     expect(blob && 'bytes' in blob ? blob.bytes : undefined).toEqual(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]));
   });
 
-  it('fails when the requested category is absent or empty', async () => {
+  it.each(['missing/category', 'synthetic-pack/missing'])('offers a usable installed reference when %s is absent', async (categoryRef) => {
+    const dataDir = await packRoot();
+    await writePack(dataDir, 'greetings', 'png', [137, 80, 78, 71, 13, 10, 26, 10]);
+    const world = new MemeManagerWorld({ dataDir, timezone: 'UTC' });
+    const show = world.tools()[0].handler;
+    const outcome = await show({ categoryRef }, {} as ToolCallContext) as ToolOutcome;
+    expect(outcome.failed).toBe(true);
+    const available = outcome.text.match(/Available category references: ([^.]+)\./)?.[1];
+    expect(available).toBe('synthetic-pack/greetings');
+    const selected = await show({ categoryRef: available }, {} as ToolCallContext) as ToolOutcome;
+    expect(selected.failed).not.toBe(true);
+    expect(selected.blobs?.[0]).toMatchObject({ mime: 'image/png' });
+  });
+
+  it('reports that no category references are available when no packs are installed', async () => {
     const dataDir = await packRoot();
     const world = new MemeManagerWorld({ dataDir, timezone: 'UTC' });
     const outcome = await world.tools()[0].handler({ categoryRef: 'missing/category' }, {} as ToolCallContext) as ToolOutcome;
-    expect(outcome).toMatchObject({ failed: true });
+    expect(outcome).toMatchObject({ failed: true, text: expect.stringContaining('Available category references: none.') });
   });
 
   it('returns every supported image MIME from the selected category', async () => {
@@ -71,6 +89,41 @@ describe('MemeManagerWorld.meme_show', () => {
     const outcome = await world.tools()[0].handler({ categoryRef: 'synthetic-pack/faces' }, {} as ToolCallContext) as ToolOutcome;
     const blob = outcome.blobs?.[0];
     expect(blob && 'bytes' in blob ? blob.bytes : undefined).toEqual(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 2]));
+  });
+});
+
+describe('MemeManagerWorld environment prompt', () => {
+  it.each([
+    { language: 'zh', heading: '可用的表情分类引用：' },
+    { language: 'en', heading: 'Available meme category references:' },
+  ] as const)('renders the $language prompt and installed categories through the Core template renderer', async ({ language, heading }) => {
+    const dataDir = await packRoot();
+    await writePack(dataDir, 'greetings', 'png', [137, 80, 78, 71, 13, 10, 26, 10]);
+    const world = new MemeManagerWorld({ dataDir, timezone: 'UTC' });
+    await world.start({} as WorldHost);
+    const doc = world.webUi(language).promptDocs![0];
+    const template = await readFile(doc.path, 'utf8');
+    const rendered = renderTemplate(template, world.envPromptVars());
+    expect(rendered).toContain(heading);
+    expect(rendered).toContain('synthetic-pack/greetings: Sample category');
+    expect(rendered).not.toContain('{{');
+    expect(templateVarNames(template)).toEqual(doc.vars!.map((variable) => variable.name));
+  });
+
+  it.each(['zh', 'en'] as const)('renders the empty inventory in the %s environment prompt', async (language) => {
+    const world = new MemeManagerWorld({ dataDir: await packRoot(), timezone: 'UTC' });
+    await world.start({} as WorldHost);
+    const doc = world.webUi(language).promptDocs![0];
+    const template = await readFile(doc.path, 'utf8');
+    expect(renderTemplate(template, world.envPromptVars())).toContain('No meme categories are installed.');
+  });
+
+  it('ships the generated World description with its environment prompt', async () => {
+    const shipped = JSON.parse(await readFile(new URL('../describe.json', import.meta.url), 'utf8'));
+    expect(shipped).toEqual(await exportDescribe('world', MEME_MANAGER, {
+      scratchDir: await packRoot(),
+      packageDir: fileURLToPath(new URL('../', import.meta.url)),
+    }));
   });
 });
 

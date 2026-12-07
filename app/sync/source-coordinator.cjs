@@ -143,11 +143,14 @@ function createSyncCoordinator({ source, state, queue, manager }) {
         catch (error) {
           if (error instanceof TypeError || error?.code === 'ECONNREFUSED' || error?.code === 'ETIMEDOUT') {
             return { offline: true, queued, pending: queue.pending(500).length, uploaded: initial.uploaded, applied: initial.applied,
-              cursor: initial.cursor, restartRequired };
+              cursor: initial.cursor, items: initial.items ?? [], conflicts: initial.conflicts ?? [], restartRequired };
           }
           throw error;
         }
         return { ...after, queued, uploaded: initial.uploaded + after.uploaded, applied: initial.applied + after.applied,
+          items: [...(initial.items ?? []), ...(after.items ?? [])],
+          conflicts: [...new Map([...(initial.conflicts ?? []), ...(after.conflicts ?? [])]
+            .map(conflict => [conflict.objectId, conflict])).values()],
           conflict: after.conflict ?? initial.conflict, pending: after.pending ?? initial.pending,
           cursor: after.cursor ?? initial.cursor, restartRequired };
       } finally { active = false; }

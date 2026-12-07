@@ -1,6 +1,6 @@
 /** First-run files of the app's deployment. */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultRegion, endpointName, firstVendor, vendorEntry } from 'cortico-provider-coo/src/vendors.ts';
@@ -69,11 +69,21 @@ export function seed(home: string, language: Language): void {
     keepCuaAsking(config);
     moveTerminalToConsole(deploy, config);
     renameKitten(config);
+    migrateMemeCategories(deploy);
   }
 }
 
 type Section = Record<string, unknown>;
 type WorldSections = { worlds?: Record<string, Section | undefined> };
+
+/** Persisted Meme Manager prompt overrides use the template variable `meme.categories`. */
+function migrateMemeCategories(deploy: string): void {
+  const file = join(deploy, 'worlds', 'meme-manager', 'ENV_PROMPT.md');
+  if (!existsSync(file)) return;
+  const text = readFileSync(file, 'utf8');
+  const migrated = text.replace(/(\{\{\s*)meme-manager\.categories(?=\s*(?:\||\}\}))/g, '$1meme.categories');
+  if (migrated !== text) writeFileSync(file, migrated);
+}
 
 /**
  * Cortico 0.2.0 renamed the `terminal` World to `console` and `logging.console` to `logging.stdout`:

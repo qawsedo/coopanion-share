@@ -5,6 +5,29 @@ const require = createRequire(import.meta.url);
 const { createSyncRunner } = require('../app/sync/runner.cjs');
 
 describe('desktop sync runner', () => {
+  it('keeps restore, disconnected and busy preconditions out of transfer history', async () => {
+    const history = [];
+    const results = [{ needsRestore: true }, { disconnected: true }, { busy: true }, { uploaded: 1, applied: 0 }];
+    const runner = createSyncRunner({ syncOnce: async () => results.shift(), historyStore: {
+      enqueue: event => history.push(event), pending: () => [], acknowledge() {},
+    } });
+    try {
+      await runner.syncNow(); await runner.syncNow(); await runner.syncNow();
+      expect(history).toEqual([]);
+      await runner.syncNow();
+      expect(history).toMatchObject([{ status: 'success', counts: { uploaded: 1 } }]);
+    } finally { runner.stop(); }
+  });
+
+  it('records a reason for offline transfer attempts', async () => {
+    const history = [];
+    const runner = createSyncRunner({ syncOnce: async () => ({ offline: true, pending: 1 }),
+      historyStore: { enqueue: event => history.push(event), pending: () => [], acknowledge() {} } });
+    try {
+      await runner.syncNow();
+      expect(history).toMatchObject([{ status: 'partial', errorCode: 'sync_offline' }]);
+    } finally { runner.stop(); }
+  });
   it('syncs after Core readiness and connection, and retries on its interval', async () => {
     vi.useFakeTimers();
     const syncOnce = vi.fn(async () => ({ uploaded: 0, applied: 0 }));
