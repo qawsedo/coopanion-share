@@ -1,6 +1,12 @@
-<!-- Owner: src/definition.ts (WorldDefinition) -->
+<!-- Owner: src/definition.ts (WorldDefinition), src/world.ts, src/ENV_PROMPT.md, src/ENV_PROMPT.en.md -->
 
 # Changelog
+
+## Unreleased
+
+- Render installed category references in the environment prompt and list available references when a requested category is unavailable.
+- Document complete attachment handles, four-second display, and text replies alongside memes in the environment prompt.
+- Provide Chinese and English environment prompts selected by request language.
 
 ## 0.2.0
 

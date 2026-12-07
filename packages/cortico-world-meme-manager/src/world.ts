@@ -9,7 +9,10 @@ import { MemeInstaller } from './meme-install.ts';
 import { MEME_MANAGER_TOOL_DECLS } from './tools.ts';
 import { text } from './i18n/index.ts';
 
-const ENV_PROMPT_FILE = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
+const ENV_PROMPT_FILES = {
+  zh: fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url)),
+  en: fileURLToPath(new URL('./ENV_PROMPT.en.md', import.meta.url)),
+} as const;
 type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 export interface MemeManagerWorldOptions {
@@ -33,7 +36,7 @@ export class MemeManagerWorld implements World {
   }
 
   envPromptVars(): Record<string, string> {
-    return { 'meme-manager.categories': this.categoryText };
+    return { 'meme.categories': this.categoryText };
   }
 
   async start(_host: WorldHost): Promise<void> {
@@ -60,9 +63,9 @@ export class MemeManagerWorld implements World {
         key: 'worlds.meme-manager.envPrompt',
         title: t.promptTitle,
         description: t.promptDescription,
-        path: ENV_PROMPT_FILE,
+        path: ENV_PROMPT_FILES[language === 'en' ? 'en' : 'zh'],
         role: 'envPrompt',
-        vars: [{ name: 'meme-manager.categories', description: 'Installed pack and category references.' }],
+        vars: [{ name: 'meme.categories', description: 'Installed pack and category references.' }],
       }],
     };
   }
@@ -152,7 +155,11 @@ export class MemeManagerWorld implements World {
     if (!packId || !categoryKey || extra !== undefined) return { text: 'categoryRef must use <packId>/<categoryKey> form.', failed: true };
     const packs = await this.installer.installed();
     const category: MemeCategory | undefined = packs.find((pack) => pack.id === packId)?.categories[categoryKey];
-    if (!category || category.images.length === 0) return { text: `No installed images are available for ${categoryRef}.`, failed: true };
+    if (!category || category.images.length === 0) {
+      const available = discoverMemePacks(packs).map((item) => item.ref);
+      const list = available.length ? available.join(', ') : 'none';
+      return { text: `No installed images are available for ${categoryRef}. Available category references: ${list}.`, failed: true };
+    }
     const index = Math.min(category.images.length - 1, Math.floor(Math.max(0, Math.min(0.999999999, this.random())) * category.images.length));
     const image = category.images[index];
     return {

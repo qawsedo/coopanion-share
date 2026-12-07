@@ -16,8 +16,7 @@ export const petToolDecls = (language: Language = 'zh'): Array<Omit<ToolDef, 'ha
   {
     name: 'pet_show_meme',
     tags: ['act'],
-    barrierAfter: true,
-    description: 'Show one image attachment returned by the meme manager extension beside the pet for a few seconds. Pass the exact attachment handle from the preceding tool result.',
+    description: 'Show one image attachment returned by the meme manager extension beside the pet for a few seconds. Copy the complete handle, including its log: or mem: prefix, from the preceding tool result. You may call pet_say in the same response to show the text reply with the image.',
     parameters: {
       type: 'object',
       properties: { imageHandle: { type: 'string', description: 'The exact handle of the image attachment returned by the meme manager extension.' } },

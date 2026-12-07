@@ -132,6 +132,33 @@ describe('first-run seed', () => {
     seed(home, 'zh');
     expect(read(cfg)).toEqual({ worlds: { [CONSOLE.id]: { enabled: true, pin: '654321' }, 'desktop-pet': pet }, logging: { stdout: 'error' } });
   });
+
+  it('migrates meme category placeholders while preserving custom prompt text and line endings', () => {
+    const home = mkdtempSync(join(tmpdir(), 'cc-seed-'));
+    seed(home, 'zh');
+    const folder = join(home, DEPLOYMENT, 'worlds', 'meme-manager');
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, 'ENV_PROMPT.md');
+    const original = '\uFEFFMy categories:\r\n{{ meme-manager.categories }}\r\n{{meme-manager.categories | None available}}\r\nKeep {{other.value}} and {{meme.categories}}.\r\n';
+    const expected = original.replaceAll('meme-manager.categories', 'meme.categories');
+    writeFileSync(file, original);
+    seed(home, 'zh');
+    expect(readFileSync(file, 'utf8')).toBe(expected);
+    seed(home, 'zh');
+    expect(readFileSync(file, 'utf8')).toBe(expected);
+  });
+
+  it('leaves custom meme text without the legacy placeholder unchanged', () => {
+    const home = mkdtempSync(join(tmpdir(), 'cc-seed-'));
+    seed(home, 'en');
+    const folder = join(home, DEPLOYMENT, 'worlds', 'meme-manager');
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, 'ENV_PROMPT.md');
+    const text = 'Use {{meme.categories}}. My literal name is meme-manager.categories.\n';
+    writeFileSync(file, text);
+    seed(home, 'en');
+    expect(readFileSync(file, 'utf8')).toBe(text);
+  });
   it('moves the cat girl pack id from 0.2.26 to kitten in skin, saved looks and figureScales', () => {
     const home = mkdtempSync(join(tmpdir(), 'cc-seed-'));
     seed(home, 'zh');

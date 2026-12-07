@@ -1,4 +1,4 @@
-<!-- Owner: src/definition.ts (WorldDefinition), src/webui/client.ts, src/meme-install.ts -->
+<!-- Owner: src/definition.ts (WorldDefinition), src/world.ts, src/ENV_PROMPT.md, src/ENV_PROMPT.en.md, src/webui/client.ts, src/meme-install.ts -->
 
 # Meme Manager
 
@@ -12,7 +12,11 @@ For a Cortico deployment without the bundled World, install `cortico-world-meme-
 
 On the Meme Manager World page, Resource market installs packs and Installed memes opens the local gallery. Select a pack to browse its categories and images; categories remain scoped to that pack. Select an image to view it full size with its filename, pack, category, source and licence. The local gallery loads independently of the market and remains available offline. Gallery viewing does not call the desktop pet display tool.
 
-Installed categories are available to Coo as `<packId>/<categoryKey>`. `meme_show` returns an image attachment; Desktop Pet World can display it when Coo passes its handle to `pet_show_meme`.
+Installed categories are available to Coo as `<packId>/<categoryKey>`. When a requested category is unavailable, `meme_show` lists the available references or reports that there are none.
+
+`meme_show` returns an image attachment. Coo passes its complete `log:` or `mem:` handle to Desktop Pet World's `pet_show_meme` to display the image beside its head for four seconds. The environment prompt allows `pet_say` in the same response and asks Coo to send ready text replies without waiting for meme selection.
+
+The environment prompt is available in Chinese and English.
 
 ## Data and licences
 

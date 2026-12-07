@@ -1,4 +1,4 @@
-<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js -->
+<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, core/seed.ts, packages/cortico-world-meme-manager/src/world.ts, packages/cortico-world-meme-manager/src/ENV_PROMPT.md, packages/cortico-world-desktop-pet/src/tools.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js, packages/cortico-world-desktop-pet/web/kit/body.js -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -38,7 +38,7 @@ Coopanion 是一只住在屏幕底边的桌宠，名叫 Coo。它在底边走来
 
 <p align="center"><img src="image/README/start-zh.png" alt="Coopanion 设置窗口：连接模型与 Coo 预览" width="960"></p>
 
-自主漫游跨屏时从相邻显示器的对应边缘进入并沿原方向行走；到达没有相邻显示器的外侧边缘时转身向内行走。走动频率遵循原有漫游设置。
+自主漫游跨屏时从相邻显示器的对应边缘进入并沿原方向行走。贴底形象站在目标屏幕底边，可自由站位的形象保持映射后的高度继续水平行走；到达没有相邻显示器的外侧边缘时转身向内行走。走动频率遵循原有漫游设置。
 
 ## 功能
 
@@ -300,7 +300,7 @@ node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D
 
 同步历史和最后同步时间使用 `YYYY-MM-DD HH:mm:ss UTC+8`，时间筛选也按北京时间解释。恢复服务器快照时，逐项替换快照中的顶层条目，保留正在使用的数据目录、Electron 配置和本机设备凭据。被替换的条目会备份，替换失败时回滚。
 
-安装包包含 Meme Manager，以及 Windows 上的 Screen Watch，均由本机手动启用。Meme Manager 将资源市场和已安装图库分开；已安装图片可离线按资源包和分类浏览，并查看来源与许可。同名 World 已另行安装时，使用随应用分发的版本，忽略另行安装的包。
+安装包包含 Meme Manager，以及 Windows 上的 Screen Watch，均由本机手动启用。Meme Manager 将资源市场和已安装图库分开；已安装图片可离线按资源包和分类浏览，并查看来源与许可。环境提示词列出已安装分类，分类不可用时返回可用分类引用。Coo 可以在同一响应中显示表情图片并说话。已有表情包提示词中的分类占位符在启动时迁移为 `meme.categories`，保留其他文本。同名 World 已另行安装时，使用随应用分发的版本，忽略另行安装的包。
 
 登录网页后，「开始」页会在服务器提供 Windows x64 安装包时显示下载按钮。Windows x64 Release 通过校验后会同时更新 GitHub Release 和服务器下载文件。服务从下载目录提供安装包和版本信息。已连接桌面端安装扩展市场中的扩展后，会按清单把允许共享的数据路径同步到服务器，其他设备自动拉取包并自行决定是否启用。
 ## 常见问题

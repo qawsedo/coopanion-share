@@ -47,6 +47,37 @@ function petSection() {
 const petOrigin = (world: DesktopPetWorld) => world.petUrl.replace(/\/pet$/, '');
 
 describe('meme attachment handoff through Core', () => {
+  it('shows the image and following speech from the same model response', async () => {
+    const dataDir = await installedPack();
+    const text = 'Here is your greeting.';
+    const model = new ScriptedModel((turn) => {
+      if (turn.n === 0) return { calls: [{ name: 'meme_show', args: { categoryRef: 'synthetic-pack/greetings' } }] };
+      if (turn.n === 1) {
+        const image = turn.records.flatMap((record) => record.context?.blobs ?? []).find((blob) => blob.mime === 'image/png');
+        return { calls: [
+          { name: 'pet_show_meme', args: { imageHandle: image?.handle ?? '' } },
+          { name: 'pet_say', args: { script: text } },
+        ] };
+      }
+      return { calls: [{ name: 'end_turn' }] };
+    });
+    const bot = await startBot({
+      worlds: [DESKTOP_PET as never, managerDefinition(dataDir) as never], model,
+      sections: { 'desktop-pet': petSection(), 'meme-manager': { enabled: true } },
+    });
+    cleanup.push(() => bot.stop());
+    const world = bot.assembly.mounted.find((entry) => entry.id === 'desktop-pet') as unknown as DesktopPetWorld;
+    const page = await FakePage.open(petOrigin(world));
+    cleanup.push(() => page.close());
+    page.send({ t: 'text', text: 'Greet me with a picture and words.' });
+    const image = await page.next((message) => message.t === 'meme-show');
+    page.send({ t: 'meme-shown', id: image.id, ok: true });
+    await expect.poll(() => model.turns.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+    const speech = await page.next((message) => message.t === 'say');
+    expect(JSON.stringify(speech.beats)).toContain(text);
+    expect(JSON.stringify(model.turns[2].records)).not.toContain('[pet_say 没执行]');
+  });
+
   it('passes selected image bytes from meme_show through Core to the connected pet page', async () => {
     const dataDir = await installedPack();
     let handle = '';

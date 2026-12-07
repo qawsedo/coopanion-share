@@ -61,7 +61,14 @@ async function loadSandboxedBody(factory = 'createRoamingBody') {
   await tick(1.3);
   for (let i = 0; i < 4; i++) await tick(10);
   expect(events.some((event) => event.kind === 'edge')).toBe(true);
-  return { body, tick, errors };
+  const drawnGround = () => {
+    const transform = frame.document.querySelector('svg > g').getAttribute('transform');
+    return {
+      body: Number(/^translate\([^ ]+ ([^)]+)\)/.exec(transform)?.[1]),
+      shadow: Number(frame.document.querySelector('svg > ellipse').getAttribute('cy')) + 2,
+    };
+  };
+  return { body, tick, errors, drawnGround };
 }
 
 describe('display roaming through the figure sandbox', () => {
@@ -89,6 +96,33 @@ describe('display roaming through the figure sandbox', () => {
     const x = body.layout.x;
     await tick(.1);
     expect((body.layout.x - x) * facing).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['left', 400, 370, 180], ['right', 400, 370, 180],
+    ['left', 300, 260, 280], ['right', 300, 260, 280],
+  ] as const)('keeps a floor body on the destination floor from %s at height %i', async (edge, height, floor, mappedY) => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { body, tick, drawnGround } = await loadSandboxedBody();
+    body.set({ bounds: { W: 400, H: height, floorY: floor, S: .42 } });
+    expect(await body.continueAcrossEdge(edge, mappedY)).toBe(true);
+    expect(drawnGround()).toEqual({ body: floor, shadow: floor });
+    body.set({ roam: 'off' });
+    for (let i = 0; i < 240; i++) await tick(1 / 60);
+    body.tick(0, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(body.layout.mode).toBe('idle');
+    expect(drawnGround()).toEqual({ body: floor, shadow: floor });
+  });
+
+  it.each(['left', 'right'] as const)('keeps a free body at its mapped height when entering from %s', async (edge) => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { body, tick } = await loadSandboxedBody('createFreeGroundBody');
+    body.set({ bounds: { W: 400, H: 400, floorY: 370, S: .42 } });
+    expect(await body.continueAcrossEdge(edge, 120)).toBe(true);
+    expect(body.layout.y).toBe(120);
+    await tick(.1);
+    expect(body.layout.y).toBe(120);
   });
 
   it('resumes roaming after an unsuccessful display transfer', async () => {

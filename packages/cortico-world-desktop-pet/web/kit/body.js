@@ -400,8 +400,8 @@ export function createPet(els, opts) {
     if (!pet.edgeWait || !Number.isFinite(position)) return false;
     const left = minX(), right = maxX(), top = minY();
     let x = pet.x, y = pet.gy, targetX = pet.x, targetY = pet.gy;
-    if (entryEdge === 'left') { x = left; y = clamp(position, top, floorY); targetX = W * .35; pet.facing = 1; }
-    else if (entryEdge === 'right') { x = right; y = clamp(position, top, floorY); targetX = W * .65; pet.facing = -1; }
+    if (entryEdge === 'left') { x = left; y = freeGround ? clampY(position) : floorY; targetX = W * .35; targetY = y; pet.facing = 1; }
+    else if (entryEdge === 'right') { x = right; y = freeGround ? clampY(position) : floorY; targetX = W * .65; targetY = y; pet.facing = -1; }
     else if (entryEdge === 'top' && freeGround) { x = clamp(position, left, right); y = top; targetY = lerp(top, floorY, .35); }
     else if (entryEdge === 'bottom' && freeGround) { x = clamp(position, left, right); y = floorY; targetY = lerp(top, floorY, .65); }
     else return false;
