@@ -78,8 +78,11 @@ if (css.status !== 0) process.exit(css.status ?? 1);
 rmSync(entry);
 
 const pet = join(ROOT, 'packages', 'cortico-world-desktop-pet');
-const panel = spawnSync(process.execPath, [join(pet, 'scripts', 'build-webui.mjs')], { cwd: pet, stdio: 'inherit' });
-if (panel.status !== 0) process.exit(panel.status ?? 1);
+for (const name of ['cortico-world-desktop-pet', 'cortico-world-meme-manager']) {
+  const dir = join(ROOT, 'packages', name);
+  const panel = spawnSync(process.execPath, [join(dir, 'scripts', 'build-webui.mjs')], { cwd: dir, stdio: 'inherit' });
+  if (panel.status !== 0) process.exit(panel.status ?? 1);
+}
 
 const esbuild = await import('esbuild');
 const PANELS_OUT = join(ROOT, 'build', 'panels', 'coopanion');

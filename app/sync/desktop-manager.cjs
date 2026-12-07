@@ -1,25 +1,13 @@
 const { createHash, randomUUID } = require('node:crypto');
-const { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } = require('node:fs');
+const { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } = require('node:fs');
 const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { tmpdir } = require('node:os');
 const { enrollSyncDevice, createSyncClient, SyncApiError } = require('./client.cjs');
 const { readSnapshot, restoreOfflineSnapshot, writeOfflineSnapshot } = require('./offline-snapshot.cjs');
+const { replaceRestoredEntries } = require('./restore-directory.cjs');
 
 function failure(code, status = 409) {
   return new SyncApiError(status, code);
-}
-
-function copyLocalState(source, target) {
-  mkdirSync(target, { recursive: true, mode: 0o700 });
-  for (const name of readdirSync(source)) {
-    const from = join(source, name);
-    const to = join(target, name);
-    const stat = lstatSync(from);
-    if (stat.isSymbolicLink()) throw failure('sync_local_state_symlink');
-    if (stat.isDirectory()) copyLocalState(from, to);
-    else if (stat.isFile()) copyFileSync(from, to);
-    else throw failure('sync_local_state_unsupported');
-  }
 }
 
 function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCoreStopped, fetcher = fetch, tempDir = tmpdir() }) {
@@ -321,12 +309,8 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
       try {
         writeFileSync(archiveFile, downloaded.archive, { flag: 'wx', mode: 0o600 });
         const inventory = restoreOfflineSnapshot({ archiveFile, targetDir: restoredDir });
-        const localDir = join(dataDir, 'sync-local');
-        if (existsSync(localDir)) copyLocalState(localDir, join(restoredDir, 'sync-local'));
         await withCoreStopped(async () => {
-          renameSync(dataDir, backupDir);
-          try { renameSync(restoredDir, dataDir); }
-          catch (error) { renameSync(backupDir, dataDir); throw error; }
+          replaceRestoredEntries({ dataDir, restoredDir, backupDir });
         });
         store.write({ ...current, baseRevision: current.remoteRevision, remoteRevision: null,
           needsRestore: false, lastSnapshotSha256: downloaded.snapshot.sha256, lastSyncedAt: new Date().toISOString() });

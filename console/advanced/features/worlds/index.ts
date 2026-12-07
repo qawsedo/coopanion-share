@@ -722,8 +722,8 @@ export function mountWorlds(ctx: FeatureContext): void {
     const configure = (id: string) => { markReturn(win, worldPageId(id)); router.navigate([PROVIDER_ROUTE, worldPageId(id)]); };
     if (m && !pending && !failed) {
       const runtime: HTMLButtonElement[] = [];
-      // Built-in Worlds stay on and visible; their off switches are greyed with the reason.
-      const builtin = pack ? !!pack.builtin : extensionsListed;
+      // Declared built-ins stay on and visible; optional bundled Worlds can be disabled.
+      const builtin = (pack ? !!pack.builtin : extensionsListed) && m.declared !== false;
       const locked = (button: HTMLButtonElement) => { button.setAttribute('aria-disabled', 'true'); button.title = S.builtinAlwaysOn; button.setAttribute('aria-label', `${button.getAttribute('aria-label')}: ${S.builtinAlwaysOn}`); return button; };
       if (m.status === 'active' && builtin) {
         if (canToggleVisibility) runtime.push(m.visible === false

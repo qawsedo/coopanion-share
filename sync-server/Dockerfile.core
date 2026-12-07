@@ -4,6 +4,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY core ./core
 COPY packages/cortico-provider-coo ./packages/cortico-provider-coo
 COPY packages/cortico-world-desktop-pet ./packages/cortico-world-desktop-pet
+COPY packages/cortico-world-meme-manager ./packages/cortico-world-meme-manager
+COPY packages/cortico-world-screen-watch ./packages/cortico-world-screen-watch
 COPY vendor/cortico ./vendor/cortico
 COPY build/cortico ./build/cortico
 COPY build/panels/coopanion ./build/panels/coopanion

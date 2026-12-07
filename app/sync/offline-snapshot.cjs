@@ -12,9 +12,11 @@ const { createInventory } = require('./data-inventory.cjs');
 const REBUILDABLE = new Set(['Cache', 'Code Cache', 'GPUCache', 'ShaderCache', 'GrShaderCache',
   'DawnGraphiteCache', 'DawnWebGPUCache', 'tmp', 'pnpm', '.pnpm-store', 'sync-local',
   'blob_storage', 'Crashpad', 'Dictionaries', 'GPUPersistentCache', 'Local Storage', 'Network',
-  'Partitions', 'Shared Dictionary', 'pet-window']);
+  'Partitions', 'Shared Dictionary', 'Session Storage', 'Service Worker', 'WebStorage', 'pet-window']);
 const REBUILDABLE_FILES = new Set(['.updaterId', 'declarative_performance_observer.db',
   'declarative_performance_observer.db-journal', 'Local State', 'lockfile', 'Preferences']);
+const LOCAL_ROOTS = new Set([...REBUILDABLE, ...REBUILDABLE_FILES].map(name => name.toLowerCase()));
+function isLocalSnapshotRoot(name) { return LOCAL_ROOTS.has(name.toLowerCase()); }
 
 function exists(file) {
   try { fs.lstatSync(file); return true; }
@@ -59,7 +61,7 @@ function createOfflineSnapshot({ sourceDir, stopped, limits = SNAPSHOT_LIMITS })
     const stat = fs.lstatSync(absolute);
     if (stat.isSymbolicLink()) fail('snapshot_symlink');
     if (path.posix.basename(relative).toLowerCase() === 'instance.lock') fail('snapshot_source_locked');
-    if (REBUILDABLE.has(relative) || REBUILDABLE_FILES.has(relative) || relative === 'extensions/node_modules') {
+    if (isLocalSnapshotRoot(relative) || relative === 'extensions/node_modules') {
       excluded.push({ path: relative, kind: stat.isDirectory() ? 'directory' : 'file',
         bytes: stat.isFile() ? stat.size : 0, reason: 'rebuildable_cache_or_dependencies', category: 'runtime', recovery: 'rebuildable' });
       return;
@@ -184,4 +186,4 @@ function restoreOfflineSnapshot({ archiveFile, targetDir }) {
   return snapshotReport(manifest);
 }
 
-module.exports = { SNAPSHOT_VERSION, SNAPSHOT_LIMITS, createOfflineSnapshot, writeOfflineSnapshot, readSnapshot, restoreOfflineSnapshot };
+module.exports = { SNAPSHOT_VERSION, SNAPSHOT_LIMITS, createOfflineSnapshot, writeOfflineSnapshot, readSnapshot, restoreOfflineSnapshot, isLocalSnapshotRoot };
