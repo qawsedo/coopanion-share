@@ -55,7 +55,8 @@
   color: var(--muted-foreground);
   font: 11px var(--font-mono);
 }
-.account-device-table td:nth-child(4) { white-space: nowrap; }
+.account-device-table td:nth-child(4),
+.account-device-table td:nth-child(5) { white-space: nowrap; }
 .account-empty { color: var(--muted-foreground); }
 
 @media (max-width: 720px) {
@@ -72,5 +73,5 @@
   .account-device-table tr { padding: 8px 0; border-bottom: 1px solid var(--border); }
   .account-device-table td { padding: 4px 2px; border: 0; }
   .account-device-table td:nth-child(2) { overflow-wrap: anywhere; }
-  .account-device-table td:nth-child(5) { padding-top: 8px; }
+  .account-device-table td:nth-child(6) { padding-top: 8px; }
 }
