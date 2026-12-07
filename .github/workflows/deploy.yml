@@ -29,7 +29,7 @@ jobs:
       - run: node node_modules/electron/install.js
       - run: pnpm run build:cortico
       - name: Bundle the verified source
-        run: tar -czf "$RUNNER_TEMP/coopanion-source.tar.gz" --exclude=vendor/cortico/.git --exclude=sync-server/.env --exclude=sync-server/data --exclude=sync-server/core-data --exclude=sync-server/downloads --exclude=sync-server/extensions --exclude=sync-server/backups package.json pnpm-lock.yaml pnpm-workspace.yaml app/sync core packages/cortico-provider-coo packages/cortico-world-desktop-pet vendor/cortico build/cortico build/console build/panels/coopanion docs/releases sync-server
+        run: tar -czf "$RUNNER_TEMP/coopanion-source.tar.gz" --exclude=vendor/cortico/.git --exclude=sync-server/.env --exclude=sync-server/data --exclude=sync-server/core-data --exclude=sync-server/downloads --exclude=sync-server/extensions --exclude=sync-server/backups package.json pnpm-lock.yaml pnpm-workspace.yaml app/sync core packages/cortico-provider-coo packages/cortico-world-desktop-pet packages/cortico-world-meme-manager packages/cortico-world-screen-watch vendor/cortico build/cortico build/console build/panels/coopanion docs/releases sync-server
       - name: Deploy Core and the sync service
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

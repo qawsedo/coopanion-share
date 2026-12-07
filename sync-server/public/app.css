@@ -75,6 +75,9 @@ td { overflow-wrap: anywhere; }
 .data-entry { width: 100%; text-align: left; overflow-wrap: anywhere; }
 .data-folder { padding: 8px 11px; color: var(--muted); overflow-wrap: anywhere; }
 .data-preview { max-height: 420px; overflow: auto; padding: 12px; border-radius: 5px; background: var(--page); white-space: pre-wrap; overflow-wrap: anywhere; }
+.data-event-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--muted); }
+.data-event-time { font-variant-numeric: tabular-nums; color: inherit; }
+.data-event-state { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: .85em; }
 
 @media (prefers-color-scheme: dark) {
   :root { color: #e4e9e5; background: #171c19; --surface: #202723; --line: #36413a; --muted: #a3afa7; --accent: #65c59b; --danger: #f08a80; }

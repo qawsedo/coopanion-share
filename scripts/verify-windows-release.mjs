@@ -16,6 +16,17 @@ const result = verifyArtifact(installer, manifest);
 if (result.version !== version || manifest.buildCommit !== commit) throw new Error('release tag, manifest and source commit differ');
 const executable = readFileSync(join(root, 'dist', 'win-unpacked', 'Coopanion.exe'));
 if (!isWindowsX64Pe(executable)) throw new Error('packed application is not Windows x64');
+const shippedModules = join(root, 'dist', 'win-unpacked', 'resources', 'app', 'node_modules');
+for (const [name, files] of [
+  ['cortico-world-meme-manager', ['src/index.ts', 'dist/webui.js', 'dist/webui.css']],
+  ['cortico-world-screen-watch', ['src/index.ts', 'host/watch-screens.ps1']],
+]) {
+  const pkg = JSON.parse(readFileSync(join(shippedModules, name, 'package.json'), 'utf8'));
+  if (pkg.name !== name) throw new Error(`bundled World package mismatch: ${name}`);
+  for (const file of files) {
+    if (statSync(join(shippedModules, name, file)).size === 0) throw new Error(`bundled World file is empty: ${name}/${file}`);
+  }
+}
 const updateInfo = readFileSync(join(root, 'dist', 'share.yml'), 'utf8');
 const metadataVersion = updateInfo.split(/\r?\n/u).find(line => line.startsWith('version:'))?.slice('version:'.length).trim();
 const metadataSha512 = updateInfo.split(/\r?\n/u).find(line => line.startsWith('sha512:'))?.slice('sha512:'.length).trim();

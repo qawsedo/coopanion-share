@@ -81,7 +81,16 @@
     return response.status === 204 ? null : response.json();
   };
   const el = (tag, cls, content) => { const node = document.createElement(tag); if (cls) node.className = cls; if (content !== undefined) node.textContent = content; return node; };
-  const date = value => value ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
+  const date = value => {
+    if (!value) return '—';
+    const parsed = new Date(value);
+    if (!Number.isFinite(parsed.getTime())) return String(value);
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).formatToParts(parsed).map(part => [part.type, part.value]));
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} UTC+8`;
+  };
   const bytes = value => new Intl.NumberFormat(locale, { style: 'unit', unit: 'byte', unitDisplay: 'narrow', maximumFractionDigits: 1 }).format(value);
   const table = (headers, rows, empty) => {
     const wrap = el('div', 'table-wrap'); const tableEl = document.createElement('table'); const head = document.createElement('thead'); const hr = document.createElement('tr');
@@ -118,8 +127,8 @@
       const deviceSelect = document.createElement('select'); deviceSelect.setAttribute('aria-label', D.device);
       const revisionSelect = document.createElement('select'); revisionSelect.setAttribute('aria-label', D.revision);
       const keyword = document.createElement('input'); keyword.type = 'search'; keyword.placeholder = D.searchPath; keyword.setAttribute('aria-label', D.searchPath);
-      const from = document.createElement('input'); from.type = 'datetime-local'; from.setAttribute('aria-label', D.from);
-      const to = document.createElement('input'); to.type = 'datetime-local'; to.setAttribute('aria-label', D.to);
+      const from = document.createElement('input'); from.type = 'datetime-local'; from.setAttribute('aria-label', `${D.from} UTC+8`); from.title = `${D.from} UTC+8`;
+      const to = document.createElement('input'); to.type = 'datetime-local'; to.setAttribute('aria-label', `${D.to} UTC+8`); to.title = `${D.to} UTC+8`;
       const typeSelect = document.createElement('select'); typeSelect.setAttribute('aria-label', D.type);
       const statusSelect = document.createElement('select'); statusSelect.setAttribute('aria-label', D.status);
       const directionSelect = document.createElement('select'); directionSelect.setAttribute('aria-label', D.direction);
@@ -183,8 +192,8 @@
         if (typeSelect.value) query.set('objectType', typeSelect.value);
         if (statusSelect.value) query.set('status', statusSelect.value);
         if (directionSelect.value) query.set('direction', directionSelect.value);
-        if (from.value) query.set('from', new Date(from.value).toISOString());
-        if (to.value) query.set('to', new Date(to.value).toISOString());
+        if (from.value) query.set('from', new Date(`${from.value}+08:00`).toISOString());
+        if (to.value) query.set('to', new Date(`${to.value}+08:00`).toISOString());
         if (keyword.value.trim()) query.set('keyword', keyword.value.trim());
         const result = await api(`/data/history?${query}`);
         historyCursor = result.cursor;
@@ -192,7 +201,11 @@
         if (!result.events.length && !cursor) historyRows.append(el('p', 'empty', D.empty));
         for (const event of result.events) {
           const group = el('article', 'data-event');
-          group.append(el('p', 'subhead', `${date(event.finishedAt ?? event.startedAt)} · ${event.deviceName} · ${statusLabel(event.status)}`));
+          const summary = el('p', 'data-event-summary');
+          const timestamp = event.finishedAt ?? event.startedAt;
+          const time = el('time', 'data-event-time', date(timestamp)); time.dateTime = timestamp;
+          summary.append(time, el('span', '', event.deviceName), el('span', 'data-event-state', statusLabel(event.status)));
+          group.append(summary);
           for (const item of event.items) {
             const row = el('button', 'button data-history-row'); row.type = 'button';
             row.textContent = `${item.objectId} · ${typeLabel(item.objectType)} · ${item.direction === 'upload' ? D.upload : D.download} · ${statusLabel(item.status)}`;

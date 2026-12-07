@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { zipSync, strToU8 } from 'fflate';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { MAX_ARCHIVE_BYTES, MemeInstaller } from '../src/meme-install.ts';
@@ -17,6 +17,8 @@ function archive(prefix = 'repo-v1/packs/sample/') {
   return zipSync({
     'repo-v1/README.txt': strToU8('sibling file'),
     'repo-v1/packs/other/manifest.json': strToU8('{}'),
+    [`${prefix}memes/`]: new Uint8Array(),
+    [`${prefix}memes/hello/`]: new Uint8Array(),
     [`${prefix}manifest.json`]: strToU8(JSON.stringify({ id: 'sample', name: 'Sample', categories: { hello: { name: 'Hello' } } })),
     [`${prefix}memes/hello/one.png`]: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
   });
@@ -38,6 +40,84 @@ function repositoryRootArchive() {
 }
 
 describe('MemeInstaller', () => {
+  it('lists image metadata without exposing bytes or filesystem paths, then reads one image', async () => {
+    const dataDir = await makeRoot();
+    const packDir = join(dataDir, 'packs', 'sample');
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(join(packDir, 'memes', 'hello'), { recursive: true }));
+    await writeFile(join(packDir, 'manifest.json'), JSON.stringify({ id: 'sample', name: 'Sample', description: 'A fixture', categories: { hello: { name: 'Hello', description: 'Greeting' } } }));
+    await writeFile(join(packDir, 'source.json'), JSON.stringify({ source: { type: 'github', repo: 'fixture/repo', ref: 'v1', subpath: 'packs/sample' }, license: 'CC0-1.0' }));
+    const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 4]);
+    await writeFile(join(packDir, 'memes', 'hello', 'one.png'), bytes);
+    const installer = new MemeInstaller(dataDir);
+
+    const gallery = await installer.gallery();
+    expect(gallery).toEqual([{
+      id: 'sample', name: 'Sample', description: 'A fixture',
+      source: { type: 'github', repo: 'fixture/repo', ref: 'v1', subpath: 'packs/sample' }, license: 'CC0-1.0',
+      categories: [{ key: 'hello', name: 'Hello', description: 'Greeting', images: [{ fileName: 'one.png', mime: 'image/png' }] }],
+    }]);
+    expect(JSON.stringify(gallery)).not.toContain(dataDir);
+    expect(JSON.stringify(gallery)).not.toContain('bytes');
+    await expect(installer.readImage('sample', 'hello', 'one.png')).resolves.toMatchObject({ fileName: 'one.png', mime: 'image/png', bytes });
+  });
+
+  it('rejects unknown packs, categories and filenames when reading a gallery image', async () => {
+    const dataDir = await makeRoot();
+    const packDir = join(dataDir, 'packs', 'sample');
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(join(packDir, 'memes', 'hello'), { recursive: true }));
+    await writeFile(join(packDir, 'manifest.json'), JSON.stringify({ id: 'sample', name: 'Sample', categories: { hello: { name: 'Hello' } } }));
+    await writeFile(join(packDir, 'memes', 'hello', 'one.png'), Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const installer = new MemeInstaller(dataDir);
+    await expect(installer.readImage('missing', 'hello', 'one.png')).rejects.toThrow(/pack/i);
+    await expect(installer.readImage('sample', 'missing', 'one.png')).rejects.toThrow(/categor/i);
+    await expect(installer.readImage('sample', 'hello', 'missing.png')).rejects.toThrow(/image|file/i);
+  });
+
+  it('validates image size and signature when reading a gallery image', async () => {
+    const dataDir = await makeRoot();
+    const packDir = join(dataDir, 'packs', 'sample');
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(join(packDir, 'memes', 'hello'), { recursive: true }));
+    await writeFile(join(packDir, 'manifest.json'), JSON.stringify({ id: 'sample', name: 'Sample', categories: { hello: { name: 'Hello' } } }));
+    const file = join(packDir, 'memes', 'hello', 'one.png');
+    await writeFile(file, Uint8Array.from([1, 2, 3]));
+    const installer = new MemeInstaller(dataDir);
+    await expect(installer.readImage('sample', 'hello', 'one.png')).rejects.toThrow(/signature/i);
+    await writeFile(file, new Uint8Array(8 * 1024 * 1024 + 1));
+    await expect(installer.readImage('sample', 'hello', 'one.png')).rejects.toThrow(/8 MiB/i);
+  });
+
+  it('rejects an image symlink that resolves outside its installed pack', async () => {
+    const dataDir = await makeRoot();
+    const packDir = join(dataDir, 'packs', 'sample');
+    const categoryDir = join(packDir, 'memes', 'hello');
+    const outside = join(dataDir, 'outside.png');
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(categoryDir, { recursive: true }));
+    await writeFile(join(packDir, 'manifest.json'), JSON.stringify({ id: 'sample', name: 'Sample', categories: { hello: { name: 'Hello' } } }));
+    await writeFile(outside, Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    try {
+      await symlink(outside, join(categoryDir, 'linked.png'), 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
+      throw error;
+    }
+    await expect(new MemeInstaller(dataDir).readImage('sample', 'hello', 'linked.png')).rejects.toThrow(/symbolic|regular|invalid|escapes/i);
+  });
+
+  it('rejects a manifest symlink that resolves outside its installed pack', async () => {
+    const dataDir = await makeRoot();
+    const packDir = join(dataDir, 'packs', 'sample');
+    const outside = join(dataDir, 'manifest.json');
+    await import('node:fs/promises').then(({ mkdir }) => mkdir(join(packDir, 'memes', 'hello'), { recursive: true }));
+    await writeFile(outside, JSON.stringify({ id: 'sample', name: 'Sample', categories: { hello: { name: 'Hello' } } }));
+    try {
+      await symlink(outside, join(packDir, 'manifest.json'), 'file');
+    } catch (error) {
+      if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
+      throw error;
+    }
+    await expect(new MemeInstaller(dataDir).readImage('sample', 'hello', 'one.png')).rejects.toThrow(/manifest.*invalid/i);
+  });
+
   it('installs only the selected subpath and removes the selected pack', async () => {
     const dataDir = await makeRoot();
     const installer = new MemeInstaller(dataDir, async () => new Response(archive()));
@@ -112,9 +192,27 @@ describe('MemeInstaller', () => {
 
   it('fetches bounded preview bytes only from the raw GitHub image host', async () => {
     const dataDir = await makeRoot();
-    const installer = new MemeInstaller(dataDir, async () => new Response(Uint8Array.of(1, 2), { headers: { 'content-type': 'image/png' } }));
-    await expect(installer.preview('https://raw.githubusercontent.com/fixture/repo/v1/preview.png')).resolves.toMatchObject({ mime: 'image/png', base64: 'AQI=' });
+    const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const installer = new MemeInstaller(dataDir, async () => new Response(png, { headers: { 'content-type': 'image/png' } }));
+    await expect(installer.preview('https://raw.githubusercontent.com/fixture/repo/v1/preview.png')).resolves.toMatchObject({ mime: 'image/png', base64: Buffer.from(png).toString('base64') });
     await expect(installer.preview('https://example.com/preview.png')).rejects.toThrow(/raw.githubusercontent.com/i);
+  });
+
+  it('loads a preview through GitHub Contents API when raw GitHub is unreachable', async () => {
+    const attempts: Array<{ url: string; accept: string | null }> = [];
+    const installer = new MemeInstaller(await makeRoot(), async (input, init) => {
+      attempts.push({ url: String(input), accept: new Headers(init?.headers).get('accept') });
+      if (attempts.length === 1) throw new TypeError('fetch failed');
+      return new Response(Uint8Array.from([255, 216, 255, 224]), { headers: { 'content-type': 'application/vnd.github.raw' } });
+    });
+    const source = { type: 'github' as const, repo: 'fixture/repo', ref: 'v1', subpath: 'packs/sample' };
+
+    await expect(installer.preview('https://raw.githubusercontent.com/fixture/repo/v1/previews/cover.jpg', source))
+      .resolves.toMatchObject({ mime: 'image/jpeg', base64: '/9j/4A==' });
+    expect(attempts).toEqual([
+      { url: 'https://raw.githubusercontent.com/fixture/repo/v1/previews/cover.jpg', accept: null },
+      { url: 'https://api.github.com/repos/fixture/repo/contents/previews/cover.jpg?ref=v1', accept: 'application/vnd.github.raw' },
+    ]);
   });
 
   it('caps declared and streamed archive sizes', async () => {

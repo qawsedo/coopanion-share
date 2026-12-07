@@ -1,7 +1,7 @@
 {
   "name": "coopanion",
   "productName": "Coopanion",
-  "version": "0.2.28-share.3",
+  "version": "0.2.28-share.4",
   "private": true,
   "description": "A desktop companion built on Cortico: a pet on your screen that talks, listens and can operate the computer",
   "license": "AGPL-3.0-or-later",
@@ -37,7 +37,8 @@
     "pnpm": "11.28.6",
     "tsx": "^4.23.15",
     "undici": "7.29.1",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "cortico-world-meme-manager": "workspace:*"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.11.1",
@@ -61,5 +62,8 @@
     "tar-stream": "3.2.1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
+  },
+  "optionalDependencies": {
+    "cortico-world-screen-watch": "workspace:*"
   }
 }

@@ -89,6 +89,9 @@
 .sync-history-entries { display: grid; gap: 8px; min-width: 0; }
 .sync-history-event { padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
 .sync-history-event p { margin: 0; color: var(--muted-foreground); }
+.sync-history-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.sync-history-time { font-variant-numeric: tabular-nums; color: var(--foreground); }
+.sync-history-state { border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: .85em; }
 .sync-history-row,
 .sync-history-entry { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); text-align: start; overflow-wrap: anywhere; }
 .sync-history-row:hover,

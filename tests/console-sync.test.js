@@ -74,10 +74,11 @@ it('loads account sync history and opens a single item preview on selection', as
     startedAt: '2026-12-06T01:00:00.000Z', finishedAt: '2026-12-06T01:00:01.000Z', deviceName: 'fixture desktop',
     counts: { uploaded: 1 }, items: [{ itemIndex: 0, objectId: 'memory/example', objectType: 'memory', direction: 'upload', version: 1, status: 'uploaded' }] };
   const previewHistory = vi.fn(async () => ({ content: { text: 'preview value' }, redacted: true }));
+  const historyQueries = [];
   const bridge = {
     status: async () => ({ connected: true, pending: false, serverUrl: 'https://sync.example.test', deviceId: 'fixture-device',
-      deviceName: 'fixture desktop', baseRevision: null, needsRestore: false, lastSyncedAt: null }),
-    listHistory: async () => ({ events: [event], cursor: null, hasMore: false }),
+      deviceName: 'fixture desktop', baseRevision: null, needsRestore: false, lastSyncedAt: '2026-12-06T01:00:02Z' }),
+    listHistory: async query => { historyQueries.push(query); return { events: [event], cursor: null, hasMore: false }; },
     listSnapshots: async () => ({ snapshots: [], cursor: null, hasMore: false }),
     listSnapshotEntries: async () => ({ entries: [], cursor: null, hasMore: false }),
     previewHistory,
@@ -89,6 +90,13 @@ it('loads account sync history and opens a single item preview on selection', as
     overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
   syncPage.mount({ root, signal: controller.signal, ui });
   await vi.waitFor(() => expect(root.querySelector('.sync-history')).not.toBeNull());
+  expect(root.textContent).toContain('2026-12-06 09:00:01 UTC+8');
+  expect(root.textContent).toContain('2026-12-06 09:00:02 UTC+8');
+  const dates = root.querySelectorAll('input[type="datetime-local"]');
+  dates[0].value = '2026-12-06T09:00';
+  dates[1].value = '2026-12-07T00:00';
+  root.querySelector('.sync-history button').click();
+  await vi.waitFor(() => expect(historyQueries.at(-1)).toMatchObject({ from: '2026-12-06T01:00:00.000Z', to: '2026-12-06T16:00:00.000Z' }));
   expect(previewHistory).not.toHaveBeenCalled();
   const row = [...root.querySelectorAll('button')].find(button => button.textContent?.includes('memory/example'));
   expect(row).toBeTruthy();

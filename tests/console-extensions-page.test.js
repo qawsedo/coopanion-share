@@ -1443,6 +1443,18 @@ describe('World library and catalog', () => {
     expect(document.querySelector('.extension-detail')).toBeNull();
     expect(order()).toEqual([...rest, first]);
   });
+  it('lets an optional bundled World be hidden and deactivated after activation', async () => {
+    const worlds = [{ id: 'optional', label: 'Optional', status: 'active', visible: true, declared: false }];
+    const list = { dir: '', extensions: [{ name: 'builtin:world:optional', worldId: 'optional', kind: 'world', builtin: true, loaded: true, state: 'loaded' }] };
+    const { root, ctx } = await openWorlds({ worlds, list }, { worlds: true, extensions: true, worldActivation: true, worldVisibility: true });
+    ctx.router.navigate(['world']); window.dispatchEvent(new HashChangeEvent('hashchange')); await flush();
+    const row = root.querySelector('.world-blade[data-world="optional"]');
+    for (const slot of ['visibility', 'power']) expect(row.querySelector(`[data-slot="${slot}"]`).getAttribute('aria-disabled')).not.toBe('true');
+    row.querySelector('[data-slot="power"]').click(); await flush();
+    expect(document.querySelector('.modal')).not.toBeNull();
+    answer(true); await flush();
+    expect(calls.find(call => call.url === '/api/worlds/activation')?.body).toEqual({ id: 'optional', enabled: false });
+  });
   it('keeps a built-in World on and visible: its hide and power controls are greyed', async () => {
     const worlds = [{ id: 'core', label: 'Core', status: 'active', visible: true }];
     const { root, ctx } = await openWorlds({ worlds }, { worlds: true, extensions: true, worldActivation: true, worldVisibility: true, restart: true, supervised: true });

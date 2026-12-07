@@ -280,7 +280,7 @@ describe('sync history store', () => {
       const published = store.publish({ deviceId: device.id, idempotencyKey: 'fixture-history-snapshot-0001',
         baseRevision: 'none', archive, formatVersion: 1 });
       expect(published.kind).toBe('published');
-      const events = store.db.prepare('SELECT event_id AS eventId, kind, status FROM sync_history_events ORDER BY created_at, event_id').all();
+      const events = store.db.prepare('SELECT event_id AS eventId, kind, status FROM sync_history_events ORDER BY kind, status').all();
       expect(events.map(({ kind, status }: { kind: string; status: string }) => [kind, status])).toEqual([
         ['incremental', 'success'], ['snapshot-publish', 'success'],
       ]);

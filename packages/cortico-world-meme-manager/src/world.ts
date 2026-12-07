@@ -3,7 +3,7 @@ import type { Language } from 'cortico/core/language.ts';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { MEME_MANAGER_CONFIG_GROUP } from './config.ts';
-import { COMMUNITY_INDEX_URL, parseCommunityIndex, type MarketPack } from './market.ts';
+import { COMMUNITY_INDEX_API_URL, COMMUNITY_INDEX_URL, parseCommunityIndex, type MarketPack } from './market.ts';
 import { discoverMemePacks, type MemeCategory } from './meme-packs.ts';
 import { MemeInstaller } from './meme-install.ts';
 import { MEME_MANAGER_TOOL_DECLS } from './tools.ts';
@@ -18,6 +18,7 @@ export interface MemeManagerWorldOptions {
   fetcher?: Fetcher;
   random?: () => number;
 }
+
 export class MemeManagerWorld implements World {
   readonly id = 'meme-manager';
   private readonly installer: MemeInstaller;
@@ -70,6 +71,11 @@ export class MemeManagerWorld implements World {
     if (panel !== 'market') throw new Error(`Unknown panel: ${panel}`);
     if (method === 'market') return this.market();
     if (method === 'installed') return this.installed();
+    if (method === 'image') {
+      const [packId, categoryKey, fileName] = this.imageArguments(args);
+      const image = await this.installer.readImage(packId, categoryKey, fileName);
+      return { $binary: { mime: image.mime, base64: Buffer.from(image.bytes).toString('base64') } };
+    }
     if (method === 'install') {
       const id = this.argumentId(args);
       const pack = (await this.market()).find((item) => item.id === id);
@@ -87,14 +93,28 @@ export class MemeManagerWorld implements World {
       const id = this.argumentId(args);
       const pack = (await this.market()).find((item) => item.id === id);
       if (!pack) throw new Error(`Market pack not found: ${id}`);
-      const preview = await this.installer.preview(pack.preview);
+      const preview = await this.installer.preview(pack.preview, pack.source);
       return { $binary: preview };
     }
     throw new Error(`Unknown method: ${method}`);
   }
 
   private async market(): Promise<MarketPack[]> {
-    const response = await this.fetcher(COMMUNITY_INDEX_URL, { redirect: 'error' });
+    try {
+      return await this.fetchMarketIndex(COMMUNITY_INDEX_URL);
+    } catch (primaryError) {
+      try {
+        return await this.fetchMarketIndex(COMMUNITY_INDEX_API_URL, { headers: { Accept: 'application/vnd.github.raw' } });
+      } catch (fallbackError) {
+        const primary = primaryError instanceof Error ? primaryError.message : String(primaryError);
+        const fallback = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+        throw new Error(`Market index is unavailable: ${primary}; GitHub API fallback failed: ${fallback}`);
+      }
+    }
+  }
+
+  private async fetchMarketIndex(url: string, init: RequestInit = {}): Promise<MarketPack[]> {
+    const response = await this.fetcher(url, { ...init, redirect: 'error' });
     if (!response.ok) throw new Error(`Market index request failed with HTTP ${response.status}`);
     let raw: unknown;
     try { raw = await response.json(); } catch { throw new Error('Market index is not valid JSON'); }
@@ -102,20 +122,28 @@ export class MemeManagerWorld implements World {
   }
 
   private async installed(): Promise<unknown[]> {
-    const packs = await this.installer.installed();
+    const packs = await this.installer.gallery();
     return packs.map((pack) => ({
       id: pack.id,
-      name: pack.manifest.name,
-      description: pack.manifest.description,
+      name: pack.name,
+      description: pack.description,
       source: pack.source,
       license: pack.license,
-      categories: Object.values(pack.categories).map((category) => ({
+      categories: pack.categories.map((category) => ({
         key: category.key,
         name: category.name,
         description: category.description,
         imageCount: category.images.length,
+        images: category.images,
       })),
     }));
+  }
+
+  private imageArguments(args: unknown[]): [string, string, string] {
+    if (args.length !== 3 || args.some((value) => typeof value !== 'string' || !value.trim())) {
+      throw new Error('Pack id, category key and image filename are required');
+    }
+    return args as [string, string, string];
   }
 
   private async show(args: Record<string, unknown>): Promise<ToolOutcome> {
