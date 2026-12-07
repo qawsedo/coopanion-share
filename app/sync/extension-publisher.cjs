@@ -1,11 +1,11 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { existsSync, lstatSync, readdirSync, readFileSync } = require('node:fs');
 const { join, relative } = require('node:path');
-const { zipSync } = require('fflate');
+const { zipSync, unzipSync } = require('fflate');
 const { validateExtensionArchive } = require('./extension-manifest.cjs');
 
 function collect(root, current = root, output = {}) {
-  for (const name of readdirSync(current)) {
+  for (const name of readdirSync(current).sort()) {
     if (['node_modules', '.git'].includes(name)) continue;
     const file = join(current, name), stat = lstatSync(file);
     if (stat.isSymbolicLink()) throw new Error('extension_symlink_forbidden');
@@ -18,7 +18,15 @@ function collect(root, current = root, output = {}) {
 
 function archiveExtension(directory) {
   if (!existsSync(directory)) throw new Error('extension_not_found');
-  return Buffer.from(zipSync(collect(directory)));
+  return Buffer.from(zipSync(collect(directory), { mtime: new Date(2000, 0, 1) }));
+}
+
+/** Archive timestamps and compression do not change an extension's file contents. */
+function sameExtensionContents(first, second) {
+  const left = unzipSync(first), right = unzipSync(second);
+  const names = Object.keys(left).sort(), other = Object.keys(right).sort();
+  return names.length === other.length && names.every((name, index) => name === other[index]
+    && Buffer.from(left[name]).equals(Buffer.from(right[name])));
 }
 
 function installedExtensionDirectory(extensionsDir, name) {
@@ -56,4 +64,4 @@ function createExtensionPublisher({ extensionsDir, connection, publish }) {
   });
 }
 
-module.exports = { archiveExtension, createExtensionPublisher, installedExtensionDirectory, installedPackages };
+module.exports = { archiveExtension, createExtensionPublisher, installedExtensionDirectory, installedPackages, sameExtensionContents };

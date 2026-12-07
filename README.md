@@ -294,6 +294,8 @@ The Docker service in [`sync-server/`](sync-server/README.md) stores encrypted s
 
 The account console and desktop settings window also show searchable, paginated sync history with per-object status and content previews. Snapshot manifests list their files and directories; likely secrets are redacted in previews by default. Revealing original text or downloading a file records an access audit. Events imported from before history tracking show an unknown status, and their old object contents are unavailable.
 
+Extension sync compares file contents when an older archive has different ZIP timestamps, and reports the existing server archive digest for identical content. Newly archived packages use fixed timestamps.
+
 Sync history and last-sync times use `YYYY-MM-DD HH:mm:ss UTC+8`; time filters use the same timezone. Restoring a server snapshot replaces its top-level entries while retaining the active data directory, Electron profile and local device credentials. Replaced entries are backed up and restored if replacement fails.
 
 The installer includes Meme Manager and, on Windows, Screen Watch. Both remain disabled until enabled on this device. Meme Manager separates the resource market from installed packs; installed images can be browsed offline by pack and category, with source and license details. An older separately installed package with the same World id is ignored in favor of the bundled version.

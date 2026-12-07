@@ -123,7 +123,7 @@ describe('server extension repository', () => {
     expect(await remaining.json()).toMatchObject({ extensions: [{ installations: [{ deviceId: second.device.id, version: '2.0.0' }] }] });
   });
 
-  it('publishes a local package, installs it on a paired device, and reports both installations', async () => {
+  it.each([false, true])('syncs packages across devices with legacy archive timestamps: %s', async legacyArchive => {
     const { baseUrl, cookie, csrfToken, device: first } = await setup();
     const secondPairing = await fetch(`${baseUrl}/api/v1/auth/pairing-codes`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
     const secondCode = (await secondPairing.json() as { code: string }).code;
@@ -135,6 +135,12 @@ describe('server extension repository', () => {
     writeFileSync(join(firstPackage, 'package.json'), JSON.stringify({ name: 'fixture-world', version: '1.0.0' }));
     writeFileSync(join(firstPackage, 'index.js'), 'module.exports = { source: "first" }');
     const firstClient = createSyncClient({ baseUrl, deviceToken: first.token });
+    if (legacyArchive) {
+      const archive = Buffer.from(zipSync({ 'package.json': readFileSync(join(firstPackage, 'package.json')),
+        'index.js': readFileSync(join(firstPackage, 'index.js')) }, { mtime: new Date(1985, 0, 1) }));
+      await firstClient.publishExtension({ name: 'fixture-world', version: '1.0.0', source: 'import', archive,
+        idempotencyKey: 'fixture-legacy-extension-0001' });
+    }
     const publisher = createExtensionPublisher({ extensionsDir: firstRoot, connection: async () => ({ connected: true }),
       publish: (input: unknown) => firstClient.publishExtension(input) });
     const firstAgent = createExtensionAgent({ extensionsDir: firstRoot, stateFile: join(firstRoot, 'state.json') });
@@ -142,7 +148,8 @@ describe('server extension repository', () => {
     await expect(offlineSync.sync({ serverUrl: baseUrl, deviceToken: first.token })).rejects.toThrow('offline');
     const firstSync = createExtensionSync({ publisher, agent: firstAgent });
     const firstResult = await firstSync.sync({ serverUrl: baseUrl, deviceToken: first.token });
-    expect(firstResult.published).toBe(1);
+    expect(firstResult.published).toBe(legacyArchive ? 0 : 1);
+    expect((await firstSync.sync({ serverUrl: baseUrl, deviceToken: first.token })).published).toBe(0);
     expect(firstAgent.state()['fixture-world'].installedVersion).toBe('1.0.0');
 
     const secondRoot = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-local-second-')); roots.push(secondRoot);
