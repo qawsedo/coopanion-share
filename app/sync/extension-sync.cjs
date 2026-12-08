@@ -23,19 +23,20 @@ function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventor
   }
   const verifiedContents = new Set();
   return Object.freeze({
-    async sync({ serverUrl, deviceToken }) {
+    async sync({ serverUrl, deviceToken, onItem = async () => {} }) {
       const client = createSyncClient({ baseUrl: serverUrl, deviceToken, fetcher });
       const items = [];
+      const emit = async item => { items.push(item); await onItem(item); };
       if (reportInventory) {
         try {
           const reported = await reportInventory({ serverUrl, deviceToken });
-          if (reported) items.push(normalizeTransferItem({
+          if (reported) await emit(normalizeTransferItem({
             itemId: operationId('report-inventory', reported.generation ?? 'unsupported'), objectId: 'extension-inventory',
             objectType: 'extension-inventory', direction: 'upload', action: 'report',
             status: reported.supported === false ? 'skipped' : 'uploaded',
           }));
         } catch (error) {
-          items.push(normalizeTransferItem({ itemId: operationId('report-inventory', 'failed'), objectId: 'extension-inventory',
+          await emit(normalizeTransferItem({ itemId: operationId('report-inventory', 'failed'), objectId: 'extension-inventory',
             objectType: 'extension-inventory', direction: 'upload', action: 'report', status: 'failed',
             errorCode: errorCode(error, 'extension_inventory_failed') }));
         }
@@ -69,11 +70,11 @@ function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventor
             idempotencyKey: operationId('update', packageIdentity(item)) });
           if (!versions.has(item.name)) versions.set(item.name, new Map());
           versions.get(item.name).set(item.version, result.package.sha256);
-          items.push(packageOutcome(item, 'update', { status: 'uploaded' }));
+          await emit(packageOutcome(item, 'update', { status: 'uploaded' }));
           published++;
         } catch (error) {
           unpublished.add(item.name);
-          items.push(packageOutcome(item, 'update', { status: error?.status === 409 ? 'conflict' : 'failed',
+          await emit(packageOutcome(item, 'update', { status: error?.status === 409 ? 'conflict' : 'failed',
             errorCode: errorCode(error, 'extension_publish_failed') }));
         }
       }
@@ -88,12 +89,12 @@ function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventor
             ? extension.versions.find(item => item.version === extension.device.lockedVersion) : extension?.versions?.[0];
           const version = result.version ?? selected?.version;
           const metadata = extension?.versions?.find(item => item.version === version);
-          items.push(packageOutcome({ ...metadata, name: result.name, version }, 'install', result.error
+          await emit(packageOutcome({ ...metadata, name: result.name, version }, 'install', result.error
             ? { status: 'failed', applyStatus: 'failed', errorCode: errorCode(result.error, 'extension_install_failed') }
             : result.installed ? { status: 'applied', applyStatus: 'applied' } : { status: 'skipped' }));
         }
       } catch (error) {
-        items.push(normalizeTransferItem({ itemId: operationId('install', 'inventory'), objectId: 'extension-inventory',
+        await emit(normalizeTransferItem({ itemId: operationId('install', 'inventory'), objectId: 'extension-inventory',
           objectType: 'extension-inventory', direction: 'download', action: 'install', status: 'failed',
           applyStatus: 'failed', errorCode: errorCode(error, 'extension_install_failed') }));
       }
@@ -109,31 +110,32 @@ function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventor
             const known = versions.get(item.name)?.get(item.version);
             if (await matchesRemote(item, known)) installations.push({ name: item.name, version: item.version, sha256: known });
           } catch (error) {
-            items.push(packageOutcome(item, 'report', { status: 'failed', errorCode: errorCode(error, 'extension_inventory_failed') }));
+            await emit(packageOutcome(item, 'report', { status: 'failed', errorCode: errorCode(error, 'extension_inventory_failed') }));
           }
         }
         reported = await client.reportExtensionInstallations(installations);
-        items.push(normalizeTransferItem({ itemId: operationId('report', installations), objectId: 'extension-inventory',
+        await emit(normalizeTransferItem({ itemId: operationId('report', installations), objectId: 'extension-inventory',
           objectType: 'extension-inventory', direction: 'upload', action: 'report', status: 'uploaded' }));
-        const approvedScopes = extensionScopes().filter(scope => scope.state === 'approved').map(scope => ({ name: scope.extensionName, scopeId: scope.scopeId }));
-        if (approvedScopes.length) {
+        const approvedScopes = extensionScopes().filter(scope => scope.state === 'approved').map(scope => ({ name: scope.extensionName,
+          scopeId: scope.scopeId, version: scope.extensionVersion, scopeProof: scope.scopeProof }));
+        {
           try {
             await client.reportExtensionScopes(approvedScopes);
-            for (const scope of approvedScopes) items.push(normalizeTransferItem({
+            for (const scope of approvedScopes) await emit(normalizeTransferItem({
               itemId: operationId('scope', [scope.name, scope.scopeId]), objectId: `extension/${scope.name}/scope-${scope.scopeId}`,
-              objectType: 'extension-scope', direction: 'upload', action: 'approve', extensionName: scope.name,
+              objectType: 'extension-scope', direction: 'upload', action: 'report', extensionName: scope.name,
               scopeId: scope.scopeId, status: 'uploaded' }));
           } catch (error) {
-            for (const scope of approvedScopes) items.push(normalizeTransferItem({
+            for (const scope of approvedScopes) await emit(normalizeTransferItem({
               itemId: operationId('scope', [scope.name, scope.scopeId]), objectId: `extension/${scope.name}/scope-${scope.scopeId}`,
-              objectType: 'extension-scope', direction: 'upload', action: 'approve', extensionName: scope.name,
+              objectType: 'extension-scope', direction: 'upload', action: 'report', extensionName: scope.name,
               scopeId: scope.scopeId, status: 'failed', errorCode: errorCode(error, 'extension_scope_publish_failed') }));
           }
         }
         const sharedScopes = await client.listExtensionScopes();
         receiveExtensionScopes(sharedScopes.scopes ?? []);
       } catch (error) {
-        items.push(normalizeTransferItem({ itemId: operationId('report', installations), objectId: 'extension-inventory',
+        await emit(normalizeTransferItem({ itemId: operationId('report', installations), objectId: 'extension-inventory',
           objectType: 'extension-inventory', direction: 'upload', action: 'report', status: 'failed',
           errorCode: errorCode(error, 'extension_inventory_failed') }));
       }

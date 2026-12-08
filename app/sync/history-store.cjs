@@ -23,7 +23,7 @@ function validEvent(event) {
     || !Array.isArray(event.items) || event.items.length > 500) return false;
   return event.items.every(item => item && typeof item === 'object' && !Array.isArray(item)
     && Object.keys(item).every(key => ITEM_KEYS.has(key))
-    && typeof item.objectId === 'string' && item.objectId.length > 0 && item.objectId.length <= 240
+    && typeof item.objectId === 'string' && item.objectId.length > 0 && Buffer.byteLength(item.objectId) <= 4096
     && TYPES.has(item.objectType) && ['upload', 'download'].includes(item.direction)
     && (item.version == null || Number.isSafeInteger(item.version) && item.version >= 1)
     && STATUSES.has(item.status) && (item.errorCode == null || /^[a-z0-9_-]{1,80}$/u.test(item.errorCode)));

@@ -1,5 +1,5 @@
 import { afterEach, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -62,10 +62,19 @@ it('marks sensitive contents blocked and treats unreadable, missing or linked ro
 
 it('keeps an over-limit file out of a complete shared scope', () => {
   const { discoverExtensionData } = require('../app/sync/extension-discovery.cjs');
-  const f = fixture(); writeFileSync(join(f.gallery, 'large.json'), 'x'.repeat(701 * 1024));
+  const f = fixture(); writeFileSync(join(f.gallery, 'large.json'), '');
+  truncateSync(join(f.gallery, 'large.json'), require('../app/sync/protocol.cjs').SYNC_V2_LIMITS.maxFileBytes + 1);
   const result = discoverExtensionData({ ...f, approvedScopes: [] });
   expect(result[0].scopes[0]).toMatchObject({ state: 'unavailable', reason: 'file_too_large', scanComplete: false });
   expect(result[0].fileCount).toBe(1);
+});
+
+it('retains bundled extensions and prevents incomplete source scans from granting approval', () => {
+  const { discoverExtensionData } = require('../app/sync/extension-discovery.cjs');
+  const f = fixture(); f.inventory.extensions[0].source = 'bundled';
+  f.evidence.complete = false;
+  const reports = discoverExtensionData(f);
+  expect(reports[0].scopes[0]).toMatchObject({ state: 'unavailable', scanComplete: false, reason: 'source_incomplete' });
 });
 
 it('does not bind one extension to an ambiguous root used by multiple extensions', () => {

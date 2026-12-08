@@ -6,6 +6,7 @@ import { MEME_MANAGER_CONFIG_GROUP } from './config.ts';
 import { COMMUNITY_INDEX_API_URL, COMMUNITY_INDEX_URL, parseCommunityIndex, type MarketPack } from './market.ts';
 import { discoverMemePacks, type MemeCategory } from './meme-packs.ts';
 import { MemeInstaller } from './meme-install.ts';
+import { createMemeSyncAdapter } from './sync-data.ts';
 import { MEME_MANAGER_TOOL_DECLS } from './tools.ts';
 import { text } from './i18n/index.ts';
 
@@ -25,6 +26,7 @@ export interface MemeManagerWorldOptions {
 export class MemeManagerWorld implements World {
   readonly id = 'meme-manager';
   private readonly installer: MemeInstaller;
+  private readonly syncAdapter: ReturnType<typeof createMemeSyncAdapter>;
   private categoryText = 'No meme categories are installed.';
   private readonly fetcher: Fetcher;
   private readonly random: () => number;
@@ -33,6 +35,8 @@ export class MemeManagerWorld implements World {
     this.fetcher = opts.fetcher ?? fetch;
     this.random = opts.random ?? Math.random;
     this.installer = new MemeInstaller(join(opts.dataDir, 'meme-manager'), this.fetcher);
+    this.syncAdapter = createMemeSyncAdapter({ dataDir: join(opts.dataDir, 'meme-manager'), installer: this.installer,
+      refresh: () => this.refreshCategories() });
   }
 
   envPromptVars(): Record<string, string> {
@@ -50,6 +54,10 @@ export class MemeManagerWorld implements World {
       ...MEME_MANAGER_TOOL_DECLS[0],
       handler: async (args) => this.show(args),
     }];
+  }
+
+  syncData(): ReturnType<typeof createMemeSyncAdapter> {
+    return this.syncAdapter;
   }
 
   webUi(language: Language = 'zh'): WorldWebUiDecl {
@@ -83,13 +91,11 @@ export class MemeManagerWorld implements World {
       const id = this.argumentId(args);
       const pack = (await this.market()).find((item) => item.id === id);
       if (!pack) throw new Error(`Market pack not found: ${id}`);
-      await this.installer.install(pack);
-      await this.refreshCategories();
+      await this.syncAdapter.runExclusive(async () => { await this.installer.install(pack); await this.refreshCategories(); });
       return this.installed();
     }
     if (method === 'remove') {
-      await this.installer.remove(this.argumentId(args));
-      await this.refreshCategories();
+      await this.syncAdapter.runExclusive(async () => { await this.installer.remove(this.argumentId(args)); await this.refreshCategories(); });
       return this.installed();
     }
     if (method === 'preview') {

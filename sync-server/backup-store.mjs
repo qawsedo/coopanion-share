@@ -1,9 +1,10 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { createBackupManifest, verifyBackupManifest, validPath } from './backup-format.mjs';
 
-const COPY_NAMES = ['sync.sqlite', 'sync.sqlite-wal', 'sync.sqlite-shm', 'objects', 'extensions'];
+const COPY_NAMES = ['sync.sqlite', 'sync.sqlite-wal', 'sync.sqlite-shm', 'objects', 'extensions', 'file-objects'];
 const BACKUP_ID = /^[A-Za-z0-9_-]{8,128}$/u;
 
 function collect(root, current = root, files = []) {
@@ -16,6 +17,53 @@ function collect(root, current = root, files = []) {
     else if (stat.isFile()) files.push({ path: relative(root, file).split(sep).join('/'), bytes: readFileSync(file) });
   }
   return files;
+}
+
+function fileObjectPaths(database) {
+  if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_objects'").get()) return [];
+  const paths = [];
+  for (const object of database.prepare('SELECT * FROM file_objects').all()) {
+    const upload = database.prepare('SELECT * FROM file_uploads WHERE upload_id=? AND completed_at IS NOT NULL').get(object.object_id);
+    if (!upload) throw new Error('backup_file_object_incomplete');
+    const chunks = database.prepare('SELECT * FROM file_upload_chunks WHERE upload_id=? ORDER BY chunk_index').all(object.object_id);
+    if (chunks.length !== Math.ceil(object.bytes / upload.chunk_bytes)) throw new Error('backup_file_object_incomplete');
+    let bytes = 0;
+    for (const [index, chunk] of chunks.entries()) {
+      if (chunk.chunk_index !== index || chunk.bytes !== Math.min(upload.chunk_bytes, object.bytes - bytes)
+        || !/^file-chunk-[a-f0-9-]+\.bin$/u.test(chunk.object_key)) throw new Error('backup_file_object_incomplete');
+      bytes += chunk.bytes; paths.push(`file-objects/${chunk.object_key}`);
+    }
+    if (bytes !== object.bytes) throw new Error('backup_file_object_incomplete');
+  }
+  return paths;
+}
+
+function verifyFileObjectContents(database, read, key) {
+  if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_objects'").get()) return;
+  for (const object of database.prepare('SELECT * FROM file_objects').iterate()) {
+    const upload = database.prepare('SELECT * FROM file_uploads WHERE upload_id=?').get(object.object_id);
+    const digest = createHash('sha256');
+    for (const chunk of database.prepare('SELECT * FROM file_upload_chunks WHERE upload_id=? ORDER BY chunk_index').iterate(object.object_id)) {
+      const encrypted = read(`file-objects/${chunk.object_key}`);
+      const decipher = createDecipheriv('aes-256-gcm', key, encrypted.subarray(0, 12));
+      decipher.setAAD(Buffer.from(JSON.stringify([upload.account_id, upload.upload_id, chunk.chunk_index, chunk.bytes, chunk.sha256])));
+      decipher.setAuthTag(encrypted.subarray(12, 28));
+      const bytes = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+      if (bytes.length !== chunk.bytes || createHash('sha256').update(bytes).digest('hex') !== chunk.sha256) throw new Error('backup_file_object_corrupt');
+      digest.update(bytes);
+    }
+    if (digest.digest('hex') !== object.sha256) throw new Error('backup_file_object_corrupt');
+  }
+}
+
+function selectedFiles(root, names) {
+  return names.flatMap(name => {
+    const path = join(root, name);
+    if (!existsSync(path)) return [];
+    const info = lstatSync(path);
+    if (info.isSymbolicLink()) throw new Error('backup_source_symlink');
+    return info.isDirectory() ? collect(root, path) : [{ path: name, bytes: readFileSync(path) }];
+  });
 }
 
 export class BackupStore {
@@ -33,10 +81,36 @@ export class BackupStore {
     const staging = join(this.backupRoot, `.staging-${randomUUID()}`);
     mkdirSync(staging, { recursive: true, mode: 0o700 });
     try {
-      const primary = collect(this.dataDir).filter(file => COPY_NAMES.some(name => file.path === name || file.path.startsWith(`${name}/`)));
+      const databaseFile = join(this.dataDir, 'sync.sqlite');
+      let databaseBytes = null, objectPaths = [];
+      if (existsSync(databaseFile)) {
+        if (lstatSync(databaseFile).isSymbolicLink()) throw new Error('backup_source_symlink');
+        const snapshotFile = join(staging, '.snapshot.sqlite');
+        const source = new DatabaseSync(databaseFile, { readOnly: true, timeout: 5000 });
+        try { source.exec(`VACUUM INTO '${snapshotFile.replaceAll("'", "''")}'`); } finally { source.close(); }
+        const snapshot = new DatabaseSync(snapshotFile);
+        try {
+          if (Object.values(snapshot.prepare('PRAGMA integrity_check').get())[0] !== 'ok') throw new Error('backup_database_integrity');
+          if (snapshot.prepare("SELECT 1 FROM sqlite_master WHERE name='file_uploads'").get()) {
+            snapshot.exec('BEGIN IMMEDIATE; DELETE FROM file_upload_chunks WHERE upload_id IN (SELECT upload_id FROM file_uploads WHERE completed_at IS NULL); DELETE FROM file_uploads WHERE completed_at IS NULL; COMMIT;');
+          }
+          objectPaths = fileObjectPaths(snapshot);
+          verifyFileObjectContents(snapshot, path => readFileSync(join(this.dataDir, ...path.split('/'))), this.key);
+        } finally { snapshot.close(); }
+        databaseBytes = readFileSync(snapshotFile); rmSync(snapshotFile);
+      }
+      const primary = selectedFiles(this.dataDir, ['objects', 'extensions'])
+        .filter(file => !file.path.split('/').some(part => part.startsWith('.')) && !file.path.startsWith('objects/file-chunk-'));
+      if (databaseBytes) primary.push({ path: 'sync.sqlite', bytes: databaseBytes });
+      for (const path of objectPaths) {
+        const target = join(this.dataDir, ...path.split('/'));
+        if (!existsSync(target) || !lstatSync(target).isFile() || lstatSync(target).isSymbolicLink()) throw new Error('backup_file_object_missing');
+        primary.push({ path, bytes: readFileSync(target) });
+      }
+      primary.sort((a, b) => a.path.localeCompare(b.path));
       const extra = Object.entries(this.extraSources).flatMap(([prefix, directory]) => collect(directory).map(file => ({ ...file, path: `${prefix}/${file.path}` })));
       const files = [...primary, ...extra].filter(file => validPath(file.path)).map(file => ({ ...file, bytes: this.encrypt(file.bytes) }));
-      const manifest = createBackupManifest({ backupId, createdAt: now, keyId: this.keyId, files, encryption: 'aes-256-gcm' });
+      const manifest = createBackupManifest({ backupId, createdAt: now, keyId: this.keyId, files, encryption: 'aes-256-gcm', formatVersion: 3 });
       for (const file of files) { const target = join(staging, ...file.path.split('/')); mkdirSync(join(target, '..'), { recursive: true, mode: 0o700 }); writeFileSync(target, file.bytes, { flag: 'wx', mode: 0o600 }); }
       writeFileSync(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
       renameSync(staging, join(this.backupRoot, backupId));
@@ -52,7 +126,21 @@ export class BackupStore {
     if (!manifest) return { valid: false, error: 'backup_not_found' };
     if (!Array.isArray(manifest.files) || manifest.files.some(entry => !entry || !validPath(entry.path))) return { valid: false, error: 'invalid_manifest_path' };
     const files = Object.fromEntries(manifest.files.map(entry => { const file = join(this.backupRoot, backupId, ...entry.path.split('/')); return [entry.path, existsSync(file) ? readFileSync(file) : null]; }));
-    return verifyBackupManifest(manifest, files);
+    const verified = verifyBackupManifest(manifest, files);
+    if (!verified.valid || manifest.formatVersion < 3 || !manifest.files.some(entry => entry.path === 'sync.sqlite')) return verified;
+    const temporary = join(this.backupRoot, `.verify-${randomUUID()}.sqlite`);
+    let database;
+    try {
+      writeFileSync(temporary, this.readFile(backupId, 'sync.sqlite'), { mode: 0o600, flag: 'wx' });
+      database = new DatabaseSync(temporary, { readOnly: true });
+      if (Object.values(database.prepare('PRAGMA integrity_check').get())[0] !== 'ok') return { valid: false, error: 'database_integrity' };
+      const paths = new Set(manifest.files.map(entry => entry.path));
+      for (const path of fileObjectPaths(database)) if (!paths.has(path)) return { valid: false, error: 'file_object_missing' };
+      verifyFileObjectContents(database, path => this.readFile(backupId, path), this.key);
+      return verified;
+    } catch (error) { return { valid: false, error: error.message === 'backup_file_object_incomplete' ? 'file_object_incomplete' : 'database_integrity' }; }
+    finally { database?.close(); rmSync(temporary, { force: true }); }
+
   }
 
   readStoredFile(backupId, relativePath) {

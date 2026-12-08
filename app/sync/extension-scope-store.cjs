@@ -20,7 +20,8 @@ function createExtensionScopeStore({ filePath, safeStorage }) {
           if (!/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '') || !['candidate', 'approved', 'blocked', 'unavailable'].includes(scope.state)
             || !isAbsolute(scope.absoluteRoot ?? '') || !['package', 'deployment-data', 'confirmed-external'].includes(scope.rootKind)) throw new Error('invalid_discovery_scope');
           const previous = scopes.get(scope.scopeId);
-          scopes.set(scope.scopeId, { ...scope, state: previous?.state === 'approved' && previous.approvedScopeProof === scope.scopeProof ? 'approved' : scope.state,
+          scopes.set(scope.scopeId, { ...scope, state: !['blocked', 'unavailable'].includes(scope.state) && scope.scanComplete
+            && previous?.state === 'approved' && previous.approvedScopeProof === scope.scopeProof ? 'approved' : scope.state,
             approvedScopeProof: previous?.approvedScopeProof === scope.scopeProof ? previous.approvedScopeProof : null });
         }
         return { extensionName: report.extensionName, scanDigest: report.scanDigest, scopeIds: report.scopes.map(scope => scope.scopeId) };

@@ -54,7 +54,7 @@ import { LANGUAGES, LANGUAGE_NAMES, isLanguage, type Language } from 'cortico/co
 import { GenerationError } from 'cortico/core/generation.ts';
 import { secretReader } from 'cortico/core/secrets.ts';
 import type { Core } from 'cortico/core/core.ts';
-import type { CoreConfig, UsageRecord } from 'cortico/core/types.ts';
+import type { CoreConfig, UsageRecord, World } from 'cortico/core/types.ts';
 import { loadDeployment } from 'cortico/deploy.ts';
 import { loadExtensions, readInstalled, type ExtensionSet } from 'cortico/extensions.ts';
 import { deploymentRoot, providersRoot, repoRoot } from 'cortico/paths.ts';
@@ -69,7 +69,7 @@ import { buildSyncInventory } from './sync-inventory.ts';
 import { appWebUiAsset, bundledWebUiAssets } from './bundled-panels.ts';
 import { followPetLook, refreshFigureSchemes } from './console-theme.ts';
 import { askForKey, guideDone, runGuide, type GuideDeps } from './guide.ts';
-import { NOTICE_ID, noticeDefinition, type NoticeWorld } from './notice.ts';
+import { NOTICE_ID, noticeDefinition, type NoticeWorld, type ExtensionDataAdapter } from './notice.ts';
 import { coreText } from './i18n/index.ts';
 import { petToolDescriber } from './pet-status.ts';
 import { appLanguage, modelLanguage, replyLanguage } from './language.ts';
@@ -491,6 +491,7 @@ export async function main(): Promise<void> {
   const system = process.env.COOPANION_SYSTEM_LANGUAGE;
   seed(home, isLanguage(system) ? system : 'zh');
   const deployDir = join(home, DEPLOYMENT);
+  let extensionWorlds: World[] = [];
   const NOTICE = noticeDefinition({
     version: APP_VERSION,
     notesDir: join(APP_ROOT, 'docs', 'releases'),
@@ -503,6 +504,11 @@ export async function main(): Promise<void> {
     refreshTools: async () => { if (core?.loop.modulePrefixDrift().length) await core.loop.reloadSystemPrefix(); },
     onCreate: (world) => { notice = world; },
     label: () => coreText(language()).noticeLabel,
+    extensionData: {
+      serviceToken: () => process.env.COOPANION_EXTENSION_DATA_TOKEN,
+      adapters: () => extensionWorlds.filter(world => world.id === 'meme-manager' && 'syncData' in world && typeof world.syncData === 'function')
+        .map(world => (world as World & { syncData(): ExtensionDataAdapter }).syncData()),
+    },
     extensionDirectory: async () => {
       const endpoint = process.env.COOPANION_EXTENSION_DIRECTORY_URL;
       const token = process.env.COOPANION_EXTENSION_DIRECTORY_TOKEN;
@@ -542,6 +548,7 @@ export async function main(): Promise<void> {
     }),
     // Cormini's own build with Coo's Persona class; the workspace is snapshotted before Coo can write to it
     build: (loaded, worlds) => {
+      extensionWorlds = worlds;
       const cfg = loaded.config;
       const persona = new base.Persona({
         memoryDir: loaded.memoryDir,

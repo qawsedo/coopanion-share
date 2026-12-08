@@ -26,7 +26,7 @@
  * The channel and app id go into the app's package.json as `coopanion` (app/main.cjs).
  */
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -142,11 +142,11 @@ copyPackTree(join(ROOT, 'app'), join(OUT, 'app'));
 copyPackTree(join(ROOT, 'core'), join(OUT, 'core'));
 // the coopanion World (core/notice.ts) tells Coo these after an update
 copyPackTree(join(ROOT, 'docs', 'releases'), join(OUT, 'docs', 'releases'));
-cpSync(join(ROOT, 'build', 'cortico'), join(OUT, 'build', 'cortico'), { recursive: true, filter: (src) => !src.endsWith('.map') && skip(join(ROOT, 'build', 'cortico'))(src) });
+copyPackTree(join(ROOT, 'build', 'cortico'), join(OUT, 'build', 'cortico'), (src) => skip(join(ROOT, 'build', 'cortico'))(src));
 // the settings window (app/main.cjs serves it)
-cpSync(join(ROOT, 'build', 'console'), join(OUT, 'build', 'console'), { recursive: true, filter: (src) => !src.endsWith('.map') });
+copyPackTree(join(ROOT, 'build', 'console'), join(OUT, 'build', 'console'));
 // the coopanion World's panel bundle (core/companion.ts registers it)
-cpSync(join(ROOT, 'build', 'panels'), join(OUT, 'build', 'panels'), { recursive: true, filter: (src) => !src.endsWith('.map') });
+copyPackTree(join(ROOT, 'build', 'panels'), join(OUT, 'build', 'panels'));
 writeFileSync(join(OUT, 'package.json'), JSON.stringify({
   name: rootPkg.name, productName: rootPkg.productName, version: rootPkg.version, description: rootPkg.description,
   license: rootPkg.license, author: rootPkg.author, homepage: rootPkg.homepage, type: 'module', main: 'app/main.cjs',
@@ -164,7 +164,7 @@ if (STEAM) {
 const manifest = JSON.parse(readFileSync(join(OUT, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
 for (const name of WORKSPACE) {
   const from = join(ROOT, 'packages', name);
-  cpSync(from, join(OUT, 'node_modules', name), { recursive: true, filter: skip(from) });
+  copyPackTree(from, join(OUT, 'node_modules', name), (src) => skip(from)(src));
   // listed only now: npm must not fetch them, but electron-builder ships only listed dependencies
   manifest.dependencies[name] = (JSON.parse(readFileSync(join(from, 'package.json'), 'utf8')) as { version: string }).version;
 }

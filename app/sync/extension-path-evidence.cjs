@@ -1,7 +1,7 @@
 'use strict';
 const { parse } = require('@babel/parser');
 const { lstatSync, readFileSync, realpathSync, readdirSync, statSync } = require('node:fs');
-const { extname, isAbsolute, relative, resolve, sep, join } = require('node:path');
+const { dirname, extname, isAbsolute, relative, resolve, sep, join } = require('node:path');
 
 const MAX_FILES = 500;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -35,7 +35,7 @@ function sourceFilesUnder(packageRoot) {
         if (!OMIT_DIRS.has(entry.name)) walk(file);
       } else if (entry.isFile() && SOURCE_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
         const stat = lstatSync(file);
-        if (stat.size <= MAX_BYTES) result.push(file);
+        result.push(file);
       }
     }
   };
@@ -88,20 +88,20 @@ function collectPathEvidence({ extension, localContext, sourceFiles }) {
       const value = literal(node);
       if (value !== null) return { relativeRoot: value, evidence: null };
       if (node?.type === 'Identifier') {
-        if (node.name === '__dirname') return { rootKind: 'package', absoluteRoot: packageRoot, relativeRoot: '',
+        if (node.name === '__dirname') return { rootKind: 'package', baseRoot: packageRoot, absoluteRoot: dirname(file), relativeRoot: relative(packageRoot, dirname(file)).split(sep).join('/'),
           evidence: { file: relativeFile, line: node.loc.start.line, expression: node.name } };
         return !mutated.has(node.name) ? env.get(node.name) ?? null : null;
       }
       if (node?.type === 'MemberExpression' && node.object?.type === 'MetaProperty'
         && node.object.meta.name === 'import' && node.object.property.name === 'meta'
-        && node.property?.name === 'dirname') return { rootKind: 'package', absoluteRoot: packageRoot, relativeRoot: '',
+        && node.property?.name === 'dirname') return { rootKind: 'package', baseRoot: packageRoot, absoluteRoot: dirname(file), relativeRoot: relative(packageRoot, dirname(file)).split(sep).join('/'),
           evidence: { file: relativeFile, line: node.loc.start.line, expression: expressionText(source, node) } };
       if (node?.type === 'MemberExpression' && !node.computed && node.object.type === 'Identifier' && node.property.type === 'Identifier') {
         const binding = `${node.object.name}.${node.property.name}`;
         if (shadowed.has(node.object.name)) return { unbound: true };
-        const mapping = roots[binding];
+        const mapping = !localContext?.bindings?.[extension?.name]?.module || localContext.bindings[extension.name].module === relativeFile ? roots[binding] : null;
         if (mapping && typeof mapping.absoluteRoot === 'string' && isAbsolute(mapping.absoluteRoot)) return {
-          rootKind: mapping.rootKind, absoluteRoot: resolve(mapping.absoluteRoot), relativeRoot: '',
+          rootKind: mapping.rootKind, baseRoot: resolve(mapping.absoluteRoot), absoluteRoot: resolve(mapping.absoluteRoot), relativeRoot: '',
           evidence: { file: relativeFile, line: node.loc.start.line, expression: expressionText(source, node) },
         };
         return { unbound: true };
@@ -122,7 +122,7 @@ function collectPathEvidence({ extension, localContext, sourceFiles }) {
         if (!first.rootKind || !isAbsolute(first.absoluteRoot)) return null;
         const tail = args.slice(1).map(arg => arg.relativeRoot).join('/');
         const combined = resolve(first.absoluteRoot, ...args.slice(1).map(arg => arg.relativeRoot));
-        const relativeRoot = safeRelative(first.absoluteRoot, combined);
+        const relativeRoot = safeRelative(first.baseRoot ?? first.absoluteRoot, combined);
         if (tail && !relativeRoot) return { invalid: true, evidence: first.evidence };
         return { ...first, absoluteRoot: combined, relativeRoot: relativeRoot ?? '',
           evidence: { file: relativeFile, line: node.loc.start.line, expression: expressionText(source, node) } };
