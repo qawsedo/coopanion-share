@@ -31,6 +31,7 @@
  * `menuTold` beside it says the menu's change needs no telling any more, and is written the same way.
  */
 import { existsSync, readdirSync } from 'node:fs';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { asRecord, field, readState, writeState } from './state-file.ts';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -56,6 +57,11 @@ export interface ExtensionDirectoryEntry {
   installations: Array<{ deviceId: string; deviceName: string; version: string; sha256: string; reportedAt: string }>;
 }
 export interface ExtensionDirectoryState { host: 'desktop' | 'server'; extensions: ExtensionDirectoryEntry[] }
+export interface ExtensionDataAdapter {
+  describe(): { extensionName: string; scopeId: string; [key: string]: unknown };
+  capture(): Promise<unknown[]>;
+  apply(payload: never): Promise<unknown>;
+}
 /** How often the watched settings are compared with the last look. */
 const LOOK_EVERY_MS = 1000;
 /** Where the release notes stop being about the app: the download list that ends each file, by the file's language. */
@@ -88,6 +94,7 @@ export interface NoticeAssembly {
   label: () => string;
   /** Reads the server's account directory through its private service route. */
   extensionDirectory?: () => Promise<ExtensionDirectoryState>;
+  extensionData?: { serviceToken: () => string | undefined; adapters: () => ExtensionDataAdapter[] };
 }
 
 type Version = [number, number, number];
@@ -427,6 +434,7 @@ function changedText(lines: string[], language: ModelLanguage = 'zh'): string {
 }
 
 export class NoticeWorld implements World {
+  private readonly extensionTransfers = new Map<string, { digest: string; bytes: number; parts: Map<number, Buffer>; total: number }>();
   readonly id = NOTICE_ID;
   private timer: ReturnType<typeof setInterval> | null = null;
   private host: WorldHost | null = null;
@@ -462,12 +470,47 @@ export class NoticeWorld implements World {
       panels: [
         { id: 'alarms', title: panelText(language).title, getMethods: ['list'] },
         { id: 'extensions', title: panelText(language).extensionDirectory, getMethods: ['list'] },
+        { id: 'extension-data', title: panelText(language).extensionDirectory, getMethods: ['capabilities'] },
       ],
       invoke: async (panel, method, args) => this.invoke(panel, method, args),
     };
   }
 
-  private async invoke(panel: string, method: string, args: unknown[]): Promise<AlarmsState | ExtensionDirectoryState> {
+  private async invoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
+    if (panel === 'extension-data') {
+      const adapters = this.a.extensionData?.adapters() ?? [];
+      if (method === 'capabilities') return { adapters: adapters.map(adapter => adapter.describe()) };
+      if (!['capture', 'apply'].includes(method)) throw new Error(`no method ${method}`);
+      const request = args[0] !== null && typeof args[0] === 'object' && !Array.isArray(args[0]) ? args[0] as Record<string, unknown> : {};
+      const expected = this.a.extensionData?.serviceToken();
+      const provided = typeof request?.serviceToken === 'string' ? Buffer.from(request.serviceToken) : Buffer.alloc(0);
+      if (!expected || provided.length !== Buffer.byteLength(expected) || !timingSafeEqual(provided, Buffer.from(expected))) throw new Error('extension_data_forbidden');
+      const adapter = adapters.find(item => item.describe().scopeId === request?.scopeId);
+      if (!adapter) return { status: 'unsupported', reason: 'extension_unavailable' };
+      if (method === 'capture') return { groups: await adapter.capture() };
+      if (typeof request?.objectId !== 'string' || !Number.isSafeInteger(request.version) || (request.version as number) < 1) throw new Error('invalid_extension_data_request');
+      const part = request.part !== null && typeof request.part === 'object' && !Array.isArray(request.part) ? request.part as Record<string, unknown> : null;
+      if (part) {
+        if (typeof part.digest !== 'string' || !/^[a-f0-9]{64}$/.test(part.digest) || !Number.isSafeInteger(part.bytes)
+          || (part.bytes as number) < 1 || (part.bytes as number) > 384 * 1024 * 1024 || !Number.isSafeInteger(part.index)
+          || !Number.isSafeInteger(part.total) || (part.index as number) < 0 || (part.total as number) < 1
+          || (part.total as number) > 32 || (part.index as number) >= (part.total as number) || typeof part.contentBase64 !== 'string') throw new Error('invalid_extension_data_part');
+        const identity = JSON.stringify([request.scopeId, request.objectId, request.version]);
+        const bytes = Buffer.from(part.contentBase64, 'base64');
+        if (bytes.length > 16 * 1024 * 1024) throw new Error('invalid_extension_data_part');
+        if (part.index === 0) this.extensionTransfers.set(identity, { digest: part.digest, bytes: part.bytes as number, total: part.total as number, parts: new Map() });
+        const transfer = this.extensionTransfers.get(identity);
+        if (!transfer || transfer.digest !== part.digest || transfer.total !== part.total || transfer.bytes !== part.bytes) throw new Error('extension_data_part_missing');
+        transfer.parts.set(part.index as number, bytes);
+        if (transfer.parts.size !== transfer.total) return { status: 'pending', reason: 'group_incomplete' };
+        this.extensionTransfers.delete(identity);
+        const complete = Buffer.concat(Array.from({ length: transfer.total }, (_, index) => transfer.parts.get(index)!));
+        if (complete.length !== transfer.bytes || createHash('sha256').update(complete).digest('hex') !== transfer.digest) throw new Error('object_integrity_failed');
+        return adapter.apply(JSON.parse(complete.toString('utf8')) as never);
+      }
+      if (!asRecord(request.payload)) throw new Error('invalid_extension_data_request');
+      return adapter.apply(request.payload as never);
+    }
     if (panel === 'extensions') {
       if (method !== 'list') throw new Error(`no method ${method}`);
       return this.a.extensionDirectory ? this.a.extensionDirectory() : { host: 'desktop', extensions: [] };

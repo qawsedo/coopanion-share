@@ -28,5 +28,8 @@ describe('copyPackTree', () => {
     expect(readFileSync(join(destination, 'nested', 'core.js'), 'utf8')).toBe('runtime');
     expect(() => readFileSync(join(destination, 'main.cjs.map'))).toThrow();
     expect(() => readFileSync(join(destination, 'nested', 'core.js.map'))).toThrow();
+    writeFileSync(join(source, 'main.cjs'), 'updated');
+    copyPackTree(source, destination);
+    expect(readFileSync(join(destination, 'main.cjs'), 'utf8')).toBe('updated');
   });
 });

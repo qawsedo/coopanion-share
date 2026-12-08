@@ -6,6 +6,7 @@
   "license": "MIT",
   "keywords": ["cortico-world", "cortico", "meme-manager"],
   "engines": { "node": ">=22" },
+  "os": ["win32", "linux", "darwin"],
   "packageManager": "pnpm@11.28.6",
   "main": "./src/index.ts",
   "cortico": {

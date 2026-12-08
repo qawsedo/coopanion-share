@@ -39,8 +39,14 @@ if (ipcRenderer.sendSync('settings:update').auto) {
 
 contextBridge.exposeInMainWorld('coopanionSync', {
   status: () => ipcRenderer.invoke('settings:sync:status'),
+  prepare: input => ipcRenderer.invoke('settings:sync:prepare', input),
+  execute: input => ipcRenderer.invoke('settings:sync:execute', input),
+  cancelPlan: input => ipcRenderer.invoke('settings:sync:cancel-plan', input),
+  listBatchItems: input => ipcRenderer.invoke('settings:sync:batch-items', input),
+  retryBatchItems: input => ipcRenderer.invoke('settings:sync:retry-batch-items', input),
   extensionData: () => ipcRenderer.invoke('settings:sync:extension-data'),
   approveExtensionData: (scope) => ipcRenderer.invoke('settings:sync:extension-data:approve', scope),
+  chooseExtensionDirectory: name => ipcRenderer.invoke('settings:sync:extension-data:choose-directory', name),
   listHistory: (filters) => ipcRenderer.invoke('settings:sync:history', filters),
   previewHistory: (reference, options) => ipcRenderer.invoke('settings:sync:history-preview', reference, options),
   downloadHistory: (reference) => ipcRenderer.invoke('settings:sync:history-download', reference),

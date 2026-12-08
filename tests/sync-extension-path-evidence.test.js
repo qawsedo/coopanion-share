@@ -76,3 +76,14 @@ it('caps source files and bytes without following dependency trees', () => {
   const result = collectPathEvidence({ ...fixture, localContext: fixture.localContext, sourceFiles: files });
   expect(result).toMatchObject({ complete: false, unresolved: [expect.objectContaining({ reason: 'source_file_limit' })] });
 });
+
+it('keeps chained roots relative to the original root and resolves source directory paths', () => {
+  const { collectPathEvidence } = require('../app/sync/extension-path-evidence.cjs');
+  const f = setup(); const nested = join(f.packageRoot, 'src'); mkdirSync(nested);
+  const source = join(nested, 'main.ts');
+  writeFileSync(source, "import {join} from 'node:path'; const a = join(__dirname, 'data'); const b = join(a, 'images');");
+  const found = collectPathEvidence({ ...f, sourceFiles: [source] });
+  expect(found.paths.map(item => item.relativeRoot)).toEqual(['src/data', 'src/data/images']);
+  writeFileSync(source, 'x'.repeat(2 * 1024 * 1024 + 1));
+  expect(collectPathEvidence({ ...f, sourceFiles: undefined })).toMatchObject({ complete: false });
+});

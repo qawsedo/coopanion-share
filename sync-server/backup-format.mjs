@@ -4,7 +4,7 @@ const PATH = /^[A-Za-z0-9._/-]{1,240}$/u;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const validPath = path => typeof path === 'string' && PATH.test(path) && !path.startsWith('/') && !path.split('/').some(part => !part || part === '.' || part === '..');
 
-export function createBackupManifest({ backupId, createdAt, keyId, files, encryption = null }) {
+export function createBackupManifest({ backupId, createdAt, keyId, files, encryption = null, formatVersion = encryption ? 2 : 1 }) {
   if (typeof backupId !== 'string' || backupId.length < 8 || typeof createdAt !== 'string') throw new TypeError('invalid backup identity');
   if (typeof keyId !== 'string' || !keyId.trim()) throw new TypeError('invalid backup key identity');
   if (!Array.isArray(files) || !files.length) throw new TypeError('backup files required');
@@ -16,11 +16,11 @@ export function createBackupManifest({ backupId, createdAt, keyId, files, encryp
     if (file.sha256 && file.sha256 !== digest) throw new TypeError('backup digest mismatch');
     return { path: file.path, bytes: bytes.length, sha256: digest };
   });
-  return Object.freeze({ formatVersion: encryption ? 2 : 1, backupId, createdAt, keyId, ...(encryption ? { encryption } : {}), files: entries });
+  return Object.freeze({ formatVersion, backupId, createdAt, keyId, ...(encryption ? { encryption } : {}), files: entries });
 }
 
 export function verifyBackupManifest(manifest, files) {
-  if (!manifest || ![1, 2].includes(manifest.formatVersion) || (manifest.formatVersion === 2 && manifest.encryption !== 'aes-256-gcm') || typeof manifest.backupId !== 'string' || typeof manifest.keyId !== 'string' || !manifest.keyId.trim() || !Array.isArray(manifest.files) || !manifest.files.length) return { valid: false, error: 'incomplete_manifest' };
+  if (!manifest || ![1, 2, 3].includes(manifest.formatVersion) || (manifest.formatVersion >= 2 && manifest.encryption !== 'aes-256-gcm') || typeof manifest.backupId !== 'string' || typeof manifest.keyId !== 'string' || !manifest.keyId.trim() || !Array.isArray(manifest.files) || !manifest.files.length) return { valid: false, error: 'incomplete_manifest' };
   for (const entry of manifest.files) {
     if (!validPath(entry.path)) return { valid: false, error: 'invalid_path' };
     const bytes = files?.[entry.path];

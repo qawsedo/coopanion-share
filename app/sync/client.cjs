@@ -55,7 +55,7 @@ function validHistoryEvent(event) {
     && (event.errorCode == null || /^[a-z0-9_-]{1,80}$/u.test(event.errorCode))
     && Array.isArray(event.items) && event.items.length <= 500 && event.items.every(item => item && typeof item === 'object'
       && !Array.isArray(item) && Object.keys(item).every(key => itemKeys.includes(key))
-      && typeof item.objectId === 'string' && item.objectId.length > 0 && item.objectId.length <= 240
+      && typeof item.objectId === 'string' && item.objectId.length > 0 && Buffer.byteLength(item.objectId) <= 4096
       && HISTORY_ITEM_TYPES.has(item.objectType) && ['upload', 'download'].includes(item.direction)
       && (item.version == null || Number.isSafeInteger(item.version) && item.version >= 1)
       && HISTORY_STATUSES.has(item.status) && (item.errorCode == null || /^[a-z0-9_-]{1,80}$/u.test(item.errorCode)));
@@ -107,6 +107,50 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
         throw error;
       });
       return capabilitiesPromise;
+    },
+    beginFileUpload({ scopeId, sha256, bytes }) {
+      if (!/^[a-f0-9]{64}$/u.test(scopeId ?? '') || !/^[a-f0-9]{64}$/u.test(sha256 ?? '')
+        || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > SYNC_V2_LIMITS.maxFileBytes) throw new TypeError('invalid_file_upload');
+      return json('/api/v1/file-objects/uploads', { method: 'POST', body: JSON.stringify({ scopeId, sha256, bytes }) });
+    },
+    putFileChunk({ uploadId, index, bytes, sha256 = createHash('sha256').update(bytes).digest('hex') }) {
+      if (!DEVICE_ID.test(uploadId ?? '') || !Number.isSafeInteger(index) || index < 0 || !Buffer.isBuffer(bytes)
+        || bytes.length > SYNC_V2_LIMITS.chunkBytes || !/^[a-f0-9]{64}$/u.test(sha256 ?? '')) throw new TypeError('invalid_file_chunk');
+      return json(`/api/v1/file-objects/uploads/${uploadId}/chunks/${index}`, { method: 'PUT', body: bytes,
+        headers: { 'content-type': 'application/octet-stream', 'x-chunk-sha256': sha256 } });
+    },
+    fileUploadStatus({ uploadId }) {
+      if (!DEVICE_ID.test(uploadId ?? '')) throw new TypeError('invalid_file_upload');
+      return json(`/api/v1/file-objects/uploads/${uploadId}`);
+    },
+    completeFileUpload({ uploadId }) {
+      if (!DEVICE_ID.test(uploadId ?? '')) throw new TypeError('invalid_file_upload');
+      return json(`/api/v1/file-objects/uploads/${uploadId}/complete`, { method: 'POST' });
+    },
+    async downloadFileObject({ sha256, start, end }) {
+      if (!/^[a-f0-9]{64}$/u.test(sha256 ?? '') || start !== undefined && (!Number.isSafeInteger(start) || start < 0)
+        || end !== undefined && (!Number.isSafeInteger(end) || end < (start ?? 0))) throw new TypeError('invalid_file_range');
+      let response;
+      try {
+        response = await fetcher(`${origin}/api/v1/file-objects/${sha256}`, { headers: { ...auth,
+          'x-request-id': requestId, ...(start !== undefined || end !== undefined ? { range: `bytes=${start ?? 0}-${end ?? ''}` } : {}) } });
+      } catch (error) { throw attachRequestContext(error, errorStage, requestId); }
+      if (!response.ok) {
+        let body = {}; try { body = await response.json(); } catch {}
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          stage: errorStage, requestId: response.headers.get('x-request-id') ?? requestId });
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const range = start !== undefined || end !== undefined;
+      const contentRange = /^bytes ([0-9]+)-([0-9]+)\/([0-9]+)$/u.exec(response.headers.get('content-range') ?? '');
+      if (response.headers.get('x-file-sha256') !== sha256
+        || !range && (response.status !== 200 || createHash('sha256').update(bytes).digest('hex') !== sha256)
+        || range && (response.status !== 206 || !contentRange
+          || Number(contentRange[1]) !== (start ?? 0) || Number(contentRange[2]) !== (end ?? Number(contentRange[2]))
+          || Number(contentRange[3]) <= Number(contentRange[2]) || bytes.length !== Number(contentRange[2]) - Number(contentRange[1]) + 1)) {
+        throw new SyncApiError(502, 'file_integrity_failed');
+      }
+      return bytes;
     },
     beginBatch(batch) {
       if (!validateBatchStart(batch)) throw new TypeError('invalid_batch_start');
@@ -184,7 +228,7 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
     },
 
     async appendChange({ objectId, objectType, baseVersion, operationId, payload }) {
-      if (typeof objectId !== 'string' || !/^[A-Za-z0-9._/-]{1,240}$/u.test(objectId)
+      if (typeof objectId !== 'string' || Buffer.byteLength(objectId) > 4096 || !/^[A-Za-z0-9@~._/-]{1,4096}$/u.test(objectId)
         || objectId.split('/').some(part => !part || part === '.' || part === '..')
         || !CHANGE_TYPES.has(objectType)
         || !(baseVersion === null || Number.isSafeInteger(baseVersion) && baseVersion >= 1)
@@ -308,7 +352,9 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
 
     async reportExtensionScopes(scopes) {
       if (!Array.isArray(scopes) || scopes.length > 1000 || scopes.some(scope => !scope || typeof scope.name !== 'string'
-        || !/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '') || Object.keys(scope).some(key => !['name', 'scopeId'].includes(key)))) {
+        || !/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '') || typeof scope.version !== 'string'
+        || !/^[a-f0-9]{64}$/u.test(scope.scopeProof ?? '')
+        || Object.keys(scope).some(key => !['name', 'scopeId', 'version', 'scopeProof'].includes(key)))) {
         throw new TypeError('invalid_extension_scopes');
       }
       const body = JSON.stringify({ scopes });
@@ -329,6 +375,10 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
       const body = JSON.stringify(report);
       if (Buffer.byteLength(body) > 1024 * 1024) throw new TypeError('extension_inventory_too_large');
       return json('/api/v1/extensions/inventory', { method: 'PUT', body });
+    },
+
+    reportExtensionApply(receipt) {
+      return json('/api/v1/extension-applies', { method: 'POST', body: JSON.stringify(receipt) });
     },
 
     async downloadExtension(name, version) {

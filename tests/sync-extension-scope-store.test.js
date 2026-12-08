@@ -32,7 +32,7 @@ it('retains approvals when synchronized files change and marks revoked scopes un
   try {
     const store = createExtensionScopeStore({ filePath: join(root, 'state.bin'), safeStorage });
     const scopeId = 'a'.repeat(64);
-    const scope = { scopeId, scopeProof: 'c'.repeat(64), scanDigest: 'b'.repeat(64), state: 'candidate', rootKind: 'deployment-data', absoluteRoot: join(root, 'data') };
+    const scope = { scopeId, scopeProof: 'c'.repeat(64), scanDigest: 'b'.repeat(64), state: 'candidate', scanComplete: true, rootKind: 'deployment-data', absoluteRoot: join(root, 'data') };
     store.remember([{ extensionName: 'fixture-gallery', scanDigest: 'a'.repeat(64), scopes: [scope] }]);
     store.approve({ scopeId, scanDigest: 'a'.repeat(64) });
     store.remember([{ extensionName: 'fixture-gallery', scanDigest: 'd'.repeat(64), scopes: [{ ...scope, scanDigest: 'e'.repeat(64) }] }]);
