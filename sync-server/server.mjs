@@ -123,10 +123,10 @@ function validConflictPayload(objectId, objectType, payload) {
   return false;
 }
 
-async function jsonBody(req) {
+async function jsonBody(req, limit = JSON_LIMIT) {
   if (!jsonContent(req)) throw Object.assign(new Error(), { status: 415 });
   let value;
-  try { value = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+  try { value = JSON.parse((await readBody(req, limit)).toString('utf8')); }
   catch (error) { if (error.status) throw error; throw Object.assign(new Error(), { status: 400 }); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Object.assign(new Error(), { status: 400 });
   return value;
@@ -374,7 +374,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!identity) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
         if (accountRead && req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
         if (path === '/api/v1/capabilities') return req.method === 'GET'
-          ? respond(res, 200, { batches: 2, limits: { batchPageItems: SYNC_V2_LIMITS.batchPageItems,
+          ? respond(res, 200, { batches: 2, inventory: 2, limits: { batchPageItems: SYNC_V2_LIMITS.batchPageItems,
             batchMaxItems: SYNC_V2_LIMITS.batchMaxItems, batchPageBytes: SYNC_V2_LIMITS.batchPageBytes } })
           : respond(res, 405, { error: 'method_not_allowed' });
         const input = { accountId: identity.accountId, deviceId: identity.id, batchId: batchRoute[2] };
@@ -478,6 +478,39 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (result.kind === 'duplicate-name') return respond(res, 400, { error: 'duplicate_extension_installation' });
         if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
         return respond(res, 200, { reportedAt: result.reportedAt });
+      }
+      if (path === '/api/v1/extensions/inventory' && req.method === 'PUT') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const body = await jsonBody(req, 1024 * 1024);
+        const validName = /^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u;
+        if (Object.keys(body).some(key => !['protocolVersion', 'generation', 'extensions'].includes(key))
+          || body.protocolVersion !== 2 || !Number.isSafeInteger(body.generation) || body.generation < 1
+          || !Array.isArray(body.extensions) || body.extensions.length > 1000) return respond(res, 400, { error: 'invalid_extension_inventory' });
+        const seen = new Set();
+        const valid = body.extensions.every(item => {
+          const keys = ['name', 'version', 'kind', 'source', 'worldIds', 'platforms', 'installedState', 'runningVersion', 'reason'];
+          if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).length !== keys.length || Object.keys(item).some(key => !keys.includes(key))
+            || typeof item.name !== 'string' || !validName.test(item.name) || seen.has(item.name)
+            || ![null, undefined].includes(item.version) && (typeof item.version !== 'string' || item.version.length > 128)
+            || ![null, undefined, 'world', 'provider', 'bot'].includes(item.kind)
+            || !['bundled', 'installed'].includes(item.source)
+            || !Array.isArray(item.worldIds) || item.worldIds.length > 100 || !item.worldIds.every(id => typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/u.test(id))
+            || !Array.isArray(item.platforms) || item.platforms.length > 32 || !item.platforms.every(platform => typeof platform === 'string' && /^!?[a-z0-9_-]{1,32}$/u.test(platform))
+            || !['installed', 'failed', 'pending-install', 'pending-uninstall'].includes(item.installedState)
+            || ![null, undefined].includes(item.runningVersion) && (typeof item.runningVersion !== 'string' || item.runningVersion.length > 128)
+            || ![null, undefined].includes(item.reason) && !/^[a-z0-9_-]{1,80}$/u.test(item.reason)) return false;
+          if (item.version === null && item.installedState !== 'pending-uninstall' && item.installedState !== 'failed') return false;
+          if (item.installedState === 'pending-uninstall' && (item.version !== null || typeof item.runningVersion !== 'string')) return false;
+          seen.add(item.name); return true;
+        });
+        if (!valid) return respond(res, 400, { error: 'invalid_extension_inventory' });
+        const result = extensions.reportInventory({ accountId: device.accountId, deviceId: device.id,
+          report: { generation: body.generation, extensions: body.extensions } });
+        if (result.kind === 'stale') return respond(res, 409, { error: 'inventory_generation_stale' });
+        if (result.kind === 'reused') return respond(res, 409, { error: 'inventory_generation_reused' });
+        if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { generation: result.generation, reportedAt: result.reportedAt, duplicate: !!result.duplicate });
       }
       if (path === '/api/v1/internal/extensions' && req.method === 'GET') {
         if (!coreServiceAuthorized(req)) return respond(res, 401, { error: 'unauthorized' });

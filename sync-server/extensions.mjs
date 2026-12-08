@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { readExtensionManifest } from '../app/sync/extension-manifest.cjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const canonicalJson = value => Array.isArray(value) ? `[${value.map(canonicalJson).join(',')}]`
+  : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`
+    : JSON.stringify(value);
 
 function encryptedRead(store, objectKey, digest, bytes) {
   const file = join(store.extensionObjectDir ?? store.objectDir, `extension-${objectKey}.bin`);
@@ -59,6 +62,15 @@ export class ExtensionRepository {
         PRIMARY KEY(account_id, device_id, name)
       );
       CREATE INDEX IF NOT EXISTS extension_versions_account_name ON extension_versions(account_id, name, created_at);
+      CREATE TABLE IF NOT EXISTS extension_inventory_devices (
+        account_id TEXT NOT NULL REFERENCES accounts(id), device_id TEXT NOT NULL REFERENCES devices(id),
+        generation INTEGER NOT NULL, digest TEXT NOT NULL, reported_at TEXT NOT NULL,
+        PRIMARY KEY(account_id, device_id)
+      );
+      CREATE TABLE IF NOT EXISTS extension_inventory_entries (
+        account_id TEXT NOT NULL REFERENCES accounts(id), device_id TEXT NOT NULL REFERENCES devices(id),
+        name TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(account_id, device_id, name)
+      );
     `);
     try { this.db.exec("ALTER TABLE extension_versions ADD COLUMN shared_data TEXT NOT NULL DEFAULT '[]'"); } catch (error) {
       if (!String(error?.message ?? error).includes('duplicate column name')) throw error;
@@ -100,18 +112,58 @@ export class ExtensionRepository {
       if (!grouped.has(row.name)) grouped.set(row.name, []);
       grouped.get(row.name).push(row);
     }
-    const installations = this.db.prepare(`SELECT i.name, i.version, i.sha256, i.updated_at AS reportedAt,
+    const legacyInstallations = this.db.prepare(`SELECT i.name, i.version, i.sha256, i.updated_at AS reportedAt,
       i.device_id AS deviceId, d.label AS deviceName FROM extension_installations i
       JOIN devices d ON d.id = i.device_id WHERE i.account_id = ? AND d.revoked_at IS NULL
       ORDER BY i.name, d.label, i.device_id`).all(accountId);
+    const inventory = this.db.prepare(`SELECT e.name, e.entry, d.label AS deviceName, e.device_id AS deviceId,
+      v.reported_at AS reportedAt FROM extension_inventory_entries e
+      JOIN extension_inventory_devices v ON v.account_id=e.account_id AND v.device_id=e.device_id
+      JOIN devices d ON d.id=e.device_id WHERE e.account_id=? AND d.revoked_at IS NULL
+      ORDER BY e.name, d.label, e.device_id`).all(accountId).map(row => {
+      const entry = JSON.parse(row.entry);
+      if (entry.installedState === 'pending-uninstall') return null;
+      const version = entry.installedState === 'pending-uninstall' ? entry.runningVersion : entry.version;
+      const packageVersion = version && grouped.get(row.name)?.find(item => item.version === version);
+      return { name: row.name, version, sha256: packageVersion?.sha256 ?? null, runningVersion: entry.runningVersion,
+        installedState: entry.installedState, source: entry.source, kind: entry.kind, reportedAt: row.reportedAt,
+        deviceId: row.deviceId, deviceName: row.deviceName };
+    }).filter(Boolean);
+    const inventoryDevices = new Set(inventory.map(item => `${item.deviceId}:${item.name}`));
+    const installations = [...legacyInstallations.filter(item => !inventoryDevices.has(`${item.deviceId}:${item.name}`)), ...inventory];
     const byName = new Map();
     for (const item of installations) {
       if (!byName.has(item.name)) byName.set(item.name, []);
       byName.get(item.name).push(item);
       if (!grouped.has(item.name)) grouped.set(item.name, []);
     }
-    return [...grouped].map(([name, versions]) => ({ name, kind: versions[0]?.kind ?? null, versions, installations: byName.get(name) ?? [],
+    return [...grouped].map(([name, versions]) => ({ name, kind: versions[0]?.kind ?? byName.get(name)?.[0]?.kind ?? null,
+      packageStatus: versions.length ? 'published' : 'unpublished', versions, installations: byName.get(name) ?? [],
       ...(deviceId ? { device: this.deviceState(accountId, deviceId, name) } : {}) }));
+  }
+
+  reportInventory({ accountId, deviceId, report }) {
+    const device = this.db.prepare('SELECT id FROM devices WHERE id=? AND account_id=? AND revoked_at IS NULL').get(deviceId, accountId);
+    if (!device) return { kind: 'device-not-found' };
+    const digest = sha256(Buffer.from(canonicalJson(report.extensions)));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = this.db.prepare('SELECT generation,digest,reported_at AS reportedAt FROM extension_inventory_devices WHERE account_id=? AND device_id=?').get(accountId, deviceId);
+      if (previous && report.generation <= previous.generation) {
+        this.db.exec('COMMIT');
+        if (report.generation < previous.generation) return { kind: 'stale' };
+        if (digest !== previous.digest) return { kind: 'reused' };
+        return { kind: 'reported', generation: previous.generation, reportedAt: previous.reportedAt, duplicate: true };
+      }
+      const reportedAt = new Date().toISOString();
+      this.db.prepare(`INSERT INTO extension_inventory_devices (account_id,device_id,generation,digest,reported_at) VALUES (?,?,?,?,?)
+        ON CONFLICT(account_id,device_id) DO UPDATE SET generation=excluded.generation,digest=excluded.digest,reported_at=excluded.reported_at`)
+        .run(accountId, deviceId, report.generation, digest, reportedAt);
+      this.db.prepare('DELETE FROM extension_inventory_entries WHERE account_id=? AND device_id=?').run(accountId, deviceId);
+      const insert = this.db.prepare('INSERT INTO extension_inventory_entries (account_id,device_id,name,entry) VALUES (?,?,?,?)');
+      for (const item of report.extensions) insert.run(accountId, deviceId, item.name, JSON.stringify(item));
+      this.db.exec('COMMIT'); return { kind: 'reported', generation: report.generation, reportedAt };
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
   reportInstallations({ accountId, deviceId, installations }) {

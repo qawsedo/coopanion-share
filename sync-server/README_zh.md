@@ -13,6 +13,8 @@
 
 已连接的桌面端会在自动同步时发布本机已安装扩展及安装记录。服务器 Core 通过私有只读接口读取账户扩展目录；网页「World 扩展 → 我的 World」按包名去重，显示上报设备、版本和最近上报时间。服务器上的扩展市场仅供浏览，Core 代理会拒绝安装和卸载请求。
 
+`GET /api/v1/capabilities` 返回 `inventory: 2`。设备使用单调递增的每设备 generation，通过 `PUT /api/v1/extensions/inventory` 完整上报本机清单。未发布程序包的扩展也会显示。相同 generation 和内容可重复上报；复用 generation 但内容不同或发送旧 generation 返回 `409`。清单分别保存磁盘安装版本和 Core 运行版本，不包含本机路径或配置。
+
 ## 运行
 
 使用 Node.js 24 或 Docker Compose。先在仓库根目录运行 `pnpm run build:cortico`，再在 `sync-server/` 运行 `node password-hash.mjs` 生成密码哈希，并配置账户邮箱、密码哈希和快照加密密钥：

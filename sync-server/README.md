@@ -13,6 +13,8 @@ The service provides account sign-in, device pairing, a server Core web console,
 
 Connected desktops publish installed packages and their inventory during automatic sync. The server Core reads the account directory through a private read-only route; **World extensions → My Worlds** shows each package once with its reporting devices, versions and last report times. The hosted extension market remains browse-only, with package install and removal blocked by the Core proxy.
 
+`GET /api/v1/capabilities` advertises `inventory: 2`. Devices send a complete `PUT /api/v1/extensions/inventory` report with a per-device generation. Reports include installed packages even when they have never been published. Repeating the same generation and content is idempotent; reusing a generation with different content or sending an older generation returns `409`. Inventory entries carry package and running versions separately. Local package paths and configuration are excluded.
+
 ## Run
 
 Use Node.js 24 or Docker Compose. Run `pnpm run build:cortico` from the repository root, then generate a password hash in `sync-server/` with `node password-hash.mjs` and set the owner account and snapshot encryption key:
