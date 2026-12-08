@@ -56,19 +56,60 @@ async function service(refuse: (body: string) => boolean): Promise<{ url: string
 const carriesImage = (body: string) => body.includes(IMAGE_DATA);
 
 /** Sends `context` through the registry's client for an endpoint of `protocol`. */
-function ask(url: string, protocol: Protocol, context: ContextRecord[]) {
+function ask(url: string, protocol: Protocol, context: ContextRecord[], readBlob = (handle: string) => (handle === picture.handle ? IMAGE : handle === document.handle ? PDF : null)) {
   const root = mkdtempSync(join(tmpdir(), 'coo-image-'));
   mkdirSync(join(root, 'x'));
   writeFileSync(join(root, 'x', '.env'), 'COO_TEST_KEY=sk-test\n');
   const entry: LLMProviderEntry = { kind: 'coo', baseUrl: url, secret: 'COO_TEST_KEY', options: { protocol }, spec: { model: 'm', thinking: false }, multimodal: true };
   const registry = new ProviderRegistry(() => ({ x: entry }), {
     stateRoot: root, keepThinking: () => true, log: nullLogger(),
-    readBlob: (handle) => (handle === picture.handle ? IMAGE : handle === document.handle ? PDF : null),
+    readBlob,
   }, [COO]);
   return registry.bind('x').respond({ model: 'm', input: [] } as unknown as Request, { context });
 }
 
 describe('a request the model service refuses, sent through the registry', () => {
+  it('keeps the newest images within the inline budget and preserves the stored context', async () => {
+    const { url, bodies } = await service(() => false);
+    const bytes = Buffer.alloc(20 * 1024 * 1024, 1);
+    const older = { ...picture, handle: 'log:older.png' };
+    const newer = { ...picture, handle: 'log:newer.png' };
+    const context = [
+      message('user', `earlier picture\n${blobLine(older)}`, { blobs: [older] }),
+      message('user', `recent picture\n${blobLine(newer)}`, { blobs: [newer] }),
+      withPicture,
+    ];
+    const stored = structuredClone(context);
+    const out = await ask(url, 'responses', context, handle => handle === picture.handle ? IMAGE : bytes);
+    expect(out.attempts.map(a => a.status)).toEqual([200]);
+    const input = JSON.parse(bodies[0]).input as Array<{ content: Array<{ type: string; text?: string; image_url?: string }> }>;
+    expect(input[0].content.some(p => p.type === 'input_image')).toBe(false);
+    expect(input[0].content.map(p => p.text ?? '').join('')).toContain('inline attachment budget');
+    expect(input[1].content.some(p => p.type === 'input_image')).toBe(true);
+    expect(input[2].content.some(p => p.image_url?.includes(IMAGE_DATA))).toBe(true);
+    expect(context).toEqual(stored);
+  });
+
+  it('sends a request with oversized history after marking older attachments as omitted', async () => {
+    const { url, bodies } = await service(() => false);
+    const bytes = Buffer.alloc(20 * 1024 * 1024, 1);
+    const oldImage = { ...picture, handle: 'log:history.png' };
+    const newImage = { ...picture, handle: 'log:recent.png' };
+    const context = [
+      message('user', `history\n${blobLine(oldImage)}`, { blobs: [oldImage] }),
+      message('user', `recent\n${blobLine(newImage)}`, { blobs: [newImage] }),
+      withPicture,
+    ];
+    const result = await ask(url, 'responses', context, handle => handle === picture.handle ? IMAGE : bytes);
+    const wire = bodies[0]!;
+    expect(result.attempts.map(a => a.status)).toEqual([200]);
+    expect(wire.length).toBeLessThan(50 * 1024 * 1024);
+    expect(wire).toContain('inline attachment budget exceeded');
+    expect(wire).toContain(IMAGE_DATA);
+    expect(context[0]!.context.blobs).toEqual([oldImage]);
+    expect(context[1]!.context.blobs).toEqual([newImage]);
+  });
+
   it('goes out once more without its images on every protocol, each with its left-out line', async () => {
     const { url, bodies } = await service(carriesImage);
     for (const protocol of PROTOCOLS) {

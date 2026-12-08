@@ -1,4 +1,4 @@
-# cortico-provider-coo (`src/index.ts`)
+# cortico-provider-coo (`src/index.ts`, `src/attachment-budget.ts`)
 
 Coo Pet Provider:[Cortico](https://github.com/Pal-AI-Lab/Cortico) 的一个 provider 模块(`kind: "coo"`),
 接 Coopanion 列出的模型服务。按端点的 `baseUrl` 认出是哪一家、哪个平台,平台决定走哪种协议:
@@ -51,7 +51,7 @@ Coo Pet Provider:[Cortico](https://github.com/Pal-AI-Lab/Cortico) 的一个 prov
   带着它的请求被回 400 `text content is empty`。上下文里的记录不变，其余服务照发。
 - **图片与附件**:端点勾了「多模态」才发。新建端点和选模型时，按那一家列明能看图的模型(`Vendor.vision`)自动勾上或去掉「多模态」。安域新建端点默认允许所有模型名发送图片；这是客户端放开发送，不代表上游每个模型都接受图片。安域的模型列表来自 `/models`，上游拒绝图片、工具或推理请求时会显示服务端错误。
   Gemini 协议的端点还发音频、视频、PDF 和纯文本(`src/gemini/wire.ts` 的 `geminiInlineMime`),豆包还发音频(见下面「音频」),其余服务只发图片。
-  上下文里的每份附件每次请求都发，直到交接。Chat 的工具结果不带图片,图片挪到紧跟其后的一条 user 消息里;
+  每次请求最多带 32 MiB 附件原始字节，优先保留较新的附件；未附带的文件会在请求文本中标明，并保留在对话记录里。Chat 的工具结果不带图片,图片挪到紧跟其后的一条 user 消息里;
   千问、智谱国内、阶跃星辰、千帆的 Responses 文档写明 `function_call_output.output` 只收字符串(`toolOutputText`),也这样挪。
   带附件的请求被回 413,或被回 400 且不是上下文超限时，去掉这些附件再发一次(Cortico 的 `AttachmentFallback`,四种协议和 ChatGPT 套餐的 client 都套着它，
   实例声明 `handlesRefusedAttachments`;带的附件只算实际附上、端点收的那些);这次被接受，就记下这些附件，之后经这个端点的请求都不带，
