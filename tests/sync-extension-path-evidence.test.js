@@ -35,6 +35,17 @@ it('finds package data roots from installed source without executing it', () => 
   expect(found.unresolved).toEqual([]);
 });
 
+it('resolves CommonJS path helpers as static package evidence', () => {
+  const { collectPathEvidence } = require('../app/sync/extension-path-evidence.cjs');
+  const fixture = setup();
+  writeFileSync(fixture.source, "const path = require('node:path');\nconst root = path.resolve(__dirname, 'saved');\n");
+  const found = collectPathEvidence({ extension: fixture.extension, localContext: fixture.localContext });
+  expect(found.paths).toEqual([expect.objectContaining({ rootKind: 'package', relativeRoot: 'saved' })]);
+  writeFileSync(fixture.source, "const root = require('path').join(__dirname, 'direct');\n");
+  expect(collectPathEvidence({ extension: fixture.extension, localContext: fixture.localContext }).paths)
+    .toEqual([expect.objectContaining({ rootKind: 'package', relativeRoot: 'direct' })]);
+});
+
 it('rejects dynamic, shadowed and escaping paths and reports syntax errors as incomplete', () => {
   const { collectPathEvidence } = require('../app/sync/extension-path-evidence.cjs');
   const fixture = setup();

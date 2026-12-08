@@ -6,6 +6,7 @@ const { collectPathEvidence } = require('./extension-path-evidence.cjs');
 
 const OMIT = new Set(['.git', 'node_modules', '.cache', 'cache', 'tmp', 'temp', 'logs', 'log', '.pnpm-store']);
 const OMIT_FILE = /(?:^|[._-])(?:lock|cache|log|token|secret|credential|key)(?:[._-]|$)/iu;
+const MAX_SYNC_FILE_BYTES = 700 * 1024;
 const SECRET = /(?:"?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|private[_-]?key)"?\s*[:=]\s*)(?:"[^"]{4,}"|'[^']{4,}'|[^\s,}]{8,})/iu;
 const sha = value => createHash('sha256').update(value).digest('hex');
 const relativeInside = (root, value) => { const part = relative(root, value); return part === '' ? '.'
@@ -65,8 +66,8 @@ function discoverExtensionData({ inventory, localContext, evidenceByExtension = 
           if (stat.isSymbolicLink()) { scope.scanComplete = false; scope.reason = 'symlink_unavailable'; continue; }
           if (stat.isDirectory()) { walk(full, base); continue; }
           if (!stat.isFile() || OMIT_FILE.test(entry.name)) continue;
-          if (scope.files.length >= 10000 || stat.size > 64 * 1024 * 1024 || bytes + stat.size > 512 * 1024 * 1024) {
-            scope.scanComplete = false; scope.reason = 'scan_limit'; continue;
+          if (scope.files.length >= 10000 || stat.size > MAX_SYNC_FILE_BYTES || bytes + stat.size > 512 * 1024 * 1024) {
+            scope.scanComplete = false; scope.reason = stat.size > MAX_SYNC_FILE_BYTES ? 'file_too_large' : 'scan_limit'; continue;
           }
           let content;
           try { content = readFileSync(full); } catch { scope.scanComplete = false; scope.reason = 'file_unreadable'; continue; }

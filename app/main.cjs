@@ -325,9 +325,18 @@ const { createExtensionAgent } = require('./sync/extension-agent.cjs');
 const { createExtensionSync } = require('./sync/extension-sync.cjs');
 const { createSyncClient } = require('./sync/client.cjs');
 const { createExtensionInventory, createInventoryCollector } = require('./sync/extension-inventory.cjs');
+const { createExtensionDiscoveryService } = require('./sync/extension-discovery-service.cjs');
 const extensionInventory = createExtensionInventory({ filePath: join(DATA, 'sync-local', 'inventory.bin'), safeStorage });
 const inventoryCollector = createInventoryCollector({ inventory: extensionInventory, extensionsDir: join(DATA, 'extensions') });
-core.on('sync-inventory', report => inventoryCollector.accept(report));
+const extensionDiscovery = createExtensionDiscoveryService({ filePath: join(DATA, 'sync-local', 'extension-scopes.bin'), safeStorage });
+core.on('sync-inventory', report => {
+  inventoryCollector.accept(report);
+  if (report.complete === false) return;
+  try {
+    const current = extensionInventory.current();
+    if (current && !current.stale) extensionDiscovery.scan({ inventory: current, localContext: current.localContext });
+  } catch (error) { console.warn('[sync] extension data discovery failed', error?.code ?? error?.message ?? 'extension_discovery_failed'); }
+});
 core.on('state', state => inventoryCollector.coreState(state));
 const changeQueue = createChangeQueue({ filePath: join(DATA, 'sync-local', 'changes.bin'), safeStorage });
 const syncHistoryStore = createSyncHistoryStore({ filePath: join(DATA, 'sync-local', 'history.bin'), safeStorage });
@@ -378,6 +387,8 @@ const extensionAgent = createExtensionAgent({
   },
 });
 const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent: extensionAgent, fetcher: syncFetch,
+  extensionScopes: () => extensionDiscovery.scopes(),
+  receiveExtensionScopes: scopes => extensionDiscovery.acceptAccountScopes(scopes),
   reportInventory: async ({ serverUrl, deviceToken }) => {
     const connection = syncDeviceStore.read();
     if (!connection) return null;
@@ -392,7 +403,8 @@ const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent
   },
 });
 const syncCoordinator = createSyncCoordinator({
-  source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions') }),
+  source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions'),
+    extensionScopes: () => extensionDiscovery.scopes() }),
   state: createSyncSourceState({ filePath: join(DATA, 'sync-local', 'sources.bin'), safeStorage }),
   queue: changeQueue,
   manager: syncManager,
@@ -948,6 +960,16 @@ function isSettingsFrame(event) {
 ipcMain.handle('settings:sync:status', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
   return syncManager.status();
+});
+ipcMain.handle('settings:sync:extension-data', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  const current = extensionInventory.current();
+  if (!current || current.stale) return [];
+  return extensionDiscovery.scan({ inventory: current, localContext: current.localContext });
+});
+ipcMain.handle('settings:sync:extension-data:approve', (event, input) => {
+  if (!isSettingsFrame(event) || !input || typeof input.scopeId !== 'string' || typeof input.scanDigest !== 'string') throw new Error('sync_ipc_denied');
+  return extensionDiscovery.approve(input);
 });
 ipcMain.handle('settings:sync:history', (event, filters) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');

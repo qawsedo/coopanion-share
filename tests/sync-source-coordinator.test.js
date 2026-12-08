@@ -42,10 +42,23 @@ describe('desktop sync coordinator', () => {
       version: 3, digest: 'previous', deleted: false, objectType: 'extension-data',
     } }, pending: {} };
     const state = { read: () => structuredClone(stateValue), write: value => Object.assign(stateValue, value) };
-    const source = { scan: () => [], apply: () => true };
+    const source = { scan: () => [], canDeleteMissingExtensionObject: () => true, apply: () => true };
     const coordinator = createSyncCoordinator({ source, state, queue, manager: {} });
     expect(coordinator.collect()).toBe(1);
     expect(pending[0]).toMatchObject({ objectId: 'extension/fixture-tools/data/config.json', objectType: 'extension-data', baseVersion: 3, payload: { kind: 'deleted', path: 'data/config.json' } });
+  });
+
+  it('keeps shared extension data when its local source is unavailable', () => {
+    const pending = [];
+    const queue = { pending: () => [...pending], enqueue: change => pending.push(change) };
+    const stateValue = { version: 1, heads: { 'extension/fixture-tools/data/config.json': {
+      version: 3, digest: 'previous', deleted: false, objectType: 'extension-data',
+    } }, pending: {} };
+    const state = { read: () => structuredClone(stateValue), write: value => Object.assign(stateValue, value) };
+    const source = { scan: () => [], canDeleteMissingExtensionObject: () => false, apply: () => true };
+    const coordinator = createSyncCoordinator({ source, state, queue, manager: {} });
+    expect(coordinator.collect()).toBe(0);
+    expect(pending).toEqual([]);
   });
 
   it('queues a local edit before applying a remote version of the same Memory object', async () => {

@@ -306,6 +306,18 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
 
     async listExtensions() { return json('/api/v1/extensions'); },
 
+    async reportExtensionScopes(scopes) {
+      if (!Array.isArray(scopes) || scopes.length > 1000 || scopes.some(scope => !scope || typeof scope.name !== 'string'
+        || !/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '') || Object.keys(scope).some(key => !['name', 'scopeId'].includes(key)))) {
+        throw new TypeError('invalid_extension_scopes');
+      }
+      const body = JSON.stringify({ scopes });
+      if (Buffer.byteLength(body) > 1024 * 1024) throw new TypeError('extension_scopes_too_large');
+      return json('/api/v1/extensions/scopes', { method: 'PUT', body });
+    },
+
+    async listExtensionScopes() { return json('/api/v1/extensions/scopes'); },
+
     async reportExtensionInstallations(installations) {
       if (!Array.isArray(installations)) throw new TypeError('invalid extension installations');
       return json('/api/v1/extensions/installations', { method: 'PUT', body: JSON.stringify({ installations }) });

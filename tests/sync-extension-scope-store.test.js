@@ -41,3 +41,15 @@ it('retains approvals when synchronized files change and marks revoked scopes un
     expect(store.read().scopes).toEqual([expect.objectContaining({ scopeId, state: 'unavailable' })]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('disables a previously approved scope when static discovery no longer finds it', () => {
+  const { createExtensionScopeStore } = require('../app/sync/extension-scope-store.cjs');
+  const root = mkdtempSync(join(process.cwd(), 'scratch', 'scope-store-'));
+  try {
+    const store = createExtensionScopeStore({ filePath: join(root, 'state.bin'), safeStorage }); const scopeId = 'a'.repeat(64);
+    const scope = { scopeId, scopeProof: 'c'.repeat(64), scanDigest: 'b'.repeat(64), state: 'candidate', rootKind: 'deployment-data', absoluteRoot: join(root, 'data') };
+    store.remember([{ extensionName: 'fixture-gallery', scanDigest: 'a'.repeat(64), scopes: [scope] }]); store.approve({ scopeId, scanDigest: 'a'.repeat(64) });
+    store.remember([{ extensionName: 'fixture-gallery', scanDigest: 'd'.repeat(64), scopes: [] }]);
+    expect(store.read().scopes[0]).toMatchObject({ state: 'unavailable', reason: 'scope_no_longer_discovered', scanComplete: false });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -12,9 +12,11 @@ function createExtensionScopeStore({ filePath, safeStorage }) {
     remember(reports) {
       if (!Array.isArray(reports)) throw new Error('invalid_discovery_reports');
       const current = read(); const scopes = new Map(current.scopes.map(scope => [scope.scopeId, scope]));
+      const present = new Set();
       const saved = reports.map(report => {
         if (!report || !validName(report.extensionName) || !/^[a-f0-9]{64}$/u.test(report.scanDigest ?? '') || !Array.isArray(report.scopes)) throw new Error('invalid_discovery_reports');
         for (const scope of report.scopes) {
+          present.add(scope.scopeId);
           if (!/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '') || !['candidate', 'approved', 'blocked', 'unavailable'].includes(scope.state)
             || !isAbsolute(scope.absoluteRoot ?? '') || !['package', 'deployment-data', 'confirmed-external'].includes(scope.rootKind)) throw new Error('invalid_discovery_scope');
           const previous = scopes.get(scope.scopeId);
@@ -23,6 +25,9 @@ function createExtensionScopeStore({ filePath, safeStorage }) {
         }
         return { extensionName: report.extensionName, scanDigest: report.scanDigest, scopeIds: report.scopes.map(scope => scope.scopeId) };
       });
+      for (const [scopeId, scope] of scopes) if (!present.has(scopeId) && scope.state !== 'unavailable') {
+        scopes.set(scopeId, { ...scope, state: 'unavailable', reason: 'scope_no_longer_discovered', scanComplete: false });
+      }
       return write({ ...current, reports: saved, scopes: [...scopes.values()] });
     },
     approve({ scopeId, scanDigest }) {
@@ -31,6 +36,14 @@ function createExtensionScopeStore({ filePath, safeStorage }) {
       const scope = current.scopes.find(item => item.scopeId === scopeId);
       if (!report || !report.scopeIds.includes(scopeId) || !scope || scope.state === 'blocked' || scope.state === 'unavailable') throw new Error('discovery_changed');
       const next = { ...scope, state: 'approved', approvedScopeProof: scope.scopeProof, approvedReportDigest: report.scanDigest };
+      write({ ...current, scopes: current.scopes.map(item => item.scopeId === scopeId ? next : item) });
+      return next;
+    },
+    approveAccountScope({ extensionName, scopeId }) {
+      const current = read();
+      const scope = current.scopes.find(item => item.scopeId === scopeId && item.extensionName === extensionName);
+      if (!scope || !scope.scanComplete || ['blocked', 'unavailable'].includes(scope.state)) throw new Error('discovery_changed');
+      const next = { ...scope, state: 'approved', approvedScopeProof: scope.scopeProof };
       write({ ...current, scopes: current.scopes.map(item => item.scopeId === scopeId ? next : item) });
       return next;
     },

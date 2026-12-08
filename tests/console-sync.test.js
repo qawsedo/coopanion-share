@@ -122,6 +122,25 @@ it('disables immediate sync while the server snapshot requires restoration', asy
   expect([...root.querySelectorAll('button')].find(button => button.textContent === '立即同步').disabled).toBe(true);
 });
 
+it('shows discovered extension data and lets the desktop approve a complete scope', async () => {
+  const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' }); windows.push(dom);
+  const root = dom.window.document.querySelector('main'); const controller = new dom.window.AbortController();
+  let approved = false;
+  const bridge = { status: async () => ({ connected: true, needsRestore: false, deviceName: 'fixture desktop' }),
+    extensionData: async () => [{ extensionName: 'fixture-gallery', extensionVersion: '1.0.0', scopeId: 'a'.repeat(64), scanDigest: 'b'.repeat(64),
+      rootKind: 'package', relativeRoot: 'data', state: approved ? 'approved' : 'candidate', reason: null, scanComplete: true, fileCount: 2, bytes: 40, unresolved: 0 }],
+    approveExtensionData: async () => { approved = true; return { state: 'approved' }; }, syncNow: async () => ({}),
+    listHistory: async () => ({ events: [], cursor: null, hasMore: false }), listSnapshots: async () => ({ snapshots: [], cursor: null, hasMore: false }),
+    listSnapshotEntries: async () => ({ entries: [], cursor: null, hasMore: false }), disconnect: async () => {} };
+  dom.window.coopanionSync = bridge;
+  const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set() {} }, overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
+  syncPage.mount({ root, signal: controller.signal, ui });
+  await vi.waitFor(() => expect(root.textContent).toContain('fixture-gallery'));
+  expect(root.textContent).toContain('data'); expect(root.textContent).toContain('2 个文件');
+  [...root.querySelectorAll('button')].find(button => button.textContent === '允许同步').click();
+  await vi.waitFor(() => expect(approved).toBe(true));
+});
+
 it('allows retrying a failed manual sync without reloading the page', async () => {
   const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' });
   windows.push(dom);

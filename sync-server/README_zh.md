@@ -1,4 +1,4 @@
-<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/batches.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, core/companion.ts, core/notice.ts, console/advanced/features/worlds/index.ts. -->
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/batches.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, app/sync/extension-discovery.cjs, app/sync/extension-path-evidence.cjs, app/sync/extension-scope-store.cjs, app/sync/extension-discovery-service.cjs, core/companion.ts, core/sync-inventory.ts, core/notice.ts, console/features/sync.ts, console/advanced/features/worlds/index.ts. -->
 # Coopanion 个人同步服务
 
 已连接桌面端通过 `GET /api/v1/capabilities` 查询能力。批次协议 2 每次最多记录 50,000 项结果，每页最多 200 项且内容不可修改。`POST /api/v1/batches` 开始批次，`PUT /api/v1/batches/:id/pages/:page` 接收经 SHA-256 校验的结果页，`POST /api/v1/batches/:id/finish` 检查页号连续性并计算结果数量。相同请求可重复提交；同页内容不一致返回 `409 batch_page_reused`，结束时缺页返回 `409 batch_incomplete`。
@@ -9,11 +9,13 @@
 
 预览与下载接口接受 `{ kind: 'batch-item', batchId, itemId }`。服务端先校验账户保存的明细，再读取对应对象类型的确切版本；下载记录可以引用另一台设备上传的版本。Memory、对话、共享配置与扩展数据在状态为 `uploaded` 或 `applied` 且具有确切版本时可读取内容。旧格式 Memory 与扩展文件在预览脱敏前解码，下载返回原始文件字节。显式传入 `reveal: true` 或下载时，访问审计记录批次与明细引用。引用不存在或属于其他账户时返回 `404`；扩展包、作用域、清单、待处理结果与不支持的文件对象格式返回 `415 batch_item_content_unsupported`。旧格式二进制文件需下载查看。
 
-服务提供账户登录、设备连接、服务器 Core 网页控制台、加密快照和追加式共享变更日志。网页对话与模型配置保存在服务器 Core 的数据目录；已连接的桌面端同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据。扩展包按不可变版本保存并分发到已连接设备；扩展是否启用由每台设备本地决定。
+服务提供账户登录、设备连接、服务器 Core 网页控制台、加密快照和追加式共享变更日志。网页对话与模型配置保存在服务器 Core 的数据目录；已连接的桌面端同步 Memory、对话记录、白名单共享配置和扩展数据。扩展包按不可变版本保存并分发到已连接设备；扩展是否启用由每台设备本地决定。
 
 已连接的桌面端会在自动同步时发布本机已安装扩展及安装记录。服务器 Core 通过私有只读接口读取账户扩展目录；网页「World 扩展 → 我的 World」按包名去重，显示上报设备、版本和最近上报时间。服务器上的扩展市场仅供浏览，Core 代理会拒绝安装和卸载请求。
 
 `GET /api/v1/capabilities` 返回 `inventory: 2`。设备使用单调递增的每设备 generation，通过 `PUT /api/v1/extensions/inventory` 完整上报本机清单。未发布程序包的扩展也会显示。相同 generation 和内容可重复上报；复用 generation 但内容不同或发送旧 generation 返回 `409`。清单分别保存磁盘安装版本和 Core 运行版本，不包含本机路径或配置。
+
+桌面端仅静态解析已安装扩展的源码，不执行扩展代码。发现的数据目录先显示在桌面「设备与同步」页；用户逐项批准且扫描完整后，目录文件才会进入 `extension-data` 变更流。目录路径保存在桌面加密状态中；疑似凭据、链接、不可读文件和超过 700 KiB 的文件不会上传。设备通过 `PUT /api/v1/extensions/scopes` 发布已批准范围，服务器只接受已安装包的范围并再次校验每个对象路径。账户会话通过 `GET /api/v1/extensions/inventory` 查看各桌面的已安装扩展，通过 `GET /api/v1/auth/extensions/data` 查看已同步扩展数据；网页端没有安装或卸载扩展的接口。
 
 ## 运行
 

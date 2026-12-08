@@ -6,6 +6,7 @@ const report = (extensions = [entry], generation = 1) => ({ protocolVersion: 2, 
 const put = (f, token, body) => fetch(`${f.baseUrl}/api/v1/extensions/inventory`, { method: 'PUT',
   headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const directory = async f => (await fetch(`${f.baseUrl}/api/v1/extensions`, { headers: { cookie: f.cookie } })).json();
+const inventory = async f => (await fetch(`${f.baseUrl}/api/v1/extensions/inventory`, { headers: { cookie: f.cookie } })).json();
 
 it('persists unpublished inventory with immutable generations across server restarts', async () => {
   const f = await createSyncFixture();
@@ -14,6 +15,7 @@ it('persists unpublished inventory with immutable generations across server rest
     expect((await put(f, f.token, report())).status).toBe(200);
     expect(await directory(f)).toMatchObject({ extensions: [{ name: entry.name, packageStatus: 'unpublished', versions: [],
       installations: [{ deviceId: f.device.id, version: '1.0.0', runningVersion: '1.0.0', installedState: 'installed' }] }] });
+    expect(await inventory(f)).toMatchObject({ extensions: [{ name: entry.name, deviceName: 'fixture desktop', version: '1.0.0', installedState: 'installed' }] });
     expect(await (await put(f, f.token, report([], 1))).json()).toMatchObject({ error: 'inventory_generation_reused' });
     expect((await put(f, f.token, report([entry], 2))).status).toBe(200);
     expect(await (await put(f, f.token, report([], 1))).json()).toMatchObject({ error: 'inventory_generation_stale' });

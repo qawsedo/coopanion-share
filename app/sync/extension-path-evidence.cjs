@@ -26,7 +26,9 @@ function sourceFilesUnder(packageRoot) {
   const root = realpathSync(packageRoot);
   const result = [];
   const walk = directory => {
+    if (result.length > MAX_FILES) return;
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (result.length > MAX_FILES) return;
       if (entry.isSymbolicLink()) continue;
       const file = join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -48,6 +50,7 @@ function collectPathEvidence({ extension, localContext, sourceFiles }) {
   const packageRoot = resolve(extension?.packageRoot ?? localContext?.extensions?.[extension?.name]?.packageRoot ?? '');
   const files = [...new Set(sourceFiles ?? sourceFilesUnder(packageRoot))].sort();
   if (files.length > MAX_FILES) { result.complete = false; unresolved('', null, 'source_file_limit'); }
+  let sourceBytes = 0;
   for (const input of files.slice(0, MAX_FILES)) {
     let file, relativeFile, source;
     try {
@@ -57,18 +60,21 @@ function collectPathEvidence({ extension, localContext, sourceFiles }) {
       if (!relativeFile) { unresolved('', null, 'source_outside_package'); result.complete = false; continue; }
       const stat = statSync(file);
       if (!stat.isFile()) continue;
-      if (stat.size > MAX_BYTES) { unresolved(relativeFile, null, 'source_byte_limit'); result.complete = false; continue; }
+      if (stat.size > MAX_BYTES || sourceBytes + stat.size > MAX_BYTES) { unresolved(relativeFile, null, 'source_byte_limit'); result.complete = false; continue; }
+      sourceBytes += stat.size;
       source = readFileSync(file, 'utf8');
     } catch { unresolved('', null, 'source_unavailable'); result.complete = false; continue; }
     let ast;
     try { ast = parse(source, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx', 'decorators-legacy'] }); }
     catch (error) { unresolved(relativeFile, error, 'syntax_error'); result.complete = false; continue; }
 
-    const helpers = new Map();
+    const helpers = new Map(); const pathObjects = new Set();
     for (const node of ast.program.body) {
       if (node.type !== 'ImportDeclaration' || !['path', 'node:path'].includes(node.source.value)) continue;
-      for (const specifier of node.specifiers) if (specifier.type === 'ImportSpecifier'
-        && ['join', 'resolve'].includes(specifier.imported.name ?? specifier.imported.value)) helpers.set(specifier.local.name, specifier.imported.name ?? specifier.imported.value);
+      for (const specifier of node.specifiers) {
+        if (specifier.type === 'ImportSpecifier' && ['join', 'resolve'].includes(specifier.imported.name ?? specifier.imported.value)) helpers.set(specifier.local.name, specifier.imported.name ?? specifier.imported.value);
+        else if (specifier.type === 'ImportNamespaceSpecifier' || specifier.type === 'ImportDefaultSpecifier') pathObjects.add(specifier.local.name);
+      }
     }
     const mutated = new Set();
     const markMutation = node => {
@@ -100,8 +106,15 @@ function collectPathEvidence({ extension, localContext, sourceFiles }) {
         };
         return { unbound: true };
       }
-      if (node?.type === 'CallExpression' && node.callee.type === 'Identifier' && helpers.has(node.callee.name)) {
-        if (mutated.has(node.callee.name) || node.arguments.some(arg => arg.type === 'SpreadElement')) return null;
+      const helper = node?.type === 'CallExpression' ? node.callee.type === 'Identifier' ? helpers.get(node.callee.name)
+        : node.callee.type === 'MemberExpression' && !node.callee.computed && ['join', 'resolve'].includes(node.callee.property.name)
+          && (pathObjects.has(node.callee.object.name) || node.callee.object.type === 'CallExpression'
+            && node.callee.object.callee?.name === 'require' && ['path', 'node:path'].includes(literal(node.callee.object.arguments?.[0])))
+          ? node.callee.property.name : undefined : undefined;
+      if (node?.type === 'CallExpression' && helper) {
+        if (node.callee.type === 'Identifier' && mutated.has(node.callee.name)
+          || node.callee.type === 'MemberExpression' && node.callee.object.type === 'Identifier' && mutated.has(node.callee.object.name)
+          || node.arguments.some(arg => arg.type === 'SpreadElement')) return null;
         const args = node.arguments.map(arg => evaluate(arg, env, shadowed));
         if (args.some(arg => arg?.unbound)) return { unresolvedReason: 'unbound_context' };
         if (!args.length || args.some(arg => !arg)) return null;
@@ -144,6 +157,9 @@ function collectPathEvidence({ extension, localContext, sourceFiles }) {
               const key = `${path.rootKind}:${path.relativeRoot}`;
               if (!result.paths.some(item => `${item.rootKind}:${item.relativeRoot}` === key)) result.paths.push(path);
             }
+          } else if (declaration.init.type === 'CallExpression' && declaration.init.callee?.name === 'require'
+            && ['path', 'node:path'].includes(literal(declaration.init.arguments?.[0]))) {
+            pathObjects.add(declaration.id.name);
           } else if (declaration.init.type === 'CallExpression' && !helpers.has(declaration.init.callee?.name)) {
             unresolved(relativeFile, declaration.init, 'unbound_path_helper');
           } else if (declaration.init.type === 'CallExpression') unresolved(relativeFile, declaration.init, 'dynamic_path');

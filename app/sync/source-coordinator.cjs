@@ -93,6 +93,7 @@ function createSyncCoordinator({ source, state, queue, manager }) {
     }
     for (const [objectId, head] of Object.entries(current.heads)) {
       if (!['memory', 'extension-data'].includes(head.objectType) || head.deleted || seen.has(objectId) || current.pending[objectId] || queuedByObject.has(objectId)) continue;
+      if (head.objectType === 'extension-data' && source.canDeleteMissingExtensionObject?.(objectId) !== true) continue;
       const payload = head.objectType === 'extension-data'
         ? { kind: 'deleted', path: sharedExtensionPathFromObjectId(objectId) }
         : { kind: 'deleted' };

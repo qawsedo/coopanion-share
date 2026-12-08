@@ -210,6 +210,37 @@ describe('server extension repository', () => {
     expect(uninstalledResponse.status).toBe(400);
   });
 
+  it('accepts discovered data scopes only after the desktop grants the installed package scope', async () => {
+    const { baseUrl, cookie, csrfToken, device } = await setup();
+    const bytes = archive('fixture-tools', '1.0.0');
+    await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken,
+      'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '1.0.0', 'x-extension-source': 'import', 'idempotency-key': 'scope-package' }, body: bytes });
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    await fetch(`${baseUrl}/api/v1/extensions/installations`, { method: 'PUT', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ installations: [{ name: 'fixture-tools', version: '1.0.0', sha256 }] }) });
+    const scopeId = 'a'.repeat(64);
+    const granted = await fetch(`${baseUrl}/api/v1/extensions/scopes`, { method: 'PUT', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ scopes: [{ name: 'fixture-tools', scopeId }] }) });
+    expect(granted.status).toBe(200);
+    const payload = { kind: 'file', path: `scope-${scopeId}/items.json`, contentBase64: Buffer.from('{}').toString('base64') };
+    const objectId = `extension/fixture-tools/scope-${scopeId}/items.json`;
+    const result = await fetch(`${baseUrl}/api/v1/changes`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json', 'idempotency-key': 'scoped-data-1' },
+      body: JSON.stringify({ objectId, objectType: 'extension-data', baseVersion: null, operationId: 'scoped-data-1', payload,
+        payloadDigest: createHash('sha256').update(JSON.stringify(payload)).digest('hex') }) });
+    expect(result.status).toBe(201);
+    const secondPayload = { kind: 'file', path: `scope-${scopeId}/more.json`, contentBase64: Buffer.from('[]').toString('base64') };
+    const secondObjectId = `extension/fixture-tools/scope-${scopeId}/more.json`;
+    expect((await fetch(`${baseUrl}/api/v1/changes`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json', 'idempotency-key': 'scoped-data-2' },
+      body: JSON.stringify({ objectId: secondObjectId, objectType: 'extension-data', baseVersion: null, operationId: 'scoped-data-2', payload: secondPayload,
+        payloadDigest: createHash('sha256').update(JSON.stringify(secondPayload)).digest('hex') }) })).status).toBe(201);
+    const listed = await fetch(`${baseUrl}/api/v1/extensions/scopes`, { headers: { cookie } });
+    expect(await listed.json()).toEqual({ scopes: [{ name: 'fixture-tools', scopeId }] });
+    const sharedData = await fetch(`${baseUrl}/api/v1/auth/extensions/data?limit=1`, { headers: { cookie } });
+    const page = await sharedData.json();
+    expect(page).toMatchObject({ objects: [{ objectId, path: `scope-${scopeId}/items.json`, deviceName: 'fixture desktop', preview: { content: {} } }], cursor: objectId, hasMore: true });
+    expect((await fetch(`${baseUrl}/api/v1/auth/extensions/data`)).status).toBe(401);
+  });
+
   it('serves the account directory to the authenticated Core over the internal route', async () => {
     const { baseUrl } = await setup();
     const unauthorized = await fetch(`${baseUrl}/api/v1/internal/extensions`);

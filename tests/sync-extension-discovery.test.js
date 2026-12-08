@@ -54,6 +54,18 @@ it('marks sensitive contents blocked and treats unreadable, missing or linked ro
     evidence: { ...f.evidence, paths: [{ ...f.evidence.paths[0], absoluteRoot: join(missingRoot, 'gallery') }] }, approvedScopes: [] });
   expect(missing[0]).toMatchObject({ coverage: 'unavailable', fileCount: 0 });
   expect(missing[0].scopes[0]).toMatchObject({ state: 'unavailable', scanComplete: false });
+  const linkRoot = join(f.root, 'linked');
+  try { require('node:fs').symlinkSync(f.gallery, linkRoot, 'junction'); } catch { return; }
+  const linked = discoverExtensionData({ ...f, evidence: { paths: [{ ...f.evidence.paths[0], absoluteRoot: linkRoot }], unresolved: [], complete: true }, approvedScopes: [] });
+  expect(linked[0].scopes[0]).toMatchObject({ state: 'unavailable', reason: 'root_unavailable', scanComplete: false });
+});
+
+it('keeps an over-limit file out of a complete shared scope', () => {
+  const { discoverExtensionData } = require('../app/sync/extension-discovery.cjs');
+  const f = fixture(); writeFileSync(join(f.gallery, 'large.json'), 'x'.repeat(701 * 1024));
+  const result = discoverExtensionData({ ...f, approvedScopes: [] });
+  expect(result[0].scopes[0]).toMatchObject({ state: 'unavailable', reason: 'file_too_large', scanComplete: false });
+  expect(result[0].fileCount).toBe(1);
 });
 
 it('does not bind one extension to an ambiguous root used by multiple extensions', () => {

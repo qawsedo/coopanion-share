@@ -661,6 +661,19 @@ export class SyncStore {
       .get(accountId, objectId) ?? null;
   }
 
+  listExtensionDataHeads(accountId, { cursor = null, limit = 10 } = {}) {
+    const rows = this.db.prepare(`SELECT c.object_id AS objectId, c.version, c.device_id AS deviceId, d.label AS deviceName,
+      c.payload_sha256 AS payloadDigest, c.payload_bytes AS payloadBytes, c.object_key AS objectKey
+      FROM account_object_heads h JOIN account_changes c ON c.sequence=h.sequence
+      JOIN devices d ON d.id=c.device_id AND d.account_id=c.account_id
+      WHERE c.account_id=? AND c.object_type='extension-data' AND (? IS NULL OR c.object_id COLLATE NOCASE > ?)
+      ORDER BY c.object_id COLLATE NOCASE LIMIT ?`).all(accountId, cursor, cursor, limit + 1);
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit).map(row => ({ objectId: row.objectId, version: row.version, deviceId: row.deviceId, deviceName: row.deviceName,
+      payload: this.readAccountChangePayload(row) }));
+    return { objects: page, cursor: hasMore ? page.at(-1)?.objectId ?? null : null, hasMore };
+  }
+
   createCoreDevice(accountId) {
     const existing = this.db.prepare('SELECT id, label FROM devices WHERE account_id = ? AND label = ?').get(accountId, 'server Core');
     return existing ?? this.createDevice('server Core', accountId).device;

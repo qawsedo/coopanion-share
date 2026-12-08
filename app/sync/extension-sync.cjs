@@ -17,7 +17,7 @@ function packageOutcome(item, action, outcome) {
     bytes: item.bytes ?? null, sha256: item.sha256 ?? null, ...outcome });
 }
 
-function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventory = null }) {
+function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventory = null, extensionScopes = () => [], receiveExtensionScopes = () => {} }) {
   if (!publisher || typeof publisher.installed !== 'function' || !agent || typeof agent.syncFromServer !== 'function') {
     throw new TypeError('invalid extension sync dependencies');
   }
@@ -115,6 +115,23 @@ function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventor
         reported = await client.reportExtensionInstallations(installations);
         items.push(normalizeTransferItem({ itemId: operationId('report', installations), objectId: 'extension-inventory',
           objectType: 'extension-inventory', direction: 'upload', action: 'report', status: 'uploaded' }));
+        const approvedScopes = extensionScopes().filter(scope => scope.state === 'approved').map(scope => ({ name: scope.extensionName, scopeId: scope.scopeId }));
+        if (approvedScopes.length) {
+          try {
+            await client.reportExtensionScopes(approvedScopes);
+            for (const scope of approvedScopes) items.push(normalizeTransferItem({
+              itemId: operationId('scope', [scope.name, scope.scopeId]), objectId: `extension/${scope.name}/scope-${scope.scopeId}`,
+              objectType: 'extension-scope', direction: 'upload', action: 'approve', extensionName: scope.name,
+              scopeId: scope.scopeId, status: 'uploaded' }));
+          } catch (error) {
+            for (const scope of approvedScopes) items.push(normalizeTransferItem({
+              itemId: operationId('scope', [scope.name, scope.scopeId]), objectId: `extension/${scope.name}/scope-${scope.scopeId}`,
+              objectType: 'extension-scope', direction: 'upload', action: 'approve', extensionName: scope.name,
+              scopeId: scope.scopeId, status: 'failed', errorCode: errorCode(error, 'extension_scope_publish_failed') }));
+          }
+        }
+        const sharedScopes = await client.listExtensionScopes();
+        receiveExtensionScopes(sharedScopes.scopes ?? []);
       } catch (error) {
         items.push(normalizeTransferItem({ itemId: operationId('report', installations), objectId: 'extension-inventory',
           objectType: 'extension-inventory', direction: 'upload', action: 'report', status: 'failed',

@@ -461,6 +461,11 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!device) return respond(res, 401, { error: 'unauthorized' });
         return respond(res, 200, { extensions: extensions.list(device.accountId, device.id) });
       }
+      if (path === '/api/v1/extensions/inventory' && req.method === 'GET') {
+        const session = sessionFor(req);
+        if (!session) return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { extensions: extensions.listInventory(session.accountId) });
+      }
       if (path === '/api/v1/extensions/installations' && req.method === 'PUT') {
         const device = store.authenticateDevice(bearer(req) ?? '');
         if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
@@ -478,6 +483,23 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (result.kind === 'duplicate-name') return respond(res, 400, { error: 'duplicate_extension_installation' });
         if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
         return respond(res, 200, { reportedAt: result.reportedAt });
+      }
+      if (path === '/api/v1/extensions/scopes' && req.method === 'GET') {
+        const session = sessionFor(req);
+        const device = session ? null : store.authenticateDevice(bearer(req) ?? '');
+        if (!session && !device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { scopes: extensions.listDataScopes(session?.accountId ?? device.accountId) });
+      }
+      if (path === '/api/v1/extensions/scopes' && req.method === 'PUT') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const body = await jsonBody(req, 1024 * 1024);
+        if (Object.keys(body).some(key => key !== 'scopes')) return respond(res, 400, { error: 'invalid_extension_scopes' });
+        const result = extensions.reportDataScopes({ accountId: device.accountId, deviceId: device.id, scopes: body.scopes });
+        if (result.kind === 'invalid-scopes') return respond(res, 400, { error: 'invalid_extension_scopes' });
+        if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
+        if (result.kind === 'package-not-installed') return respond(res, 409, { error: 'extension_package_not_installed' });
+        return respond(res, 200, result);
       }
       if (path === '/api/v1/extensions/inventory' && req.method === 'PUT') {
         const device = store.authenticateDevice(bearer(req) ?? '');
@@ -744,6 +766,21 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         return respond(res, 200, { devices: store.listAccountDevices(session.accountId) });
       }
       const accountHistoryPath = path === '/api/v1/auth/data/history' || path === '/api/v1/auth/data/changes';
+      if (path === '/api/v1/auth/extensions/data' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        const cursor = url.searchParams.get('cursor');
+        const limit = Number(url.searchParams.get('limit') ?? 10);
+        if (cursor && (cursor.length > 240 || !cursor.startsWith('extension/')) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) return respond(res, 400, { error: 'invalid_extension_data_query' });
+        const page = store.listExtensionDataHeads(session.accountId, { cursor, limit });
+        const objects = page.objects.map(item => {
+          const bytes = Buffer.from(item.payload.contentBase64, 'base64');
+          let content;
+          try { content = JSON.parse(bytes.toString('utf8')); } catch { content = bytes.toString('utf8'); }
+          return { ...item, path: item.payload.path, preview: formatPreview(content, { reveal: false }) };
+        });
+        return respond(res, 200, { ...page, objects });
+      }
       if (accountHistoryPath && req.method === 'GET') {
         const session = admin(req, res);
         if (!session) return;

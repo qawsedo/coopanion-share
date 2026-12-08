@@ -50,7 +50,8 @@ function mergeInstalledInventory({ report, extensionsDir }) {
       source: 'installed', worldIds: running?.worldIds ?? [], platforms: Array.isArray(metadata?.os) ? metadata.os : [],
       installedState: !version ? 'failed' : pending ? 'pending-install' : running?.installedState === 'failed' ? 'failed' : 'installed',
       runningVersion: running?.runningVersion ?? null, reason: reason ?? (pending ? 'restart_required' : running?.reason ?? null) });
-    localContext.extensions[name] = { packageRoot: existsSync(root) ? realpathSync(root) : root, config: localContext.extensions[name]?.config ?? {} };
+    localContext.extensions[name] = { packageRoot: existsSync(root) ? realpathSync(root) : root, config: localContext.extensions[name]?.config ?? {},
+      ...(localContext.extensions[name]?.bindings ? { bindings: localContext.extensions[name].bindings } : {}) };
   }
   for (const [name, item] of entries) if (item.source === 'installed' && !Object.hasOwn(dependencies, name)) {
     entries.set(name, { ...item, version: null, installedState: 'pending-uninstall', reason: 'restart_required' });
