@@ -27,6 +27,7 @@ const { coreEnvironment, lookupProxy, proxySource } = require('./core-env.cjs');
 const { EventEmitter } = require('node:events');
 const { appendFileSync, createWriteStream, existsSync, mkdirSync, renameSync, statSync } = require('node:fs');
 const { join } = require('node:path');
+const { validLocalReport } = require('./sync/extension-inventory.cjs');
 
 const CRASH_WINDOW_MS = 5 * 60_000;
 const MAX_CRASHES = 5;
@@ -128,6 +129,11 @@ class CoreHost extends EventEmitter {
         this.missingModuleExits = 0;
         this.emit('ready', { port: msg.port, keyMissing: this.keyMissing, language: msg.language });
         this.emit('state', this.state);
+      } else if (msg?.type === 'companion:sync-inventory' && validLocalReport(msg)) {
+        const { generation, extensions, localContext } = msg;
+        this.emit('sync-inventory', { generation, extensions, localContext });
+      } else if (msg?.type === 'companion:sync-inventory' && msg.complete === false && msg.reason === 'inventory_unavailable') {
+        this.emit('sync-inventory', { complete: false, reason: msg.reason });
       } else if (msg?.type === 'companion:proxy' && typeof msg.url === 'string') {
         void lookupProxy(msg.url, this.opts.resolveProxy).then(({ proxy, rule }) => {
           try { child.send({ type: 'companion:proxy', id: msg.id, proxy, rule }); } catch { /* channel closing */ }

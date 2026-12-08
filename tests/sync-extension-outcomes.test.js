@@ -243,3 +243,21 @@ it('publishes established package names containing a tilde with valid batch outc
   ]));
   expect(result.items.every(validateBatchItem)).toBe(true);
 });
+
+it('reports the complete installed inventory before package publication and includes unpublished extensions', async () => {
+  const f = await fixture();
+  const local = localExtensions(join(f.root, 'local'), []);
+  const client = createSyncClient({ baseUrl: f.baseUrl, deviceToken: f.token });
+  const inventory = { protocolVersion: 2, generation: 1, extensions: [{ name: 'fixture-unpublished', version: '1.2.0',
+    kind: 'world', source: 'installed', worldIds: ['fixture-world'], platforms: [], installedState: 'installed',
+    runningVersion: '1.2.0', reason: null }] };
+  const result = await createExtensionSync({ ...local, reportInventory: async () => {
+    if ((await client.capabilities()).inventory !== 2) return { supported: false };
+    const receipt = await client.reportExtensionInventory(inventory);
+    return { generation: receipt.generation };
+  } }).sync({ serverUrl: f.baseUrl, deviceToken: f.token });
+  expect(result.items).toEqual(expect.arrayContaining([expect.objectContaining({ objectId: 'extension-inventory', status: 'uploaded', action: 'report' })]));
+  const listed = await fetch(`${f.baseUrl}/api/v1/extensions`, { headers: { cookie: f.cookie } });
+  expect(await listed.json()).toMatchObject({ extensions: [{ name: 'fixture-unpublished', packageStatus: 'unpublished', versions: [],
+    installations: [{ version: '1.2.0', runningVersion: '1.2.0', installedState: 'installed' }] }] });
+});

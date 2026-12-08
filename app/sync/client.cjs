@@ -1,5 +1,6 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { validateBatchStart, validateBatchPage, validateBatchFinish, batchPageDigest, SYNC_V2_LIMITS } = require('./protocol.cjs');
+const { validInventoryEntries } = require('./extension-inventory.cjs');
 
 const CONTENT_TYPE = 'application/vnd.coopanion.snapshot+gzip';
 const DEVICE_ID = /^[0-9a-f-]{36}$/iu;
@@ -308,6 +309,14 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
     async reportExtensionInstallations(installations) {
       if (!Array.isArray(installations)) throw new TypeError('invalid extension installations');
       return json('/api/v1/extensions/installations', { method: 'PUT', body: JSON.stringify({ installations }) });
+    },
+
+    async reportExtensionInventory(report) {
+      if (!report || report.protocolVersion !== 2 || !Number.isSafeInteger(report.generation) || report.generation < 1
+        || !validInventoryEntries(report.extensions)) throw new TypeError('invalid_extension_inventory');
+      const body = JSON.stringify(report);
+      if (Buffer.byteLength(body) > 1024 * 1024) throw new TypeError('extension_inventory_too_large');
+      return json('/api/v1/extensions/inventory', { method: 'PUT', body });
     },
 
     async downloadExtension(name, version) {

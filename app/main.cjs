@@ -324,6 +324,11 @@ const { createExtensionPublisher } = require('./sync/extension-publisher.cjs');
 const { createExtensionAgent } = require('./sync/extension-agent.cjs');
 const { createExtensionSync } = require('./sync/extension-sync.cjs');
 const { createSyncClient } = require('./sync/client.cjs');
+const { createExtensionInventory, createInventoryCollector } = require('./sync/extension-inventory.cjs');
+const extensionInventory = createExtensionInventory({ filePath: join(DATA, 'sync-local', 'inventory.bin'), safeStorage });
+const inventoryCollector = createInventoryCollector({ inventory: extensionInventory, extensionsDir: join(DATA, 'extensions') });
+core.on('sync-inventory', report => inventoryCollector.accept(report));
+core.on('state', state => inventoryCollector.coreState(state));
 const changeQueue = createChangeQueue({ filePath: join(DATA, 'sync-local', 'changes.bin'), safeStorage });
 const syncHistoryStore = createSyncHistoryStore({ filePath: join(DATA, 'sync-local', 'history.bin'), safeStorage });
 const syncDeviceStore = createDeviceStore({ filePath: join(DATA, 'sync-local', 'connection.bin'), safeStorage });
@@ -372,7 +377,20 @@ const extensionAgent = createExtensionAgent({
     }
   },
 });
-const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent: extensionAgent, fetcher: syncFetch });
+const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent: extensionAgent, fetcher: syncFetch,
+  reportInventory: async ({ serverUrl, deviceToken }) => {
+    const connection = syncDeviceStore.read();
+    if (!connection) return null;
+    const target = createHash('sha256').update(`${serverUrl}:${connection.deviceId}`).digest('hex');
+    const report = extensionInventory.pending(target);
+    if (!report) return null;
+    const client = createSyncClient({ baseUrl: serverUrl, deviceToken, fetcher: syncFetch });
+    if ((await client.capabilities()).inventory !== 2) return { supported: false };
+    const receipt = await client.reportExtensionInventory(report);
+    extensionInventory.acknowledge(report.generation, target);
+    return { generation: receipt.generation };
+  },
+});
 const syncCoordinator = createSyncCoordinator({
   source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions') }),
   state: createSyncSourceState({ filePath: join(DATA, 'sync-local', 'sources.bin'), safeStorage }),
@@ -383,6 +401,7 @@ const syncRunner = createSyncRunner({
   syncOnce: ({ trigger }) => runSyncOperation(async () => {
     const connection = syncDeviceStore.read();
     if (!connection || !syncManager.status().connected || syncManager.status().needsRestore) return syncCoordinator.syncOnce();
+    inventoryCollector.refresh();
     migrateLegacyHistory({ filePath: join(DATA, 'sync-local', 'history.bin'),
       directory: join(DATA, 'sync-local', 'legacy-history'), safeStorage });
     const namespace = createHash('sha256').update(`${connection.serverUrl}:${connection.deviceId}`).digest('hex');

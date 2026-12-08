@@ -17,7 +17,7 @@ function packageOutcome(item, action, outcome) {
     bytes: item.bytes ?? null, sha256: item.sha256 ?? null, ...outcome });
 }
 
-function createExtensionSync({ publisher, agent, fetcher = fetch }) {
+function createExtensionSync({ publisher, agent, fetcher = fetch, reportInventory = null }) {
   if (!publisher || typeof publisher.installed !== 'function' || !agent || typeof agent.syncFromServer !== 'function') {
     throw new TypeError('invalid extension sync dependencies');
   }
@@ -25,8 +25,22 @@ function createExtensionSync({ publisher, agent, fetcher = fetch }) {
   return Object.freeze({
     async sync({ serverUrl, deviceToken }) {
       const client = createSyncClient({ baseUrl: serverUrl, deviceToken, fetcher });
-      let catalog = await client.listExtensions();
       const items = [];
+      if (reportInventory) {
+        try {
+          const reported = await reportInventory({ serverUrl, deviceToken });
+          if (reported) items.push(normalizeTransferItem({
+            itemId: operationId('report-inventory', reported.generation ?? 'unsupported'), objectId: 'extension-inventory',
+            objectType: 'extension-inventory', direction: 'upload', action: 'report',
+            status: reported.supported === false ? 'skipped' : 'uploaded',
+          }));
+        } catch (error) {
+          items.push(normalizeTransferItem({ itemId: operationId('report-inventory', 'failed'), objectId: 'extension-inventory',
+            objectType: 'extension-inventory', direction: 'upload', action: 'report', status: 'failed',
+            errorCode: errorCode(error, 'extension_inventory_failed') }));
+        }
+      }
+      let catalog = await client.listExtensions();
       const unpublished = new Set();
       const scanInstalled = () => publisher.scanInstalled ? publisher.scanInstalled() : publisher.installed();
       const versions = new Map((catalog.extensions ?? []).map(item => [item.name, new Map((item.versions ?? []).map(version => [version.version, version.sha256]))]));
