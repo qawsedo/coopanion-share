@@ -84,6 +84,7 @@ export function mountWorlds(ctx: FeatureContext): void {
   let worlds: WorldView[] = [], extensions: readonly ExtensionView[] = [];
   let extensionDirectory: Array<{ name: string; kind?: 'world' | 'provider' | 'bot' | null; versions: Array<{ version: string }>; installations: Array<{ deviceName: string; version: string; reportedAt: string }> }> = [];
   let serverMode = ctx.capabilities['sync-account'] === true;
+  let extensionDirectoryError = false;
   let selected = '', current = '', generation = 0, focusRequested = false;
   let market: ExtensionController | undefined;
   const recent: string[] = [];
@@ -149,10 +150,11 @@ export function mountWorlds(ctx: FeatureContext): void {
   const groupNodes = new Map<string, { el: HTMLElement; head: HTMLElement; name: HTMLElement; count: HTMLElement; list: HTMLElement }>();
   const catalog = ui.h('div', 'world-pane world-market');
   const feedback = ui.h('div', 'world-list-feedback');
+  const directoryFeedback = ui.h('div', 'world-list-feedback');
   /** The market view's rail shows avatars alone, so the World list's own failure shows above the catalog. */
   const marketFeedback = ui.h('div', 'world-list-feedback');
   const listErrors = new Map<'worlds' | 'extensions', string>();
-  tools.after(feedback); catalog.append(marketFeedback);
+  tools.after(feedback); feedback.after(directoryFeedback); catalog.append(marketFeedback);
   rail.append(railList);
   workspace.append(rail, catalog); root.append(intro, workspace);
   /** Name tag beside a rail avatar in the market view, where the rail shows avatars alone. */
@@ -257,6 +259,27 @@ export function mountWorlds(ctx: FeatureContext): void {
     // The catalog shows the extension list's failure itself.
     const worldsError = listErrors.get('worlds');
     marketFeedback.replaceChildren(...worldsError ? [problem('worlds', worldsError)] : []);
+  }
+  function renderExtensionDirectoryError(): void {
+    directoryFeedback.replaceChildren(...serverMode && extensionDirectoryError
+      ? [listProblem(doc, S.serverExtensionListLoadFailed, UI.retry, () => loadExtensionDirectory())]
+      : []);
+  }
+  function loadExtensionDirectory(): Promise<void> {
+    return invokePanel<{ host: 'desktop' | 'server'; extensions: Array<{ name: string; kind?: 'world' | 'provider' | 'bot' | null; versions: Array<{ version: string }>; installations: Array<{ deviceName: string; version: string; reportedAt: string }> }> }>(pageIdFor('world', 'coopanion'), 'extensions', 'list', [], { signal })
+      .then(directory => {
+        if (signal.aborted) return;
+        serverMode = directory.host === 'server';
+        extensionDirectory = directory.extensions.filter(item => item.kind !== 'provider' && item.kind !== 'bot' && item.installations.length > 0);
+        extensionDirectoryError = false;
+        renderExtensionDirectoryError();
+        render();
+      })
+      .catch(() => {
+        if (signal.aborted) return;
+        extensionDirectoryError = true;
+        renderExtensionDirectoryError();
+      });
   }
   function worldProblem(id: string, action: ActionSlot, text: string) {
     problems.show(() => controlOf(id, action) ?? railList.querySelector(`.world-blade[data-world="${CSS.escape(id)}"] .world-name`), text);
@@ -792,14 +815,7 @@ export function mountWorlds(ctx: FeatureContext): void {
   }
   readyList.append(ui.placeholder(S.loading));
   void load();
-  void invokePanel<{ host: 'desktop' | 'server'; extensions: Array<{ name: string; kind?: 'world' | 'provider' | 'bot' | null; versions: Array<{ version: string }>; installations: Array<{ deviceName: string; version: string; reportedAt: string }> }> }>(pageIdFor('world', 'coopanion'), 'extensions', 'list', [], { signal })
-    .then(directory => {
-      if (signal.aborted) return;
-      serverMode = directory.host === 'server';
-      extensionDirectory = directory.extensions.filter(item => item.kind !== 'provider' && item.kind !== 'bot' && item.installations.length > 0);
-      render();
-    })
-    .catch(() => { /* The server proxy still enforces read-only extension access. */ });
+  void loadExtensionDirectory();
 }
 
 export const worldsFeature: FrameworkFeature = {

@@ -4,6 +4,7 @@ export const S: Partial<typeof en> = {
   myWorlds: "Мои World",
   serverDirectory: "Каталог сервера",
   serverReadOnly: "Только просмотр",
+  serverExtensionListLoadFailed: "Не удалось загрузить список установленных расширений.",
   serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
   marketTab: "Магазин расширений",
   extensionList: "Список расширений",

@@ -31,6 +31,7 @@ const zh = {
   modeAttached: "已接入",
   serverDirectory: "服务器目录",
   serverReadOnly: "仅供查看",
+  serverExtensionListLoadFailed: "已安装扩展清单加载失败。",
   serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
 
   navLabel: 'World 扩展',
@@ -79,6 +80,7 @@ export const en: typeof zh = {
   modeAttached: "Connected",
   serverDirectory: "Server directory",
   serverReadOnly: "View only",
+  serverExtensionListLoadFailed: "Could not load the installed extension list.",
   serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · reported ${reportedAt}`,
 
   navLabel: 'World extensions',
