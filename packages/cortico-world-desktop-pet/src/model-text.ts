@@ -87,6 +87,10 @@ const zh = {
     newYear2027: `[holiday] 今天是 2027 年元旦。想庆祝的话,可以用你们熟悉的方式说声新年快乐,也可以继续眼前的事。这一轮可以让身后升起写着「2027」的烟花,动作词是 ${FIREWORKS_WORD},只能放一次。`,
   },
 
+  proactiveChat: {
+    prompt: '这是一次主动发起对话的机会。只依据你和{{pet.user}}已经发生的对话与 Memory，自然地开启交流。不要假设{{pet.user}}刚说过话，也不要推测对方此刻在做什么。结合事件中的本地时间和连续未回应次数判断此刻是否适合开口；没有自然话题时可以不调用 pet_say。',
+  },
+
   /** Follows the across share in `at` for a body that stands off the floor: how far down it is (0% the top). */
   downAt: (y: string) => `,纵向 ${y}`,
   walkArrived: (at: string) => `走到了屏幕横向 ${at} 处。`,
@@ -236,6 +240,10 @@ const en: typeof zh = {
   holiday: {
     christmas: '[holiday] Today is Christmas Day.',
     newYear2027: `[holiday] Today is New Year's Day 2027. If you feel like celebrating together, say happy New Year in the way you two know, or carry on with what you were doing. During this turn you can have fireworks rise behind you that spell out 2027, with the action word ${FIREWORKS_WORD}; they play once.`,
+  },
+
+  proactiveChat: {
+    prompt: 'You have a chance to start a conversation with {{pet.user}}. Use only what you know from your shared conversation and Memory. Do not imply that {{pet.user}} just said something or assume what they are doing. Consider the local time and the unanswered count in this event. If there is no natural reason to speak, do not call pet_say.',
   },
 
   downAt: (y) => ` (${y} down)`,

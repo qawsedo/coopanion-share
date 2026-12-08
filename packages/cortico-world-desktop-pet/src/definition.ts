@@ -70,6 +70,11 @@ const DESCRIBE: WorldDescribe = {
       description: { zh: '今天是节日:当天桌宠第一次出现在桌面上时,或开着跨过零点时,一天一条。', en: 'Today is a holiday: once that day, when the pet first shows on the desktop or at midnight while it is shown.' },
     },
     {
+      type: 'desktop-pet.proactive',
+      description: { zh: '主动聊天到达触发时间时的一次开场机会,附带当前未回应次数和使用者本地时间。', en: 'A chance to start a conversation when the proactive chat timer fires, with the unanswered count and the person’s local time.' },
+      trigger: 'flush',
+    },
+    {
       type: SELF_TYPE,
       description: { zh: '桌宠自己说的话与做的事,只给对话页显示,不送给 bot。', en: 'What the pet said and did, kept for the chat page and never delivered to the bot.' },
     },

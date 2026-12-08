@@ -24,6 +24,7 @@ function makeWorld(patch: (c: DesktopPetConfigSection) => void = () => {}, extra
   cfg.port = 0;
   cfg.window.enabled = false;
   cfg.asr.enabled = false;
+  cfg.proactiveChat.enabled = false;
   patch(cfg);
   const dir = mkdtempSync(join(tmpdir(), 'pet-'));
   const persisted: unknown[] = [];
@@ -81,6 +82,77 @@ describe('definition', () => {
     const report = await dryMountWorld(DESKTOP_PET as never, { scratchDir: mkdtempSync(join(tmpdir(), 'pet-dry-')), packageDir: fileURLToPath(new URL('../', import.meta.url)), hasWebUiClient: true });
     expect(report.failures).toEqual([]);
     expect(report.warnings).toEqual([]);
+  });
+});
+
+describe('proactive chat', () => {
+  it('counts a question when Core settles the opening before pushEvent returns', async () => {
+    const { world } = makeWorld((c) => { c.proactiveChat.enabled = true; });
+    const host = new FakeHost();
+    const push = host.pushEvent.bind(host);
+    host.pushEvent = async (event, options) => {
+      const stored = await push(event, options);
+      if (event.type === 'desktop-pet.proactive') world.onEventsSettled([stored], 'delivered');
+      return stored;
+    };
+    await world.start(host);
+    cleanup.push(() => world.stop());
+    const page = await FakePage.open(origin(world));
+    cleanup.push(() => page.close());
+    await tool(world, 'pet_ask').handler({ question: 'How are you?' }, ctx);
+    expect(await world.webUi().invoke!('proactive-chat', 'state', [])).toMatchObject({ unansweredCount: 1 });
+    await expect.poll(() => host.stored.filter((e) => e.meta?.proactiveCursor).length).toBe(1);
+  });
+
+  it('delivers an opening opportunity, counts one actual opening and restores it after restart', async () => {
+    const made = await mounted((c) => { c.proactiveChat.enabled = true; });
+    const { world, host } = made;
+    const page = await FakePage.open(origin(world));
+    cleanup.push(() => page.close());
+    await expect.poll(() => host.events.some((e) => e.type === 'desktop-pet.proactive')).toBe(true);
+    const opening = host.events.find((e) => e.type === 'desktop-pet.proactive');
+    expect(opening).toBeDefined();
+    expect(opening!.meta).toMatchObject({ unansweredCount: 0 });
+    expect(opening!.text).toContain('[proactive]');
+    const api = world.webUi().invoke!;
+    expect(await api('proactive-chat', 'state', [])).toMatchObject({ unansweredCount: 0 });
+    world.onEventsSettled([opening!], 'delivered');
+    await tool(world, 'pet_say').handler({ script: 'Hello again' }, ctx);
+    await tool(world, 'pet_say').handler({ script: 'How are you?' }, ctx);
+    expect(await api('proactive-chat', 'state', [])).toMatchObject({ unansweredCount: 1 });
+    await expect.poll(() => host.stored.filter((e) => e.meta?.proactiveCursor).length).toBe(1);
+    await world.stop();
+    const restored = makeWorld((c) => { c.proactiveChat.enabled = true; });
+    await restored.world.start(host);
+    cleanup.push(() => restored.world.stop());
+    expect(await restored.world.webUi().invoke!('proactive-chat', 'state', [])).toMatchObject({ unansweredCount: 1, phase: 'waiting' });
+    expect(host.events.filter((e) => e.type === 'desktop-pet.proactive')).toHaveLength(1);
+  });
+
+  it('cancels an undelivered opening and resets the unanswered count on user input', async () => {
+    const { world, host } = await mounted((c) => { c.proactiveChat.enabled = true; });
+    const page = await FakePage.open(origin(world));
+    cleanup.push(() => page.close());
+    await expect.poll(() => host.events.some((e) => e.type === 'desktop-pet.proactive')).toBe(true);
+    const opening = host.events.find((e) => e.type === 'desktop-pet.proactive')!;
+    page.send({ t: 'text', text: 'Hello' });
+    await expect.poll(() => host.events.some((e) => e.type === 'desktop-pet.message')).toBe(true);
+    expect(host.withdrawn).toContain(opening.cursor);
+    expect(await world.webUi().invoke!('proactive-chat', 'state', [])).toMatchObject({ unansweredCount: 0, phase: 'waiting' });
+  });
+
+  it('does not count failed speech and cancels pending openings when paused', async () => {
+    const { world, host } = await mounted((c) => { c.proactiveChat.enabled = true; });
+    const page = await FakePage.open(origin(world));
+    await expect.poll(() => host.events.some((e) => e.type === 'desktop-pet.proactive')).toBe(true);
+    const opening = host.events.find((e) => e.type === 'desktop-pet.proactive')!;
+    world.onEventsSettled([opening], 'delivered');
+    await page.close();
+    expect(await tool(world, 'pet_say').handler({ script: 'Hello' }, ctx)).toMatchObject({ failed: true });
+    expect(await world.webUi().invoke!('proactive-chat', 'state', [])).toMatchObject({ unansweredCount: 0 });
+    await world.webUi().invoke!('proactive-chat', 'pause', []);
+    expect(await world.webUi().invoke!('proactive-chat', 'triggerNow', [])).toMatchObject({ phase: 'paused' });
+    expect(host.events.filter((e) => e.type === 'desktop-pet.proactive')).toHaveLength(1);
   });
 });
 
@@ -1281,7 +1353,7 @@ describe('holidays', () => {
     const model = new ScriptedModel((turn) => (turn.n === 0 ? { calls: [fireworks, fireworks] } : { calls: [{ name: 'end_turn' }] }));
     const bot = await startBot({
       worlds: [DESKTOP_PET as never], model,
-      sections: { 'desktop-pet': { port: 0, window: { ...DESKTOP_PET_DEFAULTS.window, enabled: false }, asr: { ...DESKTOP_PET_DEFAULTS.asr, enabled: false } } },
+      sections: { 'desktop-pet': { proactiveChat: { ...DESKTOP_PET_DEFAULTS.proactiveChat, enabled: false }, port: 0, window: { ...DESKTOP_PET_DEFAULTS.window, enabled: false }, asr: { ...DESKTOP_PET_DEFAULTS.asr, enabled: false } } },
     });
     cleanup.push(() => bot.stop());
     const world = bot.assembly.mounted.find((w) => w.id === 'desktop-pet') as unknown as DesktopPetWorld;

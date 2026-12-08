@@ -9,6 +9,11 @@ import { DESKTOP_PET_DEFAULTS, desktopPetConfigGroups } from '../src/config.ts';
 import { coerceGroupValues } from 'cortico/core/config-schema.ts';
 
 describe('the text table of a language', () => {
+  it('has proactive chat text in every shipped language', () => {
+    for (const language of LANGUAGES) {
+      expect(Object.keys(PET_TEXT[language]?.config?.proactiveChat ?? {})).toEqual(Object.keys(PET_TEXT.zh.config.proactiveChat));
+    }
+  });
   it('declares display roaming in every language as a hot boolean preference', () => {
     const key = 'worlds.desktop-pet.window.roamAcrossDisplays';
     for (const language of LANGUAGES) {

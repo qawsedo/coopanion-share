@@ -13,6 +13,17 @@ describe('display roaming config', () => {
   });
 });
 
+describe('proactive chat config', () => {
+  it('declares hot fields with stored units and keeps scheduling defaults with the World', () => {
+    const defaults = DESKTOP_PET_DEFAULTS.proactiveChat;
+    expect(defaults.enabled).toBe(true);
+    const group = desktopPetConfigGroups().find((item) => item.id === 'world:desktop-pet:proactive-chat')!;
+    for (const key of Object.keys(defaults)) expect(group.schema.properties[`worlds.desktop-pet.proactiveChat.${key}`]['x-hot']).toBe(true);
+    expect(group.schema.properties['worlds.desktop-pet.proactiveChat.minIntervalMinutes']).toMatchObject({ type: 'integer', minimum: 30, maximum: 1440 });
+    expect(defaults.maxIntervalMinutes).toBeGreaterThanOrEqual(defaults.minIntervalMinutes);
+  });
+});
+
 describe('asrEngineFor', () => {
   it('unset, picks SenseVoice for the languages it hears and Whisper for the other app languages', () => {
     for (const language of ['zh', 'zh-Hant', 'en', 'ja', 'ko']) expect(asrEngineFor('', language, true)).toBe('funasr');

@@ -37,3 +37,8 @@
 
 /* The untitled cards end with their last row; the next card's own margin is the room below, about what sits above. */
 .panelslot > .sheet.pet-untitled { padding-bottom: 0; }
+.pet-proactive-form,.pet-proactive-field{display:grid;gap:8px;min-width:0}
+.pet-proactive-form{margin-top:20px}
+.pet-proactive-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:16px}
+.pet-proactive-actions{display:flex;flex-wrap:wrap;gap:8px}
+.pet-proactive-prompt{width:100%;min-height:128px;resize:vertical}

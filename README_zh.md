@@ -1,4 +1,4 @@
-<!-- Owner: app/sync/protocol.cjs, app/sync/batch-journal.cjs, app/sync/batch-session.cjs, app/sync/history-migration.cjs, package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, core/seed.ts, packages/cortico-world-meme-manager/src/world.ts, packages/cortico-world-meme-manager/src/ENV_PROMPT.md, packages/cortico-world-desktop-pet/src/tools.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js, packages/cortico-world-desktop-pet/web/kit/body.js -->
+<!-- Owner: packages/cortico-world-desktop-pet/src/proactive-chat.ts, packages/cortico-world-desktop-pet/src/world.ts, console/features/pet/index.ts, app/sync/protocol.cjs, app/sync/batch-journal.cjs, app/sync/batch-session.cjs, app/sync/history-migration.cjs, package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, core/seed.ts, packages/cortico-world-meme-manager/src/world.ts, packages/cortico-world-meme-manager/src/ENV_PROMPT.md, packages/cortico-world-desktop-pet/src/tools.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js, packages/cortico-world-desktop-pet/web/kit/body.js -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -147,6 +147,8 @@ App Store 在前台时，Coo 会退到其他窗口后面，免得挡住购买时
 语音默认在本机识别：中、英、日、韩语用 FunASR，法、德、西、葡、意、俄语用 Whisper，Windows 上还可以用系统自带的识别。也可以在「语音输入」页改用 **OpenAI 兼容**的转写服务，这时每句录音都会发给那个服务。
 
 当前的模型支持音频输入时（例如已启用多模态输入的 Gemini 或豆包连接），每批语音的录音会和识别出的文字一起发送给模型。「语音输入」页可以关闭「投递录音」，也可以关闭「投递转写」直接发送录音，不等待识别。识别服务可以单独停止，重启后保持停止；开着时，识别出的文字随后显示在 Coo 旁边的气泡和「对话」页上。录音超过「录音上限」（默认 5 分钟）或模型不支持音频输入时，在识别服务可用的情况下退回文字投递。
+
+主动聊天默认启用。在「**习惯 → 主动聊天**」中设置随机间隔（默认 90–360 分钟）、未回应上限（默认 4 次；0 表示不限制）和开场提示词，查看下次触发时间及次数，或立即触发、暂停和恢复。首次启用后，桌宠页面连接即可投递开场机会。Coo 使用现有 Persona 和 Memory，也可以选择不说话。成功发出的开场气泡或提问才计数，同一轮多次发言只计一次。打字、语音、回答或触摸会清零次数并重新计时；达到上限后等待输入或提高上限。重启会恢复次数并重新随机等待；手动暂停只在本次运行有效。
 
 ### 桌宠菜单与鼠标穿透
 

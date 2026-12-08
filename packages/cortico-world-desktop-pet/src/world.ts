@@ -61,6 +61,7 @@ import type { Answer } from './cua/engine-ipc.ts';
 import { PackImporter } from './pack-import.ts';
 import { dressTable, planSettings, sayScale, type SettingChange } from './self.ts';
 import { FIREWORKS_WORD, MODEL_TEXT, type ModelLanguage, type ModelText, type NoPortrait } from './model-text.ts';
+import { ProactiveChatScheduler, type ProactiveChatConfig } from './proactive-chat.ts';
 
 /** The console panels, titled in `language`. */
 function desktopPetPanelDecls(language: Language = 'zh'): WorldPanelDecl[] {
@@ -68,6 +69,7 @@ function desktopPetPanelDecls(language: Language = 'zh'): WorldPanelDecl[] {
   return [
     { id: 'pet', ...p.pet, getMethods: ['state'] },
     { id: 'voice', ...p.voice, getMethods: ['state'] },
+    { id: 'proactive-chat', title: petText(language).config.proactiveChat.title, description: petText(language).config.proactiveChat.description, getMethods: ['state'] },
   ];
 }
 
@@ -514,6 +516,17 @@ export class DesktopPetWorld implements World {
   /** Computer use; its tools and its part of the environment prompt are there while `cua.enabled` is on. */
   private readonly cua: Cua;
   private phase: RunPhase | null = null;
+  private proactiveKey = '';
+  private proactivePending: { id: string; cursor: number | null } | null = null;
+  private proactiveActive: number | null = null;
+  private proactiveSpoken = false;
+  private proactiveGeneration = 0;
+  private proactiveWaitingForPet = false;
+  private readonly proactiveSockets = new Set<WorldStreamSocket>();
+  private readonly proactive = new ProactiveChatScheduler({
+    trigger: () => this.triggerProactive(),
+    onChange: () => this.broadcastProactive(),
+  });
   /** The person's messages (typed, spoken) not yet delivered to the bot, by cursor. */
   private readonly pendingChat = new Set<number>();
   /** The first cursor of this run: Core queues this World's undelivered events from before it again at start. */
@@ -553,7 +566,13 @@ export class DesktopPetWorld implements World {
       snapshot: () => this.snapshot(),
       onPetMessage: (msg) => this.onPage(msg),
       onAudio: (frame) => this.onAudio(frame),
-      onPetConnect: () => { this.petHidden = false; this.bodyMissing = null; this.log?.info('桌宠页面已连接'); this.tellDesktop(); },
+      onPetConnect: () => {
+        this.petHidden = false;
+        this.bodyMissing = null;
+        this.log?.info('桌宠页面已连接');
+        this.tellDesktop();
+        if (this.proactiveWaitingForPet) void this.proactive.triggerNow();
+      },
       onPetDisconnect: () => this.onPageGone(),
       onSkin: (skin, scale) => this.saveSkin(skin, scale),
       onPrefs: (prefs) => this.savePrefs(prefs),
@@ -797,9 +816,23 @@ export class DesktopPetWorld implements World {
     this.prefsKey = this.prefsSignature();
     this.prefsTimer = setInterval(() => this.syncPrefs(), PREFS_SYNC_MS);
     this.holidayTimer = setInterval(() => { if (this.desktopTold) this.tellHoliday(); }, HOLIDAY_CHECK_MS);
+    const history = host.store.range({ source: this.id });
+    let unansweredCount = 0;
+    let hasHistory = false;
+    for (const event of history) {
+      if (event.type === 'desktop-pet.proactive') hasHistory = true;
+      if (this.isProactiveReply(event.type, event.meta ?? {})) unansweredCount = 0;
+      if (event.type === SELF_TYPE && typeof event.meta?.proactiveCursor === 'number') unansweredCount++;
+    }
+    this.proactiveKey = JSON.stringify(this.cfg.proactiveChat);
+    await this.proactive.start({ config: this.proactiveConfig(), hasHistory, unansweredCount });
   }
 
   async stop(): Promise<void> {
+    this.proactive.stop();
+    this.cancelProactive();
+    for (const socket of this.proactiveSockets) socket.close('stopped');
+    this.proactiveSockets.clear();
     this.discardSpeech();
     this.voiceGeneration++;
     this.runningEngine = null;
@@ -880,6 +913,11 @@ export class DesktopPetWorld implements World {
   }
 
   onRunPhase(phase: RunPhase): void {
+    if (phase.state === 'idle' && this.proactiveActive !== null) {
+      this.proactiveActive = null;
+      this.proactive.finishAttempt();
+      this.broadcastProactive();
+    }
     this.phase = phase;
     this.status.onPhase(phase);
     if (this.activity.observe(phase, Date.now())) this.chat.broadcast({ t: 'activity', steps: this.activity.steps, startedAt: this.activity.startedAt });
@@ -892,6 +930,12 @@ export class DesktopPetWorld implements World {
    * first, then a `delivered` record the history places the message at.
    */
   onEventsSettled(events: readonly EventEnvelope[], outcome: 'delivered' | 'discarded'): void {
+    const opening = this.proactivePending && events.find((e) => e.meta?.proactiveId === this.proactivePending!.id);
+    if (opening) {
+      this.proactiveActive = outcome === 'delivered' ? opening.cursor : null;
+      this.proactivePending = null;
+      this.broadcastProactive();
+    }
     if (outcome === 'delivered' && events.some((e) => e.senderKey === `${HOLIDAY_TYPE}.newYear2027`)) this.fireworksOffered = true;
     const cursors = events
       .filter((e) => this.pendingChat.delete(e.cursor) || (e.cursor < this.startCursor && chatItem(e)?.kind === 'user'))
@@ -1106,6 +1150,12 @@ export class DesktopPetWorld implements World {
 
   /** Config is a live object edited by the console; changes reach the pages within PREFS_SYNC_MS. */
   private syncPrefs(): void {
+    const proactiveKey = JSON.stringify(this.cfg.proactiveChat);
+    if (this.host && proactiveKey !== this.proactiveKey) {
+      this.proactiveKey = proactiveKey;
+      this.cancelProactive();
+      this.proactive.setConfig(this.proactiveConfig());
+    }
     this.followFigure();
     this.segmenter.configure(this.segmentConfig());
     if (!this.holdPreRollEnabled()) this.holdPreRoll.length = 0;
@@ -1629,6 +1679,10 @@ export class DesktopPetWorld implements World {
   ): Promise<EventEnvelope | null> {
     const host = this.host;
     if (!host) return null;
+    if (this.isProactiveReply(type, extra.meta ?? {})) {
+      this.cancelProactive();
+      this.proactive.noteUserActivity();
+    }
     try {
       const e = await host.pushEvent({ type, source: this.id, senderKey, ts: nowIso(this.opts.timezone), text: this.stamp() + text, ...extra }, { trigger });
       const item = chatItem(e);
@@ -2381,7 +2435,8 @@ export class DesktopPetWorld implements World {
     const id = nextId('s');
     if (spoken && !this.server.sendPet({ t: 'say', id, beats })) return this.notConnected('pet_say');
     void this.closeActivity();
-    void this.record({ kind: 'say', beats: beats.map((b) => ({ text: b.text, ...moodOf(b.actions, this.vocab()) })) }, beats.map((b) => b.text).join(''), shown.blobs);
+    const proactiveCursor = spoken ? this.noteProactiveSpoken() : null;
+    void this.record({ kind: 'say', beats: beats.map((b) => ({ text: b.text, ...moodOf(b.actions, this.vocab()) })), ...(proactiveCursor !== null ? { proactiveCursor } : {}) }, beats.map((b) => b.text).join(''), shown.blobs);
     if (!spoken) return { text: this.t.imagesShown(shown.blobs.length, this.chat.size > 0) };
     const now = Date.now();
     const selfSec = estimateSeconds(beats, this.cfg.window.bubbleSpeed, this.cfg.speech.enabled ? speechTextSteps : undefined, this.cfg.window.sayBubbleHoldSec);
@@ -2425,7 +2480,8 @@ export class DesktopPetWorld implements World {
     const replaced = this.ask?.question ?? null;
     this.setAsk({ id, question, options });
     void this.closeActivity();
-    void this.record({ kind: 'ask', askId: id, question, options, own: allowOwn }, question);
+    const proactiveCursor = this.noteProactiveSpoken();
+    void this.record({ kind: 'ask', askId: id, question, options, own: allowOwn, ...(proactiveCursor !== null ? { proactiveCursor } : {}) }, question);
     return { text: this.t.askReceipt({ replaced, cut: raw.length > 3, chatOpen: this.chat.size > 0 }) };
   }
 
@@ -2616,6 +2672,62 @@ export class DesktopPetWorld implements World {
 
   /* ---------- WebUI ---------- */
 
+  private proactiveConfig(): ProactiveChatConfig {
+    const config = this.cfg.proactiveChat;
+    return { enabled: config.enabled, minIntervalMs: config.minIntervalMinutes * 60_000, maxIntervalMs: config.maxIntervalMinutes * 60_000, maxUnanswered: config.maxUnanswered };
+  }
+
+  private isProactiveReply(type: string, meta: Record<string, unknown>): boolean {
+    return type === 'desktop-pet.message' || type === 'desktop-pet.speech'
+      || (type === 'desktop-pet.answer' && !meta.dismissed) || type === 'desktop-pet.touch';
+  }
+
+  private cancelProactive(): void {
+    this.proactiveGeneration++;
+    this.proactiveWaitingForPet = false;
+    const cursor = this.proactivePending?.cursor;
+    this.proactivePending = this.proactiveActive = null;
+    this.proactiveSpoken = false;
+    if (cursor != null) void this.host?.withdrawPending?.(cursor).catch((err) => this.log?.warn(String(err)));
+  }
+
+  private noteProactiveSpoken(): number | null {
+    if (this.proactiveSpoken || this.proactiveActive === null) return null;
+    this.proactiveSpoken = true;
+    this.proactive.noteSpoken();
+    return this.proactiveActive;
+  }
+
+  private async triggerProactive(): Promise<boolean> {
+    if (!this.host || this.proactivePending !== null || this.proactiveActive !== null || this.opts.controls?.isPaused?.()) return false;
+    this.proactiveWaitingForPet = !this.server.petConnected;
+    if (this.proactiveWaitingForPet) return false;
+    const generation = this.proactiveGeneration;
+    const id = randomUUID();
+    this.proactivePending = { id, cursor: null };
+    this.proactiveSpoken = false;
+    const count = this.proactive.state.unansweredCount;
+    const prompt = (this.cfg.proactiveChat.prompt.trim() || this.t.proactiveChat.prompt).replaceAll('{{pet.user}}', this.userName);
+    const event = await this.push('desktop-pet.proactive', 'desktop-pet.proactive',
+      `[proactive] Local time: ${nowIso(this.opts.timezone)}. Unanswered openings: ${count}.\n${prompt}`, 'flush', { meta: { proactiveId: id, unansweredCount: count } });
+    if (!event) { this.proactivePending = null; return false; }
+    if (generation !== this.proactiveGeneration) {
+      await this.host?.withdrawPending?.(event.cursor);
+      return false;
+    }
+    if (this.proactivePending?.id === id) this.proactivePending.cursor = event.cursor;
+    return true;
+  }
+
+  private broadcastProactive(): void {
+    const state = JSON.stringify(this.proactiveState());
+    for (const socket of this.proactiveSockets) if (socket.open) socket.send(state);
+  }
+
+  private proactiveState() {
+    return { ...this.proactive.state, inFlight: this.proactivePending !== null || this.proactiveActive !== null, config: { ...this.cfg.proactiveChat } };
+  }
+
   webUi(language: Language = 'zh'): WorldWebUiDecl {
     const w = this.windowHost?.state();
     const v = this.backendState();
@@ -2642,6 +2754,12 @@ export class DesktopPetWorld implements World {
       panels: desktopPetPanelDecls(language),
       invoke: (panel, method, args) => this.invoke(panel, method, args),
       stream: (panel, socket) => {
+        if (panel === 'proactive-chat') {
+          this.proactiveSockets.add(socket);
+          socket.onClose(() => this.proactiveSockets.delete(socket));
+          socket.send(JSON.stringify(this.proactiveState()));
+          return;
+        }
         // `chat` has no panel: the embedding app draws its chat page from this stream
         if (panel === 'chat') { this.chat.add(socket, (msg, s) => void this.onChat(msg, s, language)); return; }
         if (panel !== 'voice') { socket.close('no stream'); return; }
@@ -2662,6 +2780,15 @@ export class DesktopPetWorld implements World {
   }
 
   private async invoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
+    if (panel === 'proactive-chat') {
+      this.syncPrefs();
+      if (method === 'triggerNow' && this.proactivePending === null && this.proactiveActive === null) await this.proactive.triggerNow();
+      else if (method === 'triggerNow') return this.proactiveState();
+      else if (method === 'pause') { this.cancelProactive(); this.proactive.pause(); }
+      else if (method === 'resume') this.proactive.resume();
+      else if (method !== 'state') throw new Error(this.ui.console.unknownMethod(method));
+      return this.proactiveState();
+    }
     if (panel === 'pet') {
       switch (method) {
         case 'state': return this.petState();

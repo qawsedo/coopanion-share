@@ -155,6 +155,7 @@ async function setup(text: string | ((samples: number) => string), mode: MicMode
   const asr = fakeFunAsr(text);
   if (loadGate) asr.beforeLoad = () => loadGate;
   const cfg = structuredClone(DESKTOP_PET_DEFAULTS);
+  cfg.proactiveChat.enabled = false;
   Object.assign(cfg, { enabled: true, port: 0 });
   cfg.window.enabled = false;
   cfg.asr.mic.mode = mode;
@@ -234,6 +235,7 @@ describe('voice input', () => {
   it('closes the system helper when voice input is disabled', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const cfg = structuredClone(DESKTOP_PET_DEFAULTS);
+  cfg.proactiveChat.enabled = false;
     Object.assign(cfg, { enabled: true, port: 0 });
     cfg.window.enabled = false;
     cfg.asr.engine = 'system';
@@ -1066,6 +1068,7 @@ describe('voice input', () => {
   it('system engine: the bubble shows the sentence while it is spoken, then the event carries the final text', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     const cfg = structuredClone(DESKTOP_PET_DEFAULTS);
+  cfg.proactiveChat.enabled = false;
     Object.assign(cfg, { enabled: true, port: 0 });
     cfg.window.enabled = false;
     cfg.asr.engine = 'system';
@@ -1142,6 +1145,7 @@ describe('voice input', () => {
     cleanup.push(() => new Promise((r) => server.close(() => r())));
     const asr = fakeFunAsr('你好');
     const cfg = structuredClone(DESKTOP_PET_DEFAULTS);
+  cfg.proactiveChat.enabled = false;
     Object.assign(cfg, { enabled: true, port: 0 });
     cfg.window.enabled = false;
     const dir = mkdtempSync(join(tmpdir(), 'pet-voice-'));

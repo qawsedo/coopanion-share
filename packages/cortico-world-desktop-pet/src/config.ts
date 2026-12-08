@@ -224,6 +224,13 @@ export interface DesktopPetConfigSection extends WorldSection {
   sound: boolean;
   sounds: SoundSettings;
   speech: SpeechSettings;
+  proactiveChat: {
+    enabled: boolean;
+    minIntervalMinutes: number;
+    maxIntervalMinutes: number;
+    maxUnanswered: number;
+    prompt: string;
+  };
   theme: PetTheme;
   /** Start each run where the pet stood when the World last stopped. */
   rememberPosition: boolean;
@@ -346,6 +353,7 @@ export const DESKTOP_PET_DEFAULTS: DesktopPetConfigSection = {
   sound: true,
   sounds: { move: true, touch: true, face: true, snore: true, talk: true, ui: true, alert: true, snoreSeconds: 0, panByPosition: true, volume: 100 },
   speech: { enabled: false, pitch: 'mid', pitchHz: SPEECH_PITCH_HZ.mid, speed: 'mid', unitsPerSecond: SPEECH_RATE.mid },
+  proactiveChat: { enabled: true, minIntervalMinutes: 90, maxIntervalMinutes: 360, maxUnanswered: 4, prompt: '' },
   theme: 'dark',
   rememberPosition: false,
   petX: null,
@@ -434,6 +442,21 @@ export function desktopPetConfigGroups(language: Language = 'zh'): ConfigGroup[]
       },
     },
   };
+  const proactive: ConfigGroup = {
+    id: `world:${DESKTOP_PET_ID}:proactive-chat`,
+    owner: `world:${DESKTOP_PET_ID}`,
+    schema: {
+      type: 'object',
+      title: c.proactiveChat.group,
+      properties: {
+        [`${K}.proactiveChat.enabled`]: { type: 'boolean', title: c.proactiveChat.enabled, description: c.proactiveChat.enabledDescription, 'x-hot': true },
+        [`${K}.proactiveChat.minIntervalMinutes`]: { type: 'integer', title: c.proactiveChat.minInterval, minimum: 30, maximum: 1440, 'x-suffix': c.proactiveChat.minuteSuffix, 'x-hot': true },
+        [`${K}.proactiveChat.maxIntervalMinutes`]: { type: 'integer', title: c.proactiveChat.maxInterval, minimum: 30, maximum: 1440, 'x-suffix': c.proactiveChat.minuteSuffix, 'x-hot': true },
+        [`${K}.proactiveChat.maxUnanswered`]: { type: 'integer', title: c.proactiveChat.maxUnanswered, minimum: 0, maximum: 20, description: c.proactiveChat.maxUnansweredDescription, 'x-hot': true },
+        [`${K}.proactiveChat.prompt`]: { type: 'string', title: c.proactiveChat.prompt, description: c.proactiveChat.promptDescription, 'x-hot': true },
+      },
+    },
+  };
   const sound: ConfigGroup = {
     id: `world:${DESKTOP_PET_ID}:sound`,
     owner: `world:${DESKTOP_PET_ID}`,
@@ -480,5 +503,5 @@ export function desktopPetConfigGroups(language: Language = 'zh'): ConfigGroup[]
       },
     },
   };
-  return [pet, sound, asr, cuaConfigGroup(language)];
+  return [pet, proactive, sound, asr, cuaConfigGroup(language)];
 }
