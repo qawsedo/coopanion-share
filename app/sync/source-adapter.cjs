@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { appendFileSync, closeSync, existsSync, openSync, readSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join, relative, resolve, sep } = require('node:path');
 const { classifyExtensionPath, sharedExtensionObjectId, parseSharedExtensionObjectId } = require('./extension-policy.cjs');
 const { hasSensitiveContent } = require('./extension-discovery.cjs');
@@ -22,7 +22,7 @@ function assertRegularTree(root, path) {
   }
 }
 
-function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extensionsDir = null, extensionScopes = () => [] }) {
+function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extensionsDir = null, extensionScopes = () => [], fileTransfer = null, extensionApply = null, extensionAdapters = null }) {
   const deploymentDir = resolve(homeDir, deploymentName);
   const workspaceDir = join(deploymentDir, 'workspace');
   const runsDir = join(deploymentDir, 'data', 'runs');
@@ -73,7 +73,7 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
     return result;
   }
 
-  function scanExtensionData() {
+  function scanExtensionData(legacyOnly = false) {
     const result = [];
     const availableRoots = [];
     const scopeByExtension = new Map();
@@ -85,6 +85,7 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
       const paths = declaredPaths(name, directory);
       for (const declared of paths) {
         const root = join(directory, ...declared.split('/'));
+        if (legacyOnly && (scopeByExtension.get(name) ?? []).some(scope => resolve(scope.absoluteRoot) === resolve(root))) continue;
         if (!existsSync(root)) continue;
         let complete = true;
         const walk = (file, relative) => {
@@ -105,7 +106,7 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
         walk(root, declared);
         if (complete) availableRoots.push({ name, path: declared, root });
       }
-      for (const scope of scopeByExtension.get(name) ?? []) {
+      for (const scope of legacyOnly ? [] : scopeByExtension.get(name) ?? []) {
         let complete = true;
         const walkScope = (file, relative = '') => {
           const stat = lstatSync(file);
@@ -127,6 +128,90 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
     }
     availableExtensionRoots = availableRoots;
     return result;
+  }
+
+  function scanFiles() {
+    const result = [];
+    const roots = [];
+    const installed = new Set(extensionDirectories().map(item => item.name));
+    for (const scope of extensionScopes()) {
+      if (scope.state !== 'approved' || scope.scanComplete === false || !installed.has(scope.extensionName) && !Array.isArray(scope.files) || !existsSync(scope.absoluteRoot) || extensionAdapters?.handles?.(scope)) continue;
+      const root = resolve(scope.absoluteRoot), name = extensionName(scope.extensionName);
+      let complete = true;
+      const walk = (file, relative = '') => {
+        const info = lstatSync(file);
+        if (info.isSymbolicLink()) throw new Error('invalid_extension_data_path');
+        if (info.isDirectory()) {
+          for (const entry of readdirSync(file).sort()) walk(join(file, entry), relative ? `${relative}/${entry}` : entry);
+        } else if (info.isFile()) {
+          if (classifyExtensionPath(`${name}/${relative}`) !== 'shared') { complete = false; return; }
+          if (/(?:-wal|-shm|-journal)$/u.test(relative)) {
+            const base = file.replace(/(?:-wal|-shm|-journal)$/u, '');
+            if (existsSync(base)) {
+              const descriptor = openSync(base, 'r'), header = Buffer.alloc(16);
+              try { readSync(descriptor, header, 0, 16, 0); } finally { closeSync(descriptor); }
+              if (header.equals(Buffer.from('SQLite format 3\0'))) return;
+            }
+          }
+          const path = `scope-${scope.scopeId}/${normalizedRelative(relative)}`;
+          result.push({ objectId: sharedExtensionObjectId(name, path), objectType: 'extension-data', scopeId: scope.scopeId, path, file, bytes: info.size });
+        }
+      };
+      if (Array.isArray(scope.files)) {
+        for (const entry of scope.files) {
+          const path = normalizedRelative(entry.path);
+          const file = resolve(root, ...path.split('/'));
+          assertRegularTree(root, file);
+          walk(file, path);
+          const descriptor = result.at(-1);
+          if (descriptor?.file === file) descriptor.expectedSha256 = entry.sha256;
+        }
+      } else walk(root);
+      if (complete) roots.push({ name, path: `scope-${scope.scopeId}`, root });
+    }
+    availableExtensionRoots = [...availableExtensionRoots.filter(scope => !/^scope-[a-f0-9]{64}$/u.test(scope.path)), ...roots];
+    return result;
+  }
+
+  async function prepareRecord(record) {
+    if (record.payload?.kind === 'resource-group') {
+      if (!fileTransfer) throw new Error('sync_file_transfer_unavailable');
+      const payload = record.payload;
+      const scope = extensionScopes().find(item => item.extensionName === payload.extensionName && item.state === 'approved'
+        && item.scanComplete !== false && (!payload.scopeId || item.scopeId === payload.scopeId));
+      if (!scope) throw new Error('file_scope_not_approved');
+      const entries = [];
+      for (const entry of payload.entries) {
+        if (entry.contentBase64 === undefined) { entries.push(entry); continue; }
+        const captured = await fileTransfer.capture({ scopeId: scope.scopeId, contentBase64: entry.contentBase64 });
+        if (captured.sha256 !== entry.sha256 || captured.bytes !== entry.bytes) throw new Error('file_digest_mismatch');
+        await fileTransfer.upload({ scopeId: scope.scopeId, ...captured });
+        const { contentBase64, ...metadata } = entry; entries.push(metadata);
+      }
+      return { ...record, payload: { ...payload, scopeId: scope.scopeId, entries } };
+    }
+    if (record.payload?.kind === 'file' && record.payload.scopeId) record = { ...record, ...record.payload };
+    if (!fileTransfer) throw new Error('sync_file_transfer_unavailable');
+    const approved = extensionScopes().some(scope => scope.scopeId === record.scopeId && scope.state === 'approved' && scope.scanComplete !== false);
+    if (!approved) throw new Error('file_scope_not_approved');
+    const captured = record.sha256 ? record : await fileTransfer.capture({ ...record,
+      record: { objectId: record.objectId, objectType: record.objectType, path: record.path } });
+    const object = await fileTransfer.upload({ ...record, ...captured });
+    return { objectId: record.objectId, objectType: record.objectType, payload: {
+      kind: 'file-reference', scopeId: record.scopeId, path: record.path,
+      object: { sha256: object.sha256, bytes: object.bytes, mediaType: 'application/octet-stream' }, formatVersion: 2,
+    } };
+  }
+
+  async function prepareScan() {
+    const groups = extensionAdapters?.capture ? await extensionAdapters.capture() : [];
+    const records = [...scanMemory(), ...scanTranscripts(), sharedConfig(), ...scanExtensionData(true)].filter(Boolean);
+    const pending = fileTransfer?.pending?.().filter(item => item.record) ?? [];
+    const frozen = new Map(pending.map(item => [item.record.objectId, { ...item, ...item.record }]));
+    for (const descriptor of scanFiles()) if (!frozen.has(descriptor.objectId)) frozen.set(descriptor.objectId, descriptor);
+    for (const descriptor of frozen.values()) records.push(await prepareRecord(descriptor));
+    for (const record of groups) records.push(await prepareRecord(record));
+    return records;
   }
 
   function canDeleteMissingExtensionObject(objectId) {
@@ -208,11 +293,23 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
     return Object.keys(shared).length ? { objectId: 'shared-config', objectType: 'shared-config', payload: shared } : null;
   }
 
+  async function preview() {
+    const groups = extensionAdapters?.capture ? await extensionAdapters.capture({ preview: true }) : [];
+    const records = [...scanMemory(), ...scanTranscripts(), sharedConfig(), ...scanExtensionData(true)].filter(Boolean);
+    return { records: [...records, ...groups], files: scanFiles(),
+      excluded: extensionScopes().filter(scope => scope.state !== 'approved' || scope.scanComplete === false)
+        .map(scope => ({ path: scope.relativeRoot, extensionName: scope.extensionName, reason: scope.reason ?? scope.state })) };
+  }
+
   function scan() {
     return [...scanMemory(), ...scanTranscripts(), sharedConfig(), ...scanExtensionData()].filter(Boolean);
   }
 
   function apply(change) {
+    if (change.payload?.kind === 'file-reference' || change.payload?.kind === 'resource-group') {
+      if (!extensionApply) return false;
+      return Promise.resolve(extensionApply.receive(change)).then(result => result === true || result?.status === 'applied');
+    }
     if (change.objectType === 'memory' && change.objectId.startsWith('memory/')) {
       const encoded = change.objectId.slice('memory/'.length);
       const parts = encoded.split('/');
@@ -325,7 +422,7 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
     throw new Error('sync_source_not_applicable');
   }
 
-  return Object.freeze({ scan, apply, canDeleteMissingExtensionObject });
+  return Object.freeze({ scan, preview, scanFiles, prepareRecord, prepareScan, apply, canDeleteMissingExtensionObject });
 }
 
 module.exports = { createSyncSourceAdapter };

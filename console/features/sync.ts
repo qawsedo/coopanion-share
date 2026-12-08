@@ -1,42 +1,11 @@
 import { LANGUAGE } from '../base/language.ts';
 import type { Page, PageContext } from '../base/page.ts';
 
-interface SyncStatus {
-  connected: boolean;
-  pending?: boolean;
-  serverUrl: string | null;
-  deviceId: string | null;
-  deviceName: string | null;
-  baseRevision: string | null;
-  remoteRevision?: string | null;
-  needsRestore: boolean;
-  pendingUpload?: boolean;
-  lastSyncedAt: string | null;
-}
-
-declare global {
-  interface Window {
-    coopanionSync?: {
-      status(): Promise<SyncStatus>;
-      extensionData(): Promise<Array<{ extensionName: string; extensionVersion: string; scopeId: string; scanDigest: string; rootKind: string; relativeRoot: string; state: string; reason: string | null; scanComplete: boolean; fileCount: number; bytes: number; unresolved: number }>>;
-      approveExtensionData(scope: { scopeId: string; scanDigest: string }): Promise<{ state: string }>;
-      listHistory(filters?: { cursor?: string | null; limit?: number; deviceId?: string; status?: string; objectType?: string; direction?: string; keyword?: string }): Promise<{ events: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
-      listSnapshots(filters?: { deviceId?: string; cursor?: string | null; limit?: number }): Promise<{ snapshots: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
-      listSnapshotEntries(revision: string, filters?: { cursor?: string | null; limit?: number }): Promise<{ entries: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
-      previewHistory(reference: Record<string, unknown>, options?: { reveal?: boolean }): Promise<{ content: unknown; redacted: boolean }>;
-      downloadHistory(reference: Record<string, unknown>): Promise<{ path: string } | null>;
-      connect(input: { serverUrl: string; pairingCode: string; deviceName: string }): Promise<SyncStatus>;
-      retryConnection(): Promise<SyncStatus>;
-      cancelPendingConnection(): Promise<void>;
-      syncNow(): Promise<{ offline?: boolean; conflict?: unknown; conflicts?: unknown[]; restartRequired?: boolean; pending?: unknown; needsRestore?: boolean; disconnected?: boolean }>;
-      checkRemote(): Promise<SyncStatus>;
-      publish(): Promise<{ published: boolean; unchanged: boolean; snapshot: { revision: string } }>;
-      restore(): Promise<{ snapshot: { revision: string } }>;
-      disconnect(): Promise<void>;
-      publishExtension(name: string): Promise<{ package: { name: string; version: string; sha256: string }; duplicate?: boolean }>;
-    };
-  }
-}
+import { createSyncBridge, type SyncStatus } from './sync-bridge.ts';
+import { mountSyncPlan } from './sync-plan.ts';
+import { createSyncHistoryPanel } from './sync-history.ts';
+import { SYNC_COPY } from './sync-strings.ts';
+export type { SyncStatus } from './sync-bridge.ts';
 
 const text = {
   zh: { title: '设备与同步', connected: '已连接', disconnected: '未连接', pendingConnection: '等待服务器验证', retryVerification: '重试验证', cancelPending: '重新开始配对', pairingFailed: '连接码无效或已过期', verificationFailed: '设备验证失败，可重试', storageFailed: '无法安全保存设备凭据', server: '服务器地址', bootstrap: '连接码', device: '设备名称', connect: '连接服务器', publish: '同步到服务器', restore: '恢复服务器数据', disconnect: '断开连接', loading: '正在读取同步状态…', unsupported: '当前运行环境不支持桌面同步。', needsRestore: '服务器已有共享数据。恢复到这台电脑后才能上传。', pending: '有尚未确认的上传', synced: '最后同步', revision: '当前版本', okConnect: '设备已连接。', okPublish: '同步版本已发布。', okRestore: '服务器数据已恢复；被替换的数据保存在备份目录。', okDisconnect: '设备已断开。', failed: '操作失败', invalid: '请填写有效的服务器地址、连接码和设备名称。' },
@@ -54,17 +23,17 @@ const text = {
 
 const S = text[LANGUAGE];
 const discoveryText = {
-  zh: { title: '扩展数据', candidate: '待确认', approved: '已共享', blocked: '已阻止', unavailable: '暂不可用', approve: '允许同步', files: '个文件', bytes: '字节', unresolved: '未识别路径', empty: '没有发现扩展数据目录。', root: (kind: string, path: string) => `${kind}：${path}` },
-  en: { title: 'Extension data', candidate: 'Review', approved: 'Shared', blocked: 'Blocked', unavailable: 'Unavailable', approve: 'Allow sync', files: 'files', bytes: 'bytes', unresolved: 'unresolved paths', empty: 'No extension data directories were found.', root: (kind: string, path: string) => `${kind}: ${path}` },
-  'zh-Hant': { title: '擴充資料', candidate: '待確認', approved: '已共享', blocked: '已封鎖', unavailable: '暫不可用', approve: '允許同步', files: '個檔案', bytes: '位元組', unresolved: '未識別路徑', empty: '沒有發現擴充資料目錄。', root: (kind: string, path: string) => `${kind}：${path}` },
-  ja: { title: '拡張データ', candidate: '確認待ち', approved: '共有中', blocked: 'ブロック', unavailable: '利用不可', approve: '同期を許可', files: 'ファイル', bytes: 'バイト', unresolved: '未解決パス', empty: '拡張データのディレクトリは見つかりませんでした。', root: (kind: string, path: string) => `${kind}：${path}` },
-  ko: { title: '확장 데이터', candidate: '검토 필요', approved: '공유됨', blocked: '차단됨', unavailable: '사용할 수 없음', approve: '동기화 허용', files: '개 파일', bytes: '바이트', unresolved: '미확인 경로', empty: '확장 데이터 디렉터리를 찾지 못했습니다.', root: (kind: string, path: string) => `${kind}: ${path}` },
-  fr: { title: 'Données des extensions', candidate: 'À vérifier', approved: 'Partagé', blocked: 'Bloqué', unavailable: 'Indisponible', approve: 'Autoriser la synchronisation', files: 'fichiers', bytes: 'octets', unresolved: 'chemins non résolus', empty: 'Aucun dossier de données trouvé.', root: (kind: string, path: string) => `${kind} : ${path}` },
-  de: { title: 'Erweiterungsdaten', candidate: 'Prüfen', approved: 'Geteilt', blocked: 'Blockiert', unavailable: 'Nicht verfügbar', approve: 'Synchronisierung erlauben', files: 'Dateien', bytes: 'Bytes', unresolved: 'ungeklärte Pfade', empty: 'Keine Erweiterungsdatenordner gefunden.', root: (kind: string, path: string) => `${kind}: ${path}` },
-  'es-419': { title: 'Datos de extensiones', candidate: 'Revisar', approved: 'Compartido', blocked: 'Bloqueado', unavailable: 'No disponible', approve: 'Permitir sincronización', files: 'archivos', bytes: 'bytes', unresolved: 'rutas sin resolver', empty: 'No se encontraron directorios de datos.', root: (kind: string, path: string) => `${kind}: ${path}` },
-  'pt-BR': { title: 'Dados de extensões', candidate: 'Revisar', approved: 'Compartilhado', blocked: 'Bloqueado', unavailable: 'Indisponível', approve: 'Permitir sincronização', files: 'arquivos', bytes: 'bytes', unresolved: 'caminhos não resolvidos', empty: 'Nenhum diretório de dados foi encontrado.', root: (kind: string, path: string) => `${kind}: ${path}` },
-  it: { title: 'Dati delle estensioni', candidate: 'Da verificare', approved: 'Condivisi', blocked: 'Bloccati', unavailable: 'Non disponibili', approve: 'Consenti sincronizzazione', files: 'file', bytes: 'byte', unresolved: 'percorsi irrisolti', empty: 'Nessuna cartella dati trovata.', root: (kind: string, path: string) => `${kind}: ${path}` },
-  ru: { title: 'Данные расширений', candidate: 'Проверить', approved: 'Общие', blocked: 'Заблокировано', unavailable: 'Недоступно', approve: 'Разрешить синхронизацию', files: 'файлов', bytes: 'байт', unresolved: 'неопределённые пути', empty: 'Папки данных расширений не найдены.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  zh: { title: '扩展数据', candidate: '待确认', approved: '已共享', blocked: '已阻止', unavailable: '暂不可用', approve: '允许同步', directory: '选择数据目录', files: '个文件', bytes: '字节', unresolved: '未识别路径', empty: '没有发现扩展数据目录。', root: (kind: string, path: string) => `${kind}：${path}` },
+  en: { title: 'Extension data', candidate: 'Review', approved: 'Shared', blocked: 'Blocked', unavailable: 'Unavailable', approve: 'Allow sync', directory: 'Choose data directory', files: 'files', bytes: 'bytes', unresolved: 'unresolved paths', empty: 'No extension data directories were found.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  'zh-Hant': { title: '擴充資料', candidate: '待確認', approved: '已共享', blocked: '已封鎖', unavailable: '暫不可用', approve: '允許同步', directory: '選擇資料目錄', files: '個檔案', bytes: '位元組', unresolved: '未識別路徑', empty: '沒有發現擴充資料目錄。', root: (kind: string, path: string) => `${kind}：${path}` },
+  ja: { title: '拡張データ', candidate: '確認待ち', approved: '共有中', blocked: 'ブロック', unavailable: '利用不可', approve: '同期を許可', directory: 'データフォルダーを選択', files: 'ファイル', bytes: 'バイト', unresolved: '未解決パス', empty: '拡張データのディレクトリは見つかりませんでした。', root: (kind: string, path: string) => `${kind}：${path}` },
+  ko: { title: '확장 데이터', candidate: '검토 필요', approved: '공유됨', blocked: '차단됨', unavailable: '사용할 수 없음', approve: '동기화 허용', directory: '데이터 디렉터리 선택', files: '개 파일', bytes: '바이트', unresolved: '미확인 경로', empty: '확장 데이터 디렉터리를 찾지 못했습니다.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  fr: { title: 'Données des extensions', candidate: 'À vérifier', approved: 'Partagé', blocked: 'Bloqué', unavailable: 'Indisponible', approve: 'Autoriser la synchronisation', directory: 'Choisir le dossier de données', files: 'fichiers', bytes: 'octets', unresolved: 'chemins non résolus', empty: 'Aucun dossier de données trouvé.', root: (kind: string, path: string) => `${kind} : ${path}` },
+  de: { title: 'Erweiterungsdaten', candidate: 'Prüfen', approved: 'Geteilt', blocked: 'Blockiert', unavailable: 'Nicht verfügbar', approve: 'Synchronisierung erlauben', directory: 'Datenordner wählen', files: 'Dateien', bytes: 'Bytes', unresolved: 'ungeklärte Pfade', empty: 'Keine Erweiterungsdatenordner gefunden.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  'es-419': { title: 'Datos de extensiones', candidate: 'Revisar', approved: 'Compartido', blocked: 'Bloqueado', unavailable: 'No disponible', approve: 'Permitir sincronización', directory: 'Elegir carpeta de datos', files: 'archivos', bytes: 'bytes', unresolved: 'rutas sin resolver', empty: 'No se encontraron directorios de datos.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  'pt-BR': { title: 'Dados de extensões', candidate: 'Revisar', approved: 'Compartilhado', blocked: 'Bloqueado', unavailable: 'Indisponível', approve: 'Permitir sincronização', directory: 'Escolher pasta de dados', files: 'arquivos', bytes: 'bytes', unresolved: 'caminhos não resolvidos', empty: 'Nenhum diretório de dados foi encontrado.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  it: { title: 'Dati delle estensioni', candidate: 'Da verificare', approved: 'Condivisi', blocked: 'Bloccati', unavailable: 'Non disponibili', approve: 'Consenti sincronizzazione', directory: 'Scegli cartella dati', files: 'file', bytes: 'byte', unresolved: 'percorsi irrisolti', empty: 'Nessuna cartella dati trovata.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  ru: { title: 'Данные расширений', candidate: 'Проверить', approved: 'Общие', blocked: 'Заблокировано', unavailable: 'Недоступно', approve: 'Разрешить синхронизацию', directory: 'Выбрать папку данных', files: 'файлов', bytes: 'байт', unresolved: 'неопределённые пути', empty: 'Папки данных расширений не найдены.', root: (kind: string, path: string) => `${kind}: ${path}` },
 } as const;
 const D = discoveryText[LANGUAGE];
 const pairingText = {
@@ -147,7 +116,7 @@ const historyTypes = {
 const historyTypeLabel = (type: string) => historyTypes[LANGUAGE][['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'].indexOf(type)] ?? type;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-async function mount({ root, signal }: PageContext): Promise<void> {
+async function mount({ root, signal, capabilities }: PageContext): Promise<void> {
   root.classList.add('sync-page');
   const heading = root.ownerDocument.createElement('h1');
   heading.textContent = S.title;
@@ -157,7 +126,8 @@ async function mount({ root, signal }: PageContext): Promise<void> {
   const content = root.ownerDocument.createElement('div');
   content.className = 'sync-content';
   root.append(heading, status, content);
-  const bridge = root.ownerDocument.defaultView?.coopanionSync;
+  const serverMode = capabilities?.['sync-account'] === true;
+  const bridge = createSyncBridge(root.ownerDocument.defaultView!, serverMode);
   if (!bridge) { status.textContent = S.unsupported; return; }
 
   const field = (labelText: string, type: string, autocomplete: string) => {
@@ -180,138 +150,7 @@ async function mount({ root, signal }: PageContext): Promise<void> {
     el.addEventListener('click', () => { void action(); }, { signal });
     return el;
   };
-  const addHistoryPanel = () => {
-    const panel = root.ownerDocument.createElement('section');
-    panel.className = 'sync-history';
-    const title = root.ownerDocument.createElement('h2'); title.textContent = H[0];
-    const filters = root.ownerDocument.createElement('div'); filters.className = 'sync-history-filters';
-    const keyword = root.ownerDocument.createElement('input'); keyword.type = 'search'; keyword.placeholder = H[1]; keyword.setAttribute('aria-label', H[1]);
-    const makeFilter = (label: string, values: Array<[string, string]>) => {
-      const select = root.ownerDocument.createElement('select'); select.setAttribute('aria-label', label);
-      for (const [value, caption] of values) { const option = root.ownerDocument.createElement('option'); option.value = value; option.textContent = caption; select.append(option); }
-      return select;
-    };
-    const device = makeFilter(S.device, [['', '—']]);
-    const type = makeFilter(H[2], [['', '—'], ['memory', historyTypeLabel('memory')], ['conversation', historyTypeLabel('conversation')],
-      ['shared-config', historyTypeLabel('shared-config')], ['extension-data', historyTypeLabel('extension-data')],
-      ['device-config', historyTypeLabel('device-config')], ['snapshot', H[7]]]);
-    const result = makeFilter(H[3], [['', '—'], ['success', H[16]], ['partial', H[17]], ['conflict', H[18]], ['failed', H[19]]]);
-    const direction = makeFilter(H[4], [['', '—'], ['upload', H[14]], ['download', H[15]]]);
-    const from = root.ownerDocument.createElement('input'); from.type = 'datetime-local'; from.setAttribute('aria-label', `${H[27]} UTC+8`); from.title = `${H[27]} UTC+8`;
-    const to = root.ownerDocument.createElement('input'); to.type = 'datetime-local'; to.setAttribute('aria-label', `${H[28]} UTC+8`); to.title = `${H[28]} UTC+8`;
-    const search = root.ownerDocument.createElement('button'); search.type = 'button'; search.className = 'sync-action'; search.textContent = H[5];
-    const results = root.ownerDocument.createElement('div'); results.className = 'sync-history-results'; results.setAttribute('aria-live', 'polite');
-    const details = root.ownerDocument.createElement('div'); details.className = 'sync-history-details';
-    let cursor: string | null = null;
-    let events: Array<Record<string, any>> = [];
-    let selected: Record<string, any> | null = null;
-    const loadEntries = async (revision: string, after: string | null = null) => {
-      if (!bridge.listSnapshotEntries) return;
-      const page = await bridge.listSnapshotEntries(revision, { cursor: after, limit: 100 });
-      const entries = root.ownerDocument.createElement('div'); entries.className = 'sync-history-entries';
-      for (const entry of page.entries) {
-        const depth = entry.path.split('/').length - 1;
-        const row = root.ownerDocument.createElement(entry.kind === 'directory' ? 'div' : 'button');
-        row.className = entry.kind === 'directory' ? 'sync-history-folder' : 'sync-history-entry';
-        row.textContent = `${entry.path} · ${entry.kind === 'directory' ? H[26] : H[25]} · ${entry.bytes ?? 0} B`;
-        (row as HTMLElement).style.paddingInlineStart = `${Math.min(depth, 12) * 12}px`;
-        if (entry.kind === 'file') {
-          (row as HTMLButtonElement).type = 'button';
-          row.addEventListener('click', () => { selected = { kind: 'snapshot-entry', revision, path: entry.path }; void loadPreview(selected); }, { signal });
-        }
-        entries.append(row);
-      }
-      details.replaceChildren(entries);
-      if (page.cursor) details.append(button(H[6], async () => loadEntries(revision, page.cursor)));
-    };
-    const loadPreview = async (reference: Record<string, unknown>, reveal = false) => {
-      details.replaceChildren();
-      if (!bridge.previewHistory) return;
-      const output = root.ownerDocument.createElement('pre'); output.className = 'sync-history-preview';
-      try {
-        const preview = await bridge.previewHistory(reference, { reveal });
-        output.textContent = typeof preview.content === 'string' ? preview.content : JSON.stringify(preview.content, null, 2);
-        details.append(output);
-        if (preview.redacted) details.append(button(H[9], async () => {
-          if (root.ownerDocument.defaultView?.confirm(H[10])) await loadPreview(reference, true);
-        }));
-        if (reference.kind === 'snapshot-entry' && bridge.downloadHistory) details.append(button(H[11], async () => {
-          const saved = await bridge.downloadHistory(reference);
-          if (saved) status.textContent = saved.path;
-        }));
-      } catch (error) { output.textContent = `${S.failed}: ${errorText(error)}`; details.append(output); }
-    };
-    const renderEvents = () => {
-      results.replaceChildren();
-      if (!events.length) { const empty = root.ownerDocument.createElement('p'); empty.textContent = H[12]; results.append(empty); return; }
-      for (const event of events) {
-        const group = root.ownerDocument.createElement('article'); group.className = 'sync-history-event';
-        const summary = root.ownerDocument.createElement('p');
-        const statusLabel = event.status === 'success' ? H[16] : event.status === 'partial' ? H[17] : event.status === 'conflict' ? H[18] : H[19];
-        const timestamp = event.finishedAt ?? event.startedAt;
-        const time = root.ownerDocument.createElement('time'); time.dateTime = timestamp; time.className = 'sync-history-time'; time.textContent = formatHistoryTime(timestamp);
-        const deviceName = root.ownerDocument.createElement('span'); deviceName.textContent = event.deviceName ?? '';
-        const stateLabel = root.ownerDocument.createElement('span'); stateLabel.className = 'sync-history-state'; stateLabel.textContent = statusLabel;
-        summary.className = 'sync-history-summary';
-        summary.append(time, deviceName, stateLabel);
-        group.append(summary);
-        const counts = event.counts ?? {};
-        const totals = root.ownerDocument.createElement('p');
-        totals.textContent = `${H[20]}: ${counts.uploaded ?? 0} · ${H[21]}: ${counts.applied ?? 0} · ${H[18]}: ${counts.conflicts ?? 0} · ${H[22]}: ${counts.skipped ?? 0} · ${H[19]}: ${counts.failed ?? 0}`;
-        group.append(totals);
-        if (event.errorCode) {
-          const reason = root.ownerDocument.createElement('code'); reason.textContent = event.errorCode; group.append(reason);
-        }
-        for (const [itemIndex, item] of (event.items ?? []).entries()) {
-          const row = root.ownerDocument.createElement('button'); row.type = 'button'; row.className = 'sync-history-row';
-          const itemStatus = item.status === 'uploaded' ? H[20] : item.status === 'applied' ? H[21] : item.status === 'conflict' ? H[18]
-            : item.status === 'skipped' ? H[22] : item.status === 'pending' ? H[23] : item.status === 'unknown' ? H[24] : H[19];
-          row.textContent = `${item.objectId} · ${historyTypeLabel(item.objectType)} · ${item.direction === 'upload' ? H[14] : H[15]} · ${itemStatus}`;
-          row.addEventListener('click', () => {
-            selected = item.objectType === 'snapshot'
-              ? { kind: 'snapshot-entry', revision: item.objectId }
-              : { kind: 'change', eventId: event.eventId, itemIndex };
-            details.replaceChildren();
-            if (item.objectType === 'snapshot') void loadEntries(item.objectId);
-            else void loadPreview(selected);
-          }, { signal });
-          group.append(row);
-        }
-        results.append(group);
-      }
-      if (cursor) results.append(button(H[6], async () => loadHistory(false)));
-    };
-    const loadHistory = async (reset: boolean) => {
-      if (!bridge.listHistory) return;
-      if (reset) { cursor = null; events = []; details.replaceChildren(); selected = null; }
-      const query: Record<string, unknown> = { limit: 100, cursor };
-      if (device.value) query.deviceId = device.value;
-      if (type.value) query.objectType = type.value;
-      if (result.value) query.status = result.value;
-      if (direction.value) query.direction = direction.value;
-      if (from.value) query.from = new Date(`${from.value}+08:00`).toISOString();
-      if (to.value) query.to = new Date(`${to.value}+08:00`).toISOString();
-      if (keyword.value.trim()) query.keyword = keyword.value.trim();
-      try {
-        const page = await bridge.listHistory(query);
-        if (reset) {
-          const labels = new Map<string, string>();
-          for (const event of page.events) labels.set(event.deviceId, event.deviceName ?? event.deviceId);
-          device.replaceChildren();
-          const any = root.ownerDocument.createElement('option'); any.value = ''; any.textContent = '—'; device.append(any);
-          for (const [id, name] of labels) { const option = root.ownerDocument.createElement('option'); option.value = id; option.textContent = name; device.append(option); }
-        }
-        events = reset ? page.events : [...events, ...page.events];
-        cursor = page.cursor;
-        renderEvents();
-      } catch (error) { results.textContent = `${S.failed}: ${errorText(error)}`; }
-    };
-    search.addEventListener('click', () => { void loadHistory(true); }, { signal });
-    filters.append(keyword, device, type, result, direction, from, to, search);
-    panel.append(title, filters, results, details);
-    void loadHistory(true);
-    return panel;
-  };
+  const addHistoryPanel = () => createSyncHistoryPanel({ root, signal, bridge, status, button, S, H, historyTypeLabel, formatHistoryTime, errorText });
   const render = (value: SyncStatus) => {
     content.replaceChildren();
     status.textContent = value.pending ? S.pendingConnection : value.connected ? S.connected : S.disconnected;
@@ -350,6 +189,7 @@ async function mount({ root, signal }: PageContext): Promise<void> {
       content.append(form);
       return;
     }
+    if (serverMode) { content.append(addHistoryPanel()); return; }
     const detail = root.ownerDocument.createElement('dl');
     const rows: Array<[string, string]> = [[S.server, value.serverUrl ?? ''], [S.device, value.deviceName ?? ''], [S.revision, value.baseRevision ?? '—'], [S.synced, formatHistoryTime(value.lastSyncedAt)]];
     for (const [name, current] of rows) {
@@ -358,7 +198,8 @@ async function mount({ root, signal }: PageContext): Promise<void> {
       detail.append(term, description);
     }
     content.append(detail);
-    const syncNow = button(syncNowLabel, async () => perform(async () => {
+    const syncNow = button(bridge.prepare ? SYNC_COPY.preview : syncNowLabel, async () => perform(async () => {
+      if (bridge.prepare) { await preview('incremental'); return; }
       const result = await bridge.syncNow();
       render(await bridge.status());
       status.textContent = result.needsRestore ? S.needsRestore : result.disconnected ? S.disconnected
@@ -368,17 +209,28 @@ async function mount({ root, signal }: PageContext): Promise<void> {
     content.append(syncNow);
     if (value.needsRestore) {
       const notice = root.ownerDocument.createElement('p'); notice.className = 'sync-notice'; notice.textContent = C.updated; content.append(notice);
-      content.append(button(S.restore, async () => perform(async () => { await bridge.restore(); render(await bridge.status()); }, S.okRestore)));
+      content.append(button(S.restore, async () => perform(async () => { if (bridge.prepare) { await preview('snapshot-restore'); return; } await bridge.restore(); render(await bridge.status()); }, S.okRestore)));
     } else {
       content.append(button(C.check, async () => perform(async () => render(await bridge.checkRemote()), C.latest)));
       if (value.pendingUpload) { const pending = root.ownerDocument.createElement('p'); pending.className = 'sync-notice'; pending.textContent = S.pending; content.append(pending); }
       const actions = root.ownerDocument.createElement('div'); actions.className = 'sync-actions';
-      actions.append(button(S.publish, async () => perform(async () => { await bridge.publish(); render(await bridge.status()); }, S.okPublish)));
+      actions.append(button(S.publish, async () => perform(async () => { if (bridge.prepare) { await preview('snapshot-publish'); return; } await bridge.publish(); render(await bridge.status()); }, S.okPublish)));
       content.append(actions);
     }
     content.append(button(S.disconnect, async () => perform(async () => { await bridge.disconnect(); render(await bridge.status()); }, S.okDisconnect), true));
     content.append(addHistoryPanel());
     void renderExtensionData();
+  };
+  const preview = async (kind: string) => {
+    content.querySelector('.sync-plan')?.remove();
+    const plan = await bridge.prepare!({ kind });
+    if (signal.aborted) { await bridge.cancelPlan?.({ planId: plan.planId }); return; }
+    status.textContent = SYNC_COPY.title;
+    content.prepend(mountSyncPlan({ root, signal, bridge, plan, onResult: async result => {
+      render(await bridge.status());
+      status.textContent = result.batch?.status === 'partial' ? H[17] : result.offline ? R.offline : result.pending ? H[23] : R.done;
+      if (result.batch?.counts?.failed) status.textContent += ` · ${SYNC_COPY.applyFailed}`;
+    } }));
   };
   let extensionDataRender = 0;
   const renderExtensionData = async () => {
@@ -395,6 +247,10 @@ async function mount({ root, signal }: PageContext): Promise<void> {
         const path = root.ownerDocument.createElement('p'); path.textContent = D.root(scope.rootKind, scope.relativeRoot);
         const counts = root.ownerDocument.createElement('p'); counts.textContent = `${scope.fileCount} ${D.files} · ${scope.bytes} ${D.bytes}${scope.unresolved ? ` · ${scope.unresolved} ${D.unresolved}` : ''}`;
         item.append(heading, path, counts);
+        if (scope.reason === 'no_data_scope') item.append(button(D.directory, async () => perform(async () => {
+          await bridge.chooseExtensionDirectory(scope.extensionName);
+          renderExtensionData();
+        }, D.candidate)));
         if (scope.state === 'candidate' && scope.scanComplete) item.append(button(D.approve, async () => perform(async () => {
           await bridge.approveExtensionData({ scopeId: scope.scopeId, scanDigest: scope.scanDigest });
           await bridge.syncNow();

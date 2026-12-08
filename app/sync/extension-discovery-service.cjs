@@ -10,13 +10,16 @@ function createExtensionDiscoveryService({ filePath, safeStorage, currentReport 
     scan({ inventory, localContext }) {
       if (!inventory || !Array.isArray(inventory.extensions) || !localContext || typeof localContext !== 'object') throw new Error('extension_inventory_unavailable');
       context = { inventory, localContext };
-      const result = discoverExtensionData({ inventory, localContext, approvedScopes: scopes.read().scopes });
+      const saved = scopes.read();
+      const result = discoverExtensionData({ inventory, localContext, approvedScopes: saved.scopes, externalBindings: saved.bindings });
       scopes.remember(result);
-      return result.flatMap(report => report.scopes.map(scope => ({ extensionName: report.extensionName, extensionVersion: scope.extensionVersion,
+      return result.flatMap(report => report.scopes.length ? report.scopes.map(scope => ({ extensionName: report.extensionName, extensionVersion: scope.extensionVersion,
         scopeId: scope.scopeId, scanDigest: report.scanDigest, rootKind: scope.rootKind, relativeRoot: scope.relativeRoot,
         state: scope.state, reason: scope.reason, scanComplete: scope.scanComplete, fileCount: scope.files.length,
-        bytes: scope.files.reduce((sum, file) => sum + file.size, 0), unresolved: report.unresolved.length })));
+        bytes: scope.files.reduce((sum, file) => sum + file.size, 0), unresolved: report.unresolved.length })) : [{ extensionName: report.extensionName,
+          state: 'unavailable', reason: 'no_data_scope', scanComplete: false, fileCount: 0, bytes: 0, unresolved: report.unresolved.length }]);
     },
+    bindExternal(input) { scopes.bindExternal(input); return service.refresh(); },
     approve(input) {
       service.refresh();
       const scope = scopes.approve(input);

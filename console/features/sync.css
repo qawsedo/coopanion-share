@@ -103,3 +103,9 @@
   .sync-page { padding: 16px; }
   .sync-content dl { grid-template-columns: minmax(110px, 34%) minmax(0, 1fr); }
 }
+
+.sync-plan { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.sync-plan h2, .sync-plan p { margin: 0; overflow-wrap: anywhere; }
+.sync-plan-items { display: grid; gap: 8px; max-height: 400px; overflow: auto; }
+.sync-batch-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.sync-batch-item span { flex: 1 1 240px; min-width: 0; }

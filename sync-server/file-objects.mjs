@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { SYNC_V2_LIMITS } from '../app/sync/protocol.cjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -10,6 +10,8 @@ const fail = (status, code) => { throw Object.assign(new Error(code), { status, 
 /** Account ownership gates every object read. Completed objects retain their encrypted upload chunks. */
 export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now = Date.now }) {
   const { db } = store;
+  const fileDir = join(dirname(store.objectDir), 'file-objects');
+  mkdirSync(fileDir, { recursive: true, mode: 0o700 });
   const bounds = { ...SYNC_V2_LIMITS, ...limits };
   db.exec(`
     CREATE TABLE IF NOT EXISTS file_uploads (
@@ -39,6 +41,10 @@ export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now
       FOREIGN KEY(account_id, sha256) REFERENCES file_object_accounts(account_id, sha256)
     );
   `);
+  for (const { object_key: key } of db.prepare('SELECT object_key FROM file_upload_chunks').all()) {
+    const legacy = join(store.objectDir, key), current = join(fileDir, key);
+    if (!existsSync(current) && existsSync(legacy)) renameSync(legacy, current);
+  }
   const transaction = fn => {
     db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); db.exec('COMMIT'); return result; }
@@ -47,7 +53,9 @@ export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now
   const authorized = device => {
     if (!device?.accountId || !db.prepare('SELECT 1 FROM devices WHERE id=? AND account_id=? AND revoked_at IS NULL').get(device.id, device.accountId)) fail(401, 'unauthorized');
   };
+  let trustedScope = null;
   const approved = (device, scopeId) => {
+    if (trustedScope?.deviceId === device.id && trustedScope.accountId === device.accountId && trustedScope.scopeId === scopeId) return;
     const scope = db.prepare(`SELECT 1 FROM extension_data_scope_grants s WHERE s.account_id=? AND s.device_id=? AND s.scope_id=? AND (
       EXISTS(SELECT 1 FROM extension_inventory_entries i WHERE i.account_id=s.account_id AND i.device_id=s.device_id AND i.name=s.name
         AND json_extract(i.entry,'$.installedState')='installed' AND json_extract(i.entry,'$.version')=s.extension_version)
@@ -73,7 +81,7 @@ export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now
   const aad = (row, chunk) => Buffer.from(JSON.stringify([row.account_id, row.upload_id, chunk.chunk_index, chunk.bytes, chunk.sha256]));
   const decrypt = (row, chunk) => {
     try {
-      const encrypted = readFileSync(join(store.objectDir, chunk.object_key));
+      const encrypted = readFileSync(join(fileDir, chunk.object_key));
       const cipher = createDecipheriv('aes-256-gcm', store.key, encrypted.subarray(0, 12));
       cipher.setAAD(aad(row, chunk)); cipher.setAuthTag(encrypted.subarray(12, 28));
       const bytes = Buffer.concat([cipher.update(encrypted.subarray(28)), cipher.final()]);
@@ -81,7 +89,7 @@ export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now
       return bytes;
     } catch { return fail(422, 'file_chunk_corrupt'); }
   };
-  const remove = objectKey => { try { unlinkSync(join(store.objectDir, objectKey)); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
+  const remove = objectKey => { try { unlinkSync(join(fileDir, objectKey)); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
   const expireUploads = () => {
     const keys = [];
     const removed = transaction(() => {
@@ -103,7 +111,24 @@ export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now
     if (!row) fail(404, 'file_object_not_found');
     return row;
   };
-  return Object.freeze({
+  const repository = Object.freeze({
+    importObject({ accountId, deviceId, scopeId, bytes }) {
+      const device = { id: deviceId, accountId };
+      authorized(device);
+      if (!Buffer.isBuffer(bytes) || !validDigest(scopeId)) fail(400, 'invalid_file_upload');
+      trustedScope = { deviceId, accountId, scopeId };
+      try {
+        const started = repository.beginUpload({ device, scopeId, sha256: digest(bytes), bytes: bytes.length });
+        if (!started.complete) {
+          for (let index = 0; index < Math.ceil(bytes.length / bounds.chunkBytes); index++) {
+            const chunk = bytes.subarray(index * bounds.chunkBytes, (index + 1) * bounds.chunkBytes);
+            repository.writeChunk({ device, uploadId: started.uploadId, index, sha256: digest(chunk), bytes: chunk });
+          }
+          repository.completeUpload({ device, uploadId: started.uploadId });
+        }
+        return { sha256: digest(bytes), bytes: bytes.length };
+      } finally { trustedScope = null; }
+    },
     objectInfo({ accountId, sha256 }) { const row = completed(accountId, sha256); return { sha256, bytes: row.bytes }; },
     beginUpload({ device, sha256, bytes, scopeId }) {
       authorized(device);
@@ -149,11 +174,11 @@ export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now
         const nonce = randomBytes(12); const cipher = createCipheriv('aes-256-gcm', store.key, nonce);
         cipher.setAAD(aad(row, { chunk_index: index, bytes: bytes.length, sha256 }));
         const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()]);
-        const descriptor = openSync(join(store.objectDir, temp), 'wx', 0o600);
+        const descriptor = openSync(join(fileDir, temp), 'wx', 0o600);
         try { writeFileSync(descriptor, Buffer.concat([nonce, cipher.getAuthTag(), encrypted])); fsyncSync(descriptor); }
         finally { closeSync(descriptor); }
         try {
-          renameSync(join(store.objectDir, temp), join(store.objectDir, objectKey));
+          renameSync(join(fileDir, temp), join(fileDir, objectKey));
           db.prepare('INSERT INTO file_upload_chunks(upload_id,chunk_index,sha256,bytes,object_key) VALUES(?,?,?,?,?)').run(uploadId, index, sha256, bytes.length, objectKey);
         } catch (error) { remove(temp); remove(objectKey); throw error; }
         return { accepted: true, duplicate: false, index };
@@ -200,4 +225,5 @@ export function createFileObjectRepository({ store, limits = SYNC_V2_LIMITS, now
     },
     expireUploads,
   });
+  return repository;
 }

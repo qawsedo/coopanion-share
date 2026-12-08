@@ -72,7 +72,8 @@ describe('shared extension data', () => {
     mkdirSync(dataRoot, { recursive: true }); writeFileSync(join(dataRoot, 'items.json'), '{"local":true}');
     const scope = { extensionName: 'fixture-tools', scopeId: 'a'.repeat(64), state: 'approved', absoluteRoot: dataRoot };
     const source = createSyncSourceAdapter({ homeDir: root, extensionsDir: join(root, 'extensions'), extensionScopes: () => [scope] });
-    const objectId = `extension/fixture-tools/scope-${scope.scopeId}/items.json`;
+    const { sharedExtensionObjectId } = require('../app/sync/extension-policy.cjs');
+    const objectId = sharedExtensionObjectId('fixture-tools', `scope-${scope.scopeId}/items.json`);
     expect(source.scan()).toEqual([expect.objectContaining({ objectId, objectType: 'extension-data' })]);
     source.apply({ objectId, objectType: 'extension-data', payload: { kind: 'file', path: `scope-${scope.scopeId}/items.json`, contentBase64: Buffer.from('{"remote":true}').toString('base64') } });
     expect(readFileSync(join(dataRoot, 'items.json'), 'utf8')).toBe('{"remote":true}');

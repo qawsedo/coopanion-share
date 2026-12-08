@@ -228,7 +228,7 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
     },
 
     async appendChange({ objectId, objectType, baseVersion, operationId, payload }) {
-      if (typeof objectId !== 'string' || Buffer.byteLength(objectId) > 4096 || !/^[A-Za-z0-9._/-]{1,4096}$/u.test(objectId)
+      if (typeof objectId !== 'string' || Buffer.byteLength(objectId) > 4096 || !/^[A-Za-z0-9@~._/-]{1,4096}$/u.test(objectId)
         || objectId.split('/').some(part => !part || part === '.' || part === '..')
         || !CHANGE_TYPES.has(objectType)
         || !(baseVersion === null || Number.isSafeInteger(baseVersion) && baseVersion >= 1)
@@ -375,6 +375,10 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
       const body = JSON.stringify(report);
       if (Buffer.byteLength(body) > 1024 * 1024) throw new TypeError('extension_inventory_too_large');
       return json('/api/v1/extensions/inventory', { method: 'PUT', body });
+    },
+
+    reportExtensionApply(receipt) {
+      return json('/api/v1/extension-applies', { method: 'POST', body: JSON.stringify(receipt) });
     },
 
     async downloadExtension(name, version) {

@@ -28,6 +28,28 @@ async function upload(f, bytes) {
   await client(f).completeFileUpload({ uploadId: started.uploadId }); return started;
 }
 
+it('accepts completed file references, rejects forged sizes, and scopes application receipts to accepted versions', async () => {
+  const f = await createSyncFixture();
+  try {
+    await approve(f); const bytes = Buffer.from('fixture resource content'); await upload(f, bytes);
+    const objectId = `extension/fixture-files/scope-${scopeId}/items.bin`;
+    const payload = { kind: 'file-reference', scopeId, path: `scope-${scopeId}/items.bin`, formatVersion: 2,
+      object: { sha256: digest(bytes), bytes: bytes.length, mediaType: 'application/octet-stream' } };
+    const append = async (value, operationId) => client(f).appendChange({ operationId, objectId, objectType: 'extension-data',
+      baseVersion: null, payload: value, payloadDigest: digest(JSON.stringify(value)) });
+    await expect(append({ ...payload, object: { ...payload.object, bytes: bytes.length + 1 } }, 'fixture-forged-size')).rejects.toMatchObject({ status: 400 });
+    const accepted = await append(payload, 'fixture-file-reference');
+    expect(accepted.version).toBe(1);
+    expect(await client(f).reportExtensionApply({ objectId, version: 1, status: 'applied', reason: null })).toMatchObject({ status: 'applied', targetId: f.device.id });
+    await expect(client(f).reportExtensionApply({ objectId, version: 2, status: 'applied' })).rejects.toMatchObject({ status: 409 });
+    const directory = await fetch(`${f.baseUrl}/api/v1/auth/extensions/data`, { headers: { cookie: f.cookie } });
+    expect(await directory.json()).toMatchObject({ objects: [{ objectId, downloadUrl: `/api/v1/auth/data/file-objects/${digest(bytes)}` }] });
+    const outsider = await createSyncFixture();
+    try { await expect(client(outsider).reportExtensionApply({ objectId, version: 1, status: 'applied' })).rejects.toMatchObject({ status: 409 }); }
+    finally { await outsider.close(); }
+  } finally { await f.close(); }
+});
+
 it('resumes three encrypted chunks after restart and returns verified ranges to devices and accounts', async () => {
   const f = await createSyncFixture();
   try {
@@ -38,9 +60,9 @@ it('resumes three encrypted chunks after restart and returns verified ranges to 
     const first = bytes.subarray(0, SYNC_V2_LIMITS.chunkBytes);
     expect(await client(f).putFileChunk({ uploadId, index: 0, bytes: first })).toMatchObject({ duplicate: false });
     expect(await client(f).putFileChunk({ uploadId, index: 0, bytes: first })).toMatchObject({ duplicate: true });
-    const stored = readdirSync(join(f.root, 'server', 'objects')).filter(name => name.startsWith('file-chunk-'));
+    const stored = readdirSync(join(f.root, 'server', 'file-objects')).filter(name => name.startsWith('file-chunk-'));
     expect(stored).toHaveLength(1);
-    expect(readFileSync(join(f.root, 'server', 'objects', stored[0])).includes(first.subarray(0, 128))).toBe(false);
+    expect(readFileSync(join(f.root, 'server', 'file-objects', stored[0])).includes(first.subarray(0, 128))).toBe(false);
     await f.restart();
     const c = client(f); expect(await c.fileUploadStatus({ uploadId })).toMatchObject({ uploadId, receivedChunks: [0], complete: false });
     expect(await start(f, bytes)).toMatchObject({ uploadId, duplicate: true });
@@ -107,7 +129,7 @@ it('reserves account quota transactionally, expires partial chunks and preserves
       expect(() => repo.beginUpload({ device, sha256: digest(Buffer.from('x')), bytes: 1, scopeId })).toThrow('file_account_quota_exceeded');
       expect(() => repo.beginUpload({ device, sha256: 'd'.repeat(64), bytes: 11, scopeId })).toThrow('file_too_large');
       const chunk = db.prepare('SELECT object_key FROM file_upload_chunks WHERE upload_id=?').get(pending.uploadId).object_key;
-      now += 1001; expect(repo.expireUploads()).toBe(1); expect(existsSync(join(f.root, 'server', 'objects', chunk))).toBe(false);
+      now += 1001; expect(repo.expireUploads()).toBe(1); expect(existsSync(join(f.root, 'server', 'file-objects', chunk))).toBe(false);
       expect(repo.readRange({ accountId: device.accountId, sha256: digest(saved) }).bytes).toEqual(saved);
       expect(repo.beginUpload({ device, sha256: digest(partial), bytes: partial.length, scopeId })).toMatchObject({ complete: false, duplicate: false });
     } finally { db.close(); }
@@ -119,7 +141,7 @@ it('detects ciphertext corruption before completing or serving a file', async ()
   try {
     await approve(f); const bytes = Buffer.from('authenticated encrypted bytes'); const { uploadId } = await start(f, bytes);
     await client(f).putFileChunk({ uploadId, index: 0, bytes });
-    const directory = join(f.root, 'server', 'objects'); const file = join(directory, readdirSync(directory).find(name => name.startsWith('file-chunk-')));
+    const directory = join(f.root, 'server', 'file-objects'); const file = join(directory, readdirSync(directory).find(name => name.startsWith('file-chunk-')));
     const encrypted = readFileSync(file); encrypted[encrypted.length - 1] ^= 1; writeFileSync(file, encrypted);
     await expect(client(f).completeFileUpload({ uploadId })).rejects.toMatchObject({ status: 422, code: 'file_chunk_corrupt' });
     expect((await request(f, `/${digest(bytes)}`)).status).toBe(404);
@@ -153,7 +175,7 @@ it('deduplicates concurrent same-account completions without keeping uncharged c
     const second = await c.beginFileUpload({ sha256: digest(bytes), bytes: bytes.length, scopeId: otherScope });
     for (const uploadId of [first.uploadId, second.uploadId]) await c.putFileChunk({ uploadId, index: 0, bytes });
     for (const uploadId of [first.uploadId, second.uploadId]) await c.completeFileUpload({ uploadId });
-    expect(readdirSync(join(f.root, 'server', 'objects')).filter(name => name.startsWith('file-chunk-'))).toHaveLength(1);
+    expect(readdirSync(join(f.root, 'server', 'file-objects')).filter(name => name.startsWith('file-chunk-'))).toHaveLength(1);
     expect(await c.fileUploadStatus({ uploadId: second.uploadId })).toMatchObject({ complete: true, receivedChunks: [0] });
   } finally { await f.close(); }
 });

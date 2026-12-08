@@ -30,6 +30,7 @@ function createSyncSourceState({ filePath, safeStorage }) {
 function createSyncCoordinator({ source, state, queue, manager }) {
   let active = false;
   let restartRequired = false;
+  let preparedRecords = null;
 
   function digest(payload) {
     return require('node:crypto').createHash('sha256').update(JSON.stringify(payload)).digest('hex');
@@ -41,13 +42,14 @@ function createSyncCoordinator({ source, state, queue, manager }) {
       digest: digest(change.payload),
       deleted: change.payload?.kind === 'deleted',
       objectType: change.objectType,
+      ...(change.payload?.scopeId ? { scopeId: change.payload.scopeId } : {}),
     };
     delete current.pending[change.objectId];
     state.write(current);
   }
 
   async function applyRemote(change) {
-    const result = source.apply(change);
+    const result = await source.apply(change);
     if (result !== true && result !== 'restart-required') return false;
     if (result === 'restart-required') restartRequired = true;
     const current = state.read();
@@ -57,7 +59,7 @@ function createSyncCoordinator({ source, state, queue, manager }) {
 
   async function applyResolution(resolution, localBranches) {
     if (!localBranches.length) return applyRemote(resolution);
-    const current = source.scan().find(record => record.objectId === resolution.objectId);
+    const current = (preparedRecords ?? await (source.prepareScan?.() ?? source.scan())).find(record => record.objectId === resolution.objectId);
     const currentDigest = current ? digest(current.payload) : digest({ kind: 'deleted' });
     if (localBranches.some(branch => digest(branch.payload) === currentDigest)) return applyRemote(resolution);
     const next = current ?? { objectId: resolution.objectId, objectType: resolution.objectType, payload: { kind: 'deleted' } };
@@ -69,9 +71,9 @@ function createSyncCoordinator({ source, state, queue, manager }) {
     return 'branched';
   }
 
-  function collect() {
+  function collectRecords(records, onlyObjectIds = null) {
+    const selected = onlyObjectIds ? new Set(onlyObjectIds) : null;
     const current = state.read();
-    const records = source.scan();
     const queuedByObject = new Map(queue.pending(500).map(change => [change.objectId, change]));
     let stateChanged = false;
     for (const [objectId, change] of queuedByObject) {
@@ -83,6 +85,7 @@ function createSyncCoordinator({ source, state, queue, manager }) {
     const seen = new Set();
     let queued = 0;
     for (const record of records) {
+      if (selected && !selected.has(record.objectId)) continue;
       seen.add(record.objectId);
       const valueDigest = digest(record.payload);
       const head = current.heads[record.objectId];
@@ -94,10 +97,13 @@ function createSyncCoordinator({ source, state, queue, manager }) {
       stateChanged = true;
     }
     for (const [objectId, head] of Object.entries(current.heads)) {
+      if (selected && !selected.has(objectId)) continue;
       if (!['memory', 'extension-data'].includes(head.objectType) || head.deleted || seen.has(objectId) || current.pending[objectId] || queuedByObject.has(objectId)) continue;
       if (head.objectType === 'extension-data' && source.canDeleteMissingExtensionObject?.(objectId) !== true) continue;
       const payload = head.objectType === 'extension-data'
-        ? { kind: 'deleted', path: sharedExtensionPathFromObjectId(objectId) }
+        ? { kind: 'deleted', path: sharedExtensionPathFromObjectId(objectId),
+          ...((head.scopeId ?? /^scope-([a-f0-9]{64})\//u.exec(sharedExtensionPathFromObjectId(objectId))?.[1])
+            ? { scopeId: head.scopeId ?? /^scope-([a-f0-9]{64})\//u.exec(sharedExtensionPathFromObjectId(objectId))[1] } : {}) }
         : { kind: 'deleted' };
       const change = { objectId, objectType: head.objectType, baseVersion: head.version, operationId: randomUUID(), payload };
       queue.enqueue(change);
@@ -109,9 +115,9 @@ function createSyncCoordinator({ source, state, queue, manager }) {
     return queued;
   }
 
-  async function exchange(onItem) {
+  async function exchange(onItem, options = {}) {
     return manager.syncChanges({
-      onItem,
+      ...options, onItem,
       applyChange: applyRemote,
       applyResolution,
       onUploaded: async (change, receipt) => {
@@ -122,7 +128,22 @@ function createSyncCoordinator({ source, state, queue, manager }) {
   }
 
   return Object.freeze({
-    collect,
+    collect() { return collectRecords(source.scan()); },
+    async preview() { const current = state.read(); return { ...await (source.preview?.() ?? { records: source.scan(), files: source.scanFiles?.() ?? [] }), heads: current.heads, pending: queue.pending(500), cursor: manager.status?.().changeCursor ?? current.cursor ?? 0 }; },
+    async executePrepared({ records, remote, onlyObjectIds = null, onItem } = {}) {
+      if (active) return { busy: true, queued: 0, uploaded: 0, applied: 0 };
+      active = true;
+      try {
+        const ready = [];
+        for (const record of records) {
+          if (onlyObjectIds && !onlyObjectIds.includes(record.objectId)) continue;
+          ready.push(record.file || record.payload?.kind === 'file' && record.payload.scopeId || record.payload?.kind === 'resource-group' ? await source.prepareRecord(record) : record);
+        }
+        preparedRecords = ready;
+        const queued = collectRecords(ready, onlyObjectIds);
+        return { ...await exchange(onItem, { remoteSnapshot: remote, onlyObjectIds }), queued, restartRequired };
+      } finally { active = false; preparedRecords = null; }
+    },
     async syncOnce({ onItem } = {}) {
       if (active) return { busy: true, queued: 0, uploaded: 0, applied: 0 };
       active = true;
@@ -131,7 +152,7 @@ function createSyncCoordinator({ source, state, queue, manager }) {
         const before = manager.status();
         if (!before.connected) return { disconnected: true, queued: 0, uploaded: 0, applied: 0 };
         if (before.needsRestore) return { needsRestore: true, queued: 0, uploaded: 0, applied: 0 };
-        const queuedBefore = collect();
+        const queuedBefore = collectRecords(await (source.prepareScan?.() ?? source.scan()));
         let initial;
         try { initial = await exchange(onItem); }
         catch (error) {
@@ -142,7 +163,7 @@ function createSyncCoordinator({ source, state, queue, manager }) {
           throw error;
         }
         if (initial.conflict || initial.pending) return { ...initial, queued: queuedBefore, restartRequired };
-        const queued = queuedBefore + collect();
+        const queued = queuedBefore + collectRecords(await (source.prepareScan?.() ?? source.scan()));
         let after;
         try { after = await exchange(onItem); }
         catch (error) {

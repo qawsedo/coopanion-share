@@ -22,6 +22,10 @@ import { createMonitoring } from './monitoring.mjs';
 import { formatPreview } from './content-preview.mjs';
 import { createBatchRepository } from './batches.mjs';
 import { createFileObjectRepository } from './file-objects.mjs';
+import { createExtensionReceipts } from './extension-receipts.mjs';
+import { createExtensionBridge, isExtensionDataMachinePath } from './extension-bridge.mjs';
+import { validResourceGroup } from './file-references.mjs';
+import { createCoreExtensionAdapters } from '../app/sync/extension-core.cjs';
 import { SYNC_V2_LIMITS, validateBatchStart, validateBatchPage, validateBatchFinish } from '../app/sync/protocol.cjs';
 
 const JSON_LIMIT = 16 * 1024;
@@ -36,7 +40,7 @@ const validBatchReference = value => REQUEST_ID.test(value.batchId ?? '') && typ
   && value.itemId.length > 0 && Buffer.byteLength(value.itemId) <= 128 && !/[\u0000-\u001f\u007f]/u.test(value.itemId);
 const isSyncApiRoute = path => path === '/api/v1/changes' || path === '/api/v1/changes/ack'
   || path === '/api/v1/capabilities' || path === '/api/v1/batches' || path.startsWith('/api/v1/batches/')
-  || path.startsWith('/api/v1/file-objects') || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
+  || path === '/api/v1/extension-applies' || path.startsWith('/api/v1/file-objects') || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
 const encodePageCursor = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const decodePageCursor = value => {
   if (!value) return null;
@@ -111,7 +115,12 @@ function validConflictPayload(objectId, objectType, payload) {
     let name, path;
     try { ({ name, path } = parseSharedExtensionObjectId(objectId)); if (classifyExtensionPath(`${name}/${path}`) !== 'shared') return false; }
     catch { return false; }
-    if (payload?.kind === 'deleted') return payload.path === path && Object.keys(payload).every(key => ['kind', 'path'].includes(key));
+    if (payload.kind === 'resource-group') return validResourceGroup(objectId, payload);
+    if (payload?.kind === 'deleted') return payload.path === path && Object.keys(payload).every(key => ['kind', 'path', 'scopeId'].includes(key));
+    if (payload.kind === 'file-reference') return payload.path === path && payload.formatVersion === 2
+      && /^[a-f0-9]{64}$/u.test(payload.scopeId ?? '') && path.startsWith(`scope-${payload.scopeId}/`)
+      && /^[a-f0-9]{64}$/u.test(payload.object?.sha256 ?? '') && Number.isSafeInteger(payload.object.bytes)
+      && payload.object.bytes >= 0 && payload.object.bytes <= SYNC_V2_LIMITS.maxFileBytes;
     return payload?.kind === 'file' && payload.path === path && typeof payload.contentBase64 === 'string'
       && payload.contentBase64.length <= 1024 * 1024
       && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(payload.contentBase64)
@@ -183,6 +192,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   } });
   const extensions = createExtensionRepository({ store, extensionDir: extensionDir ? resolve(extensionDir) : undefined });
   const fileObjects = createFileObjectRepository({ store });
+  const extensionReceipts = createExtensionReceipts({ store, fileObjects });
   fileObjects.expireUploads();
   const fileUploadExpiryTimer = setInterval(() => {
     try { fileObjects.expireUploads(); } catch (error) { console.error('file upload cleanup failed', { code: error.code ?? 'internal' }); }
@@ -192,8 +202,57 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   const coreSources = coreDataDir ? createSyncSourceAdapter({ homeDir: resolve(coreDataDir, 'home'), extensionsDir: resolve(coreDataDir, 'extensions') }) : null;
   const coreAccount = ownerEmail ? store.ownerAccount(ownerEmail) : null;
   const coreDevice = coreAccount && coreSources ? store.createCoreDevice(coreAccount.id) : null;
+  store.db.exec('CREATE TABLE IF NOT EXISTS extension_core_state (account_id TEXT PRIMARY KEY, state TEXT NOT NULL)');
+  const groupState = {
+    read: () => coreAccount ? JSON.parse(store.db.prepare('SELECT state FROM extension_core_state WHERE account_id=?').get(coreAccount.id)?.state ?? '{"version":1,"groups":{}}') : null,
+    write: value => store.db.prepare('INSERT INTO extension_core_state(account_id,state) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET state=excluded.state').run(coreAccount.id, JSON.stringify(value)),
+  };
+  const coreBridge = core && coreServiceToken && coreAccount && coreDevice ? createExtensionBridge({ coreOrigin: core.origin, serviceToken: coreServiceToken,
+    repository: { ...extensionReceipts, pending: () => extensionReceipts.pending().filter(item => item.targetId === coreDevice.id),
+      record: value => {
+        const receipt = extensionReceipts.record(value);
+        if (value.status === 'applied' && value.change?.payload.kind === 'resource-group') {
+          const state = groupState.read(); state.groups[value.objectId] = { scopeId: value.change.payload.scopeId, group: value.change.payload }; groupState.write(state);
+        }
+        return receipt;
+      } } }) : null;
+  const coreGroupAdapter = coreBridge ? createCoreExtensionAdapters({ coreOrigin: core.origin, serviceToken: coreServiceToken, stateStore: groupState,
+    scopeStore: { read: () => ({ scopes: store.db.prepare(`SELECT DISTINCT scope_id AS scopeId, name AS extensionName
+      FROM extension_data_scope_grants WHERE account_id=? AND name='cortico-world-meme-manager'`).all(coreAccount.id)
+      .map(item => ({ ...item, rootKind: 'deployment-data', relativeRoot: 'meme-manager', state: 'approved', scanComplete: true })) }) } }) : null;
+  async function syncCoreExtensionData() {
+    if (!coreBridge) return;
+    // Capture local edits before applying newer accepted data so version checks retain conflicts.
+    for (const record of await coreGroupAdapter.capture()) {
+      const payload = record.payload; const entries = [];
+      for (const entry of payload.entries) {
+        const bytes = Buffer.from(entry.contentBase64, 'base64');
+        const imported = fileObjects.importObject({ accountId: coreAccount.id, deviceId: coreDevice.id, scopeId: payload.scopeId, bytes });
+        if (imported.sha256 !== entry.sha256 || imported.bytes !== entry.bytes) throw new Error('object_integrity_failed');
+        entries.push({ path: entry.path, ...imported });
+      }
+      const next = { ...payload, entries }; const payloadDigest = createHash('sha256').update(JSON.stringify(next)).digest('hex');
+      const head = store.accountObjectHead(coreAccount.id, record.objectId);
+      const previous = head ? extensionReceipts.changeFor({ accountId: coreAccount.id, objectId: record.objectId, version: head.version }) : null;
+      if (previous?.payload.version === next.version && previous.payload.deleted === next.deleted) continue;
+      const baseVersion = previous && previous.payload.version === next.baseVersion ? head.version : null;
+      store.appendChange({ device: { ...coreDevice, accountId: coreAccount.id }, operationId: `core-group-${payloadDigest}`, objectId: record.objectId,
+        objectType: 'extension-data', baseVersion, payload: next, payloadDigest });
+    }
+    let after = 0;
+    while (true) {
+      const page = store.listAccountChanges({ device: { ...coreDevice, accountId: coreAccount.id }, after, limit: 500 });
+      for (const change of page.changes) if (!change.conflict && change.deviceId !== coreDevice.id && change.objectType === 'extension-data'
+        && store.accountObjectHead(coreAccount.id, change.objectId)?.version === change.version) {
+        await coreBridge.receive({ accountId: coreAccount.id, targetId: coreDevice.id, change });
+      }
+      if (!page.hasMore) break;
+      after = page.cursor;
+    }
+    await coreBridge.retryPending();
+  }
   let coreSyncActive = false;
-  const syncCoreChanges = () => {
+  const syncCoreChanges = async () => {
     if (!coreSources || !coreAccount || !coreDevice || coreSyncActive) return;
     coreSyncActive = true;
     try {
@@ -208,6 +267,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         store.appendChange({ device: { ...coreDevice, accountId: coreAccount.id }, operationId, objectId: source.objectId,
           objectType: source.objectType, baseVersion: head?.version ?? null, payload: source.payload, payloadDigest });
       }
+      await syncCoreExtensionData();
     } catch (error) {
       console.error('sync Core changes failed', {
         code: error?.code ?? 'core_sync_failed',
@@ -312,10 +372,13 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     let content = payload;
     let bytes = Buffer.from(JSON.stringify(payload));
     if (['memory', 'extension-data'].includes(item.objectType)) {
-      if (payload.kind !== 'file' || typeof payload.contentBase64 !== 'string') {
+      if (payload.kind === 'file-reference') {
+        const info = fileObjects.objectInfo({ accountId, sha256: payload.object.sha256 });
+        if (info.bytes !== payload.object.bytes) return { status: 404, error: 'file_reference_unavailable' };
+        bytes = info.bytes ? fileObjects.readRange({ accountId, sha256: payload.object.sha256, start: 0, end: info.bytes - 1 }).bytes : Buffer.alloc(0);
+      } else if (payload.kind !== 'file' || typeof payload.contentBase64 !== 'string') {
         return { status: 415, error: 'batch_item_content_unsupported' };
-      }
-      bytes = Buffer.from(payload.contentBase64, 'base64');
+      } else bytes = Buffer.from(payload.contentBase64, 'base64');
       if (!download) {
         try {
           if (bytes.includes(0)) return { status: 415, error: 'binary_entry_requires_download' };
@@ -362,6 +425,16 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       const url = new URL(req.url ?? '/', 'http://sync.local');
       const path = url.pathname;
       if (req.method === 'GET' && path === '/healthz') return respond(res, 200, { ok: true });
+      if (path === '/api/v1/extension-applies' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const body = await jsonBody(req);
+        if (Object.keys(body).some(key => !['objectId', 'version', 'status', 'reason'].includes(key))
+          || typeof body.objectId !== 'string' || Buffer.byteLength(body.objectId) > SYNC_V2_LIMITS.objectIdBytes
+          || !Number.isSafeInteger(body.version) || body.version < 1) return respond(res, 400, { error: 'invalid_apply_receipt' });
+        try { return respond(res, 200, extensionReceipts.record({ ...body, accountId: device.accountId, targetId: device.id })); }
+        catch (error) { if (error.status) return respond(res, error.status, { error: error.code }); throw error; }
+      }
       if (req.method === 'GET' && ['/api/v1/history', '/api/v1/auth/data/history'].includes(path)
         && url.searchParams.get('protocolVersion') === '2') {
         const accountRead = path.startsWith('/api/v1/auth/');
@@ -430,7 +503,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!identity) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
         if (accountRead && req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
         if (path === '/api/v1/capabilities') return req.method === 'GET'
-          ? respond(res, 200, { batches: 2, inventory: 2, fileObjects: 1, limits: { batchPageItems: SYNC_V2_LIMITS.batchPageItems,
+          ? respond(res, 200, { batches: 2, inventory: 2, scopes: 2, fileObjects: 1, limits: { ...SYNC_V2_LIMITS, batchPageItems: SYNC_V2_LIMITS.batchPageItems,
             batchMaxItems: SYNC_V2_LIMITS.batchMaxItems, batchPageBytes: SYNC_V2_LIMITS.batchPageBytes } })
           : respond(res, 405, { error: 'method_not_allowed' });
         const input = { accountId: identity.accountId, deviceId: identity.id, batchId: batchRoute[2] };
@@ -659,6 +732,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       }
       if (path === '/api/v1/extensions/packages' && req.method === 'POST') {
         const session = sessionFor(req);
+        if (session) return respond(res, 403, { error: 'extension_mutation_unavailable' });
         const device = session ? null : store.authenticateDevice(bearer(req) ?? '');
         if (!session && !device) return respond(res, 401, { error: 'unauthorized' });
         if (session && !validCsrf(req, session)) return respond(res, 403, { error: 'csrf_required' });
@@ -696,17 +770,13 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       if (extensionPolicy && req.method === 'PUT') {
         const session = admin(req, res, true);
         if (!session) return;
-        const body = await jsonBody(req);
-        if (typeof body.enabled !== 'boolean' || !(body.lockedVersion === null || typeof body.lockedVersion === 'string')) return respond(res, 400, { error: 'invalid_extension_policy' });
-        const policy = extensions.setDevicePolicy({ accountId: session.accountId, deviceId: extensionPolicy[2], name: extensionPolicy[1], enabled: body.enabled, lockedVersion: body.lockedVersion });
-        return policy ? respond(res, 200, policy) : respond(res, 404, { error: 'device_not_found' });
+        return respond(res, 403, { error: 'extension_mutation_unavailable' });
       }
       const extensionWithdraw = /^\/api\/v1\/extensions\/((?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127})\/([^/]+)\/withdraw$/u.exec(path);
       if (extensionWithdraw && req.method === 'POST') {
         const session = admin(req, res, true);
         if (!session) return;
-        return extensions.withdraw(session.accountId, extensionWithdraw[1], extensionWithdraw[2])
-          ? respond(res, 200, { withdrawn: true }) : respond(res, 404, { error: 'extension_not_found' });
+        return respond(res, 403, { error: 'extension_mutation_unavailable' });
       }
       if (req.method === 'GET' && path === '/') {
         const session = sessionFor(req);
@@ -830,6 +900,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (cursor && (Buffer.byteLength(cursor) > SYNC_V2_LIMITS.objectIdBytes || !/^(?:extension|extension-v2)\//u.test(cursor)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) return respond(res, 400, { error: 'invalid_extension_data_query' });
         const page = store.listExtensionDataHeads(session.accountId, { cursor, limit });
         const objects = page.objects.map(item => {
+          if (item.payload.kind === 'deleted') return { ...item, path: item.payload.path, preview: null };
+          if (item.payload.kind === 'file-reference') return { ...item, path: item.payload.path, preview: formatPreview(item.payload.object, { reveal: false }),
+            downloadUrl: `/api/v1/auth/data/file-objects/${item.payload.object.sha256}` };
+          if (item.payload.kind !== 'file') return { ...item, path: item.payload.path, preview: formatPreview(item.payload, { reveal: false }) };
           const bytes = Buffer.from(item.payload.contentBase64, 'base64');
           let content;
           try { content = JSON.parse(bytes.toString('utf8')); } catch { content = bytes.toString('utf8'); }
@@ -1216,6 +1290,9 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       }
 
       if (core && ((path.startsWith('/api/') && !path.startsWith('/api/v1/admin/') && !isSyncApiRoute(path)) || path.startsWith('/ws/'))) {
+        let decodedPath;
+        try { decodedPath = decodeURIComponent(path); } catch { return respond(res, 400, { error: 'invalid_request' }); }
+        if (isExtensionDataMachinePath(path)) return respond(res, 403, { error: 'extension_data_service_required' });
         const session = sessionFor(req);
         if (!session) return respond(res, 401, { error: 'unauthorized' }, { 'x-cortico-auth': 'required' });
         if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method ?? 'GET') && !validCsrf(req, session)) {
@@ -1427,7 +1504,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!body || typeof body !== 'object' || Array.isArray(body)
           || !IDEMPOTENCY_KEY.test(operationId) || body.operationId !== operationId
           || typeof body.objectId !== 'string' || Buffer.byteLength(body.objectId) > SYNC_V2_LIMITS.objectIdBytes
-          || !/^[A-Za-z0-9._/-]+$/u.test(body.objectId) || body.objectId.split('/').some(part => !part || part === '.' || part === '..')
+          || !/^[A-Za-z0-9@~._/-]+$/u.test(body.objectId) || body.objectId.split('/').some(part => !part || part === '.' || part === '..')
           || !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config'].includes(body.objectType)
           || !(body.baseVersion === null || Number.isSafeInteger(body.baseVersion) && body.baseVersion >= 1)
           || typeof body.payloadDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(body.payloadDigest)

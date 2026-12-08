@@ -6,18 +6,18 @@ const { collectPathEvidence } = require('./extension-path-evidence.cjs');
 
 const OMIT = new Set(['.git', 'node_modules', '.cache', 'cache', 'tmp', 'temp', 'logs', 'log', '.pnpm-store']);
 const OMIT_FILE = /(?:^|[._-])(?:lock|cache|log|token|secret|credential|key)(?:[._-]|$)/iu;
-const MAX_SYNC_FILE_BYTES = 700 * 1024;
+const MAX_SYNC_FILE_BYTES = 256 * 1024 * 1024;
 const SECRET = /(?:"?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|private[_-]?key)"?\s*[:=]\s*)(?:"[^"]{4,}"|'[^']{4,}'|[^\s,}]{8,})/iu;
 const sha = value => createHash('sha256').update(value).digest('hex');
 const relativeInside = (root, value) => { const part = relative(root, value); return part === '' ? '.'
   : part && part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part) ? part.split(sep).join('/') : null; };
 const scopeIdFor = (extensionName, rootKind, relativeRoot) => sha(JSON.stringify([extensionName, rootKind, relativeRoot]));
 
-function discoverExtensionData({ inventory, localContext, evidenceByExtension = {}, evidence = null, approvedScopes = [], previousIndex = null }) {
+function discoverExtensionData({ inventory, localContext, evidenceByExtension = {}, evidence = null, approvedScopes = [], externalBindings = [], previousIndex = null }) {
   const approved = new Map(approvedScopes.map(scope => [scope.scopeId, scope]));
   const reports = [];
   for (const extension of inventory.extensions ?? []) {
-    if (extension.source !== 'installed' || !['installed', 'pending-install'].includes(extension.installedState ?? 'installed')) continue;
+    if (!['installed', 'pending-install'].includes(extension.installedState ?? 'installed')) continue;
     const local = localContext.extensions?.[extension.name];
     const manifestPath = local?.packageRoot ? join(local.packageRoot, 'package.json') : null;
     let manifest = {};
@@ -25,6 +25,10 @@ function discoverExtensionData({ inventory, localContext, evidenceByExtension = 
     catch { /* package metadata already supplies the installed extension identity */ }
     const extensionEvidence = evidenceByExtension[extension.name] ?? evidence ?? collectPathEvidence({ extension: { ...extension, packageRoot: local?.packageRoot }, localContext });
     const candidates = [];
+    for (const binding of externalBindings.filter(item => item.extensionName === extension.name)) {
+      candidates.push({ rootKind: 'confirmed-external', relativeRoot: sha(resolve(binding.absoluteRoot)), absoluteRoot: binding.absoluteRoot,
+        evidence: [{ kind: 'directory-selection', reference: 'local' }] });
+    }
     for (const relativeRoot of manifest.coopanion?.sharedData ?? manifest.coopanion?.sharedPaths ?? []) {
       const root = resolve(local?.packageRoot ?? '', relativeRoot);
       if (relativeInside(resolve(local?.packageRoot ?? ''), root) !== null) candidates.push({ rootKind: 'package', relativeRoot, absoluteRoot: root,
@@ -46,7 +50,8 @@ function discoverExtensionData({ inventory, localContext, evidenceByExtension = 
       const scopeProof = sha(JSON.stringify([extension.name, extension.version, candidate.rootKind, candidate.relativeRoot, candidate.evidence]));
       const scope = { protocolVersion: 2, scopeId, extensionName: extension.name, extensionVersion: extension.version,
         rootKind: candidate.rootKind, relativeRoot: candidate.relativeRoot, absoluteRoot,
-        evidence: candidate.evidence, scopeProof, state: 'candidate', reason: null, scanComplete: true, files: [] };
+        evidence: candidate.evidence, scopeProof, state: 'candidate', reason: extensionEvidence.complete === false ? 'source_incomplete' : null,
+        scanComplete: extensionEvidence.complete !== false, files: [] };
       if (counts.get(absoluteRoot) > 1 || candidate.shared) scope.reason = 'shared_root';
       let rootStat;
       try {
@@ -71,7 +76,9 @@ function discoverExtensionData({ inventory, localContext, evidenceByExtension = 
           }
           let content;
           try { content = readFileSync(full); } catch { scope.scanComplete = false; scope.reason = 'file_unreadable'; continue; }
-          const after = lstatSync(full);
+          let after;
+          try { after = lstatSync(full); if (after.isSymbolicLink() || relativeInside(absoluteRoot, realpathSync(full)) === null) throw new Error(); }
+          catch { scope.scanComplete = false; scope.reason = 'entry_unavailable'; continue; }
           if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || content.length !== stat.size) {
             scope.scanComplete = false; scope.reason = 'file_changed'; continue;
           }

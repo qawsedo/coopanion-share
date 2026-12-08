@@ -62,7 +62,11 @@ describe('server extension repository', () => {
     const { baseUrl, cookie, csrfToken, device } = await setup();
     const bytes = archive();
     const digest = createHash('sha256').update(bytes).digest('hex');
-    const headers = { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '1.0.0', 'x-extension-source': 'market', 'idempotency-key': 'extension-publish-1' };
+    const headers = { authorization: `Bearer ${device.token}`, 'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '1.0.0', 'x-extension-source': 'market', 'idempotency-key': 'extension-publish-1' };
+    const browserPublish = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken,
+      'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '1.0.0',
+      'x-extension-source': 'market', 'idempotency-key': 'extension-browser-publish' }, body: bytes });
+    expect(browserPublish.status).toBe(403);
     const published = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers, body: bytes });
     expect(published.status).toBe(201);
     expect(await published.json()).toMatchObject({ package: { name: 'fixture-tools', version: '1.0.0', sha256: digest, bytes: bytes.length, source: 'market' } });
@@ -78,17 +82,18 @@ describe('server extension repository', () => {
     expect((await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/1.0.0`)).status).toBe(401);
   });
 
-  it('supports device policies and logical withdrawal without deleting immutable bytes', async () => {
+  it('rejects browser policy changes and withdrawal while retaining the package', async () => {
     const { baseUrl, cookie, csrfToken, device } = await setup();
     const bytes = archive('fixture-tools', '2.0.0');
-    const published = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '2.0.0', 'x-extension-source': 'upload', 'idempotency-key': 'extension-publish-2' }, body: bytes });
+    const published = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '2.0.0', 'x-extension-source': 'upload', 'idempotency-key': 'extension-publish-2' }, body: bytes });
     expect(published.status).toBe(201);
     const policy = await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/devices/${device.device.id}`, { method: 'PUT', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false, lockedVersion: '2.0.0' }) });
-    expect(policy.status).toBe(200);
-    expect(await policy.json()).toMatchObject({ enabled: false, lockedVersion: '2.0.0' });
+    expect(policy.status).toBe(403);
     const withdrawn = await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/2.0.0/withdraw`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
-    expect(withdrawn.status).toBe(200);
-    expect((await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/2.0.0`, { headers: { authorization: `Bearer ${device.token}` } })).status).toBe(404);
+    expect(withdrawn.status).toBe(403);
+    const withdrawnByDevice = await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/2.0.0/withdraw`, { method: 'POST', headers: { authorization: `Bearer ${device.token}` } });
+    expect(withdrawnByDevice.status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/v1/extensions/fixture-tools/2.0.0`, { headers: { authorization: `Bearer ${device.token}` } })).status).toBe(200);
   });
 
   it('aggregates device installation reports by extension and removes only the reporting device', async () => {
@@ -98,7 +103,7 @@ describe('server extension repository', () => {
     const digest1 = createHash('sha256').update(bytes1).digest('hex');
     const digest2 = createHash('sha256').update(bytes2).digest('hex');
     for (const [version, bytes, key] of [['1.0.0', bytes1, 'inventory-publish-1'], ['2.0.0', bytes2, 'inventory-publish-2']] as const) {
-      const response = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken,
+      const response = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { authorization: `Bearer ${first.token}`,
         'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': version, 'x-extension-source': 'import', 'idempotency-key': key }, body: bytes });
       expect(response.status).toBe(201);
     }
@@ -178,10 +183,10 @@ describe('server extension repository', () => {
     const { baseUrl, cookie, csrfToken, device } = await setup();
     const bytes = archive('fixture-tools', '3.0.0', ['data']);
     const newerBytes = archive('fixture-tools', '4.0.0', ['preferences']);
-    const published = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken,
+    const published = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`,
       'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '3.0.0', 'x-extension-source': 'import', 'idempotency-key': 'extension-publish-3' }, body: bytes });
     expect(published.status).toBe(201);
-    const newer = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken,
+    const newer = await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`,
       'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '4.0.0', 'x-extension-source': 'import', 'idempotency-key': 'extension-publish-4' }, body: newerBytes });
     expect(newer.status).toBe(201);
     const archiveDigest = createHash('sha256').update(bytes).digest('hex');
@@ -213,7 +218,7 @@ describe('server extension repository', () => {
   it('accepts discovered data scopes only after the desktop grants the installed package scope', async () => {
     const { baseUrl, cookie, csrfToken, device } = await setup();
     const bytes = archive('fixture-tools', '1.0.0');
-    await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken,
+    await fetch(`${baseUrl}/api/v1/extensions/packages`, { method: 'POST', headers: { authorization: `Bearer ${device.token}`,
       'content-type': 'application/zip', 'x-extension-name': 'fixture-tools', 'x-extension-version': '1.0.0', 'x-extension-source': 'import', 'idempotency-key': 'scope-package' }, body: bytes });
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     await fetch(`${baseUrl}/api/v1/extensions/installations`, { method: 'PUT', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json' },

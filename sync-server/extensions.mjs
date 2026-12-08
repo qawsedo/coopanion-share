@@ -241,11 +241,12 @@ export class ExtensionRepository {
       JOIN devices d ON d.id=e.device_id AND d.account_id=e.account_id
       WHERE e.account_id=? AND e.device_id=? AND e.name=? AND d.revoked_at IS NULL
         AND json_extract(e.entry, '$.installedState')='installed'`).get(accountId, deviceId, name);
-    const installedVersion = inventory?.version ?? installed?.version;
+    const authoritative = this.db.prepare('SELECT 1 FROM extension_inventory_devices WHERE account_id=? AND device_id=?').get(accountId, deviceId);
+    const installedVersion = authoritative ? inventory?.version : installed?.version;
     if (scopeMatch) return classifyExtensionPath(`${name}/${path}`) === 'shared' && !!installedVersion
       && this.db.prepare(`SELECT 1 FROM extension_data_scope_grants WHERE account_id=? AND device_id=? AND name=? AND scope_id=?
         AND extension_version=?`).get(accountId, deviceId, name, scopeMatch[1], installedVersion) !== undefined;
-    if (!installed) return false;
+    if (!installed || authoritative && inventory?.version !== installed.version) return false;
     const row = this.db.prepare(`SELECT shared_data AS sharedData FROM extension_versions
       WHERE account_id = ? AND name = ? AND version = ? AND sha256 = ? AND withdrawn_at IS NULL`)
       .get(accountId, name, installed.version, installed.sha256);
@@ -268,7 +269,8 @@ export class ExtensionRepository {
         JOIN extension_inventory_devices v ON v.account_id=e.account_id AND v.device_id=e.device_id
         WHERE e.account_id=? AND e.device_id=? AND e.name=? AND json_extract(e.entry, '$.installedState')='installed'`).get(accountId, deviceId, scope.name);
       const installed = this.installedVersion(accountId, deviceId, scope.name);
-      if ((inventory?.version ?? installed?.version) !== scope.version) return { kind: 'package-not-installed' };
+      const authoritative = this.db.prepare('SELECT 1 FROM extension_inventory_devices WHERE account_id=? AND device_id=?').get(accountId, deviceId);
+      if ((authoritative ? inventory?.version : installed?.version) !== scope.version) return { kind: 'package-not-installed' };
     }
     this.db.exec('BEGIN IMMEDIATE');
     try {

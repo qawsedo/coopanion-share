@@ -326,6 +326,8 @@ const { createExtensionSync } = require('./sync/extension-sync.cjs');
 const { createSyncClient } = require('./sync/client.cjs');
 const { createExtensionInventory, createInventoryCollector } = require('./sync/extension-inventory.cjs');
 const { createExtensionDiscoveryService } = require('./sync/extension-discovery-service.cjs');
+const extensionDataToken = randomUUID() + randomUUID();
+core.opts.env.COOPANION_EXTENSION_DATA_TOKEN = extensionDataToken;
 const extensionInventory = createExtensionInventory({ filePath: join(DATA, 'sync-local', 'inventory.bin'), safeStorage });
 const inventoryCollector = createInventoryCollector({ inventory: extensionInventory, extensionsDir: join(DATA, 'extensions') });
 const extensionDiscovery = createExtensionDiscoveryService({ filePath: join(DATA, 'sync-local', 'extension-scopes.bin'), safeStorage,
@@ -345,6 +347,7 @@ const syncDeviceStore = createDeviceStore({ filePath: join(DATA, 'sync-local', '
 const syncFetch = (url, options) => net.fetch(url, options);
 const syncManager = createDesktopSyncManager({
   dataDir: DATA,
+  safeStorage,
   store: syncDeviceStore,
   changeQueue,
   fetcher: syncFetch,
@@ -403,15 +406,29 @@ const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent
     return { generation: receipt.generation };
   },
 });
+const localScopes = { read: () => ({ scopes: extensionDiscovery.scopes() }) };
+const syncFileTransfer = { capture: input => syncManager.captureFile(input), pending: () => syncManager.pendingFiles(),
+  upload: input => syncManager.uploadFile(input), download: input => syncManager.downloadFile(input) };
+const { createCoreExtensionAdapters } = require('./sync/extension-core.cjs');
+const coreExtensionAdapters = createCoreExtensionAdapters({ coreOrigin: () => coreOrigin(), serviceToken: extensionDataToken,
+  scopeStore: localScopes, stateStore: createDeviceStore({ filePath: join(DATA, 'sync-local', 'resource-groups.bin'), safeStorage }),
+  fileTransfer: syncFileTransfer, stagingDir: join(DATA, 'sync-local', 'resource-captures'), fetcher: syncFetch });
+const { createExtensionApply } = require('./sync/extension-apply.cjs');
+const extensionApply = createExtensionApply({ scopeStore: localScopes,
+  pendingStore: createDeviceStore({ filePath: join(DATA, 'sync-local', 'extension-applies.bin'), safeStorage }),
+  fileTransfer: syncFileTransfer, adapters: { 'meme-manager/packs': coreExtensionAdapters },
+  onReceipt: receipt => clientForConnection().reportExtensionApply({ objectId: receipt.objectId, version: receipt.version, status: receipt.status, reason: receipt.reason }),
+});
+const source = syncSource();
 const syncCoordinator = createSyncCoordinator({
-  source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions'),
-    extensionScopes: () => extensionDiscovery.scopes() }),
+  source,
   state: createSyncSourceState({ filePath: join(DATA, 'sync-local', 'sources.bin'), safeStorage }),
   queue: changeQueue,
   manager: syncManager,
 });
 const syncRunner = createSyncRunner({
   syncOnce: ({ trigger }) => runSyncOperation(async () => {
+    if (syncPlans.hasReservation()) return { busy: true, queued: 0, uploaded: 0, applied: 0 };
     const connection = syncDeviceStore.read();
     if (!connection || !syncManager.status().connected || syncManager.status().needsRestore) return syncCoordinator.syncOnce();
     inventoryCollector.refresh();
@@ -471,6 +488,28 @@ async function recordSnapshotHistory(kind, result) {
 core.on('ready', () => { void syncRunner.coreReady(); });
 app.on('before-quit', () => syncRunner.stop());
 const runSyncOperation = createSyncOperationQueue();
+const { createSyncPlanManager } = require('./sync/plan.cjs');
+const clientForConnection = () => {
+  const connection = syncDeviceStore.read();
+  if (!connection) throw new Error('sync_device_not_connected');
+  return createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch });
+};
+function batchContext() {
+  const connection = syncDeviceStore.read();
+  if (!connection) throw new Error('sync_device_not_connected');
+  const namespace = createHash('sha256').update(`${connection.serverUrl}:${connection.deviceId}`).digest('hex');
+  return { journal: createBatchJournal({ directory: join(DATA, 'sync-local', 'batches', namespace), safeStorage }), client: clientForConnection() };
+}
+const syncPlans = createSyncPlanManager({ stateFile: join(DATA, 'sync-local', 'plan.bin'), safeStorage,
+  source, coordinator: syncCoordinator, desktopManager: syncManager, runOperation: runSyncOperation, client: clientForConnection,
+  executeIncremental: input => runBatchSession({ ...batchContext(), trigger: 'manual', syncOnce: ({ onItem }) => syncCoordinator.executePrepared({ ...input, onItem }) }),
+});
+function syncSource() {
+  return createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions'),
+    fileTransfer: syncFileTransfer, extensionApply, extensionAdapters: coreExtensionAdapters,
+    stagingDir: join(DATA, 'sync-local', 'file-captures'), extensionScopes: () => extensionDiscovery.scopes() });
+}
+function requireNoSyncPlan() { if (syncPlans.hasReservation()) throw new Error('sync_plan_active'); }
 
 let settings = null;
 /** True while a same-port Core restart reload should leave unsaved edits intact. */
@@ -963,6 +1002,32 @@ ipcMain.handle('settings:sync:status', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
   return syncManager.status();
 });
+ipcMain.handle('settings:sync:prepare', (event, input) => {
+  if (!isSettingsFrame(event) || !input || typeof input !== 'object') throw new Error('sync_ipc_denied');
+  return syncPlans.prepare(input);
+});
+ipcMain.handle('settings:sync:execute', async (event, input) => {
+  if (!isSettingsFrame(event) || !input || typeof input.planId !== 'string') throw new Error('sync_ipc_denied');
+  const result = await syncPlans.execute(input);
+  if (result.restartRequired && core.state === 'running') await core.restart();
+  return result;
+});
+ipcMain.handle('settings:sync:cancel-plan', (event, input) => {
+  if (!isSettingsFrame(event) || !input || typeof input.planId !== 'string') throw new Error('sync_ipc_denied');
+  return syncPlans.cancel(input);
+});
+ipcMain.handle('settings:sync:batch-items', (event, input) => {
+  if (!isSettingsFrame(event) || !input || typeof input.batchId !== 'string') throw new Error('sync_ipc_denied');
+  return clientForConnection().listBatchItems(input);
+});
+ipcMain.handle('settings:sync:retry-batch-items', (event, input) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  requireNoSyncPlan();
+  const { journal, client } = batchContext();
+  const { createSyncRetryManager } = require('./sync/batch-retry.cjs');
+  return createSyncRetryManager({ journal, client, coordinator: syncCoordinator, runOperation: runSyncOperation,
+    runBatch: options => runBatchSession({ journal, client, trigger: 'manual', ...options }) }).retry(input);
+});
 ipcMain.handle('settings:sync:extension-data', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
   const current = extensionInventory.current();
@@ -972,6 +1037,13 @@ ipcMain.handle('settings:sync:extension-data', (event) => {
 ipcMain.handle('settings:sync:extension-data:approve', (event, input) => {
   if (!isSettingsFrame(event) || !input || typeof input.scopeId !== 'string' || typeof input.scanDigest !== 'string') throw new Error('sync_ipc_denied');
   return extensionDiscovery.approve(input);
+});
+ipcMain.handle('settings:sync:extension-data:choose-directory', async (event, extensionName) => {
+  if (!isSettingsFrame(event) || typeof extensionName !== 'string'
+    || !extensionInventory.current()?.extensions.some(item => item.name === extensionName)) throw new Error('sync_ipc_denied');
+  const choice = await dialog.showOpenDialog(settings, { properties: ['openDirectory'] });
+  if (choice.canceled || !choice.filePaths[0]) return null;
+  return extensionDiscovery.bindExternal({ extensionName, absoluteRoot: choice.filePaths[0] });
 });
 ipcMain.handle('settings:sync:history', (event, filters) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
@@ -1000,6 +1072,7 @@ ipcMain.handle('settings:sync:history-download', async (event, reference) => {
 });
 ipcMain.handle('settings:sync:connect', (event, input) => {
   if (!isSettingsFrame(event) || !input || typeof input !== 'object' || Array.isArray(input)) throw new Error('sync_ipc_denied');
+  requireNoSyncPlan();
   return (async () => {
     const connected = await runSyncOperation(() => syncManager.connect(input));
     await syncRunner.connected();
@@ -1028,6 +1101,7 @@ ipcMain.handle('settings:sync:check-remote', (event) => {
 });
 ipcMain.handle('settings:sync:publish', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  requireNoSyncPlan();
   return runSyncOperation(async () => {
     const result = await syncManager.publish();
     await recordSnapshotHistory('snapshot-publish', result);
@@ -1036,6 +1110,7 @@ ipcMain.handle('settings:sync:publish', (event) => {
 });
 ipcMain.handle('settings:sync:restore', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  requireNoSyncPlan();
   return runSyncOperation(async () => {
     const result = await syncManager.restore();
     await recordSnapshotHistory('snapshot-restore', result);
@@ -1044,6 +1119,7 @@ ipcMain.handle('settings:sync:restore', (event) => {
 });
 ipcMain.handle('settings:sync:disconnect', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  requireNoSyncPlan();
   return runSyncOperation(() => syncManager.disconnect());
 });
 ipcMain.handle('settings:sync:publish-extension', (event, name) => {

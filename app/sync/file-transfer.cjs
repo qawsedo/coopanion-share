@@ -38,9 +38,9 @@ function createFileTransfer({ client, spoolDir, safeStorage }) {
     if (existsSync(join(directory, 'state.bin'))) return { id, directory, metadata: readMeta(directory) };
     mkdirSync(spoolDir, { recursive: true, mode: 0o700 });
     const staging = join(spoolDir, `.${id}-${randomUUID()}`); mkdirSync(staging, { mode: 0o700 });
-    const frozen = join(staging, '.capture'); let source;
+    const frozen = input.frozen ?? join(staging, '.capture'); let source;
     try {
-      const captured = await captureFile({ file: input.file, destination: frozen, mode: input.mode, writersStopped: input.writersStopped });
+      const captured = input.captured ?? await captureFile({ file: input.file, destination: frozen, mode: input.mode, writersStopped: input.writersStopped });
       if (captured.sha256 !== input.sha256 || captured.bytes !== input.bytes) throw fail('source_changed');
       const key = randomBytes(32), chunks = []; source = await open(frozen, 'r');
       for (let index = 0, position = 0; position < input.bytes; index++) {
@@ -55,20 +55,38 @@ function createFileTransfer({ client, spoolDir, safeStorage }) {
       }
       await source.close(); source = null; await unlink(frozen);
       const metadata = { version: 1, scopeId: input.scopeId, sha256: input.sha256, bytes: input.bytes,
-        format: captured.format, key: key.toString('base64'), chunks, complete: false };
+        format: captured.format, ...(input.record ? { record: input.record } : {}), key: key.toString('base64'), chunks, complete: false };
       writeMeta(staging, metadata); renameSync(staging, directory);
       return { id, directory, metadata };
     } catch (error) { await source?.close(); rmSync(staging, { recursive: true, force: true }); throw error; }
   }
   return Object.freeze({
+    async capture(input) {
+      encryption(); mkdirSync(spoolDir, { recursive: true, mode: 0o700 });
+      const frozen = join(spoolDir, `.capture-${randomUUID()}`);
+      try {
+        let captured;
+        if (input.contentBase64 !== undefined) {
+          if (typeof input.contentBase64 !== 'string') throw fail('invalid_file_object');
+          const bytes = Buffer.from(input.contentBase64, 'base64');
+          if (bytes.toString('base64') !== input.contentBase64 || bytes.length > SYNC_V2_LIMITS.maxFileBytes) throw fail('invalid_file_object');
+          writeFileSync(frozen, bytes, { mode: 0o600, flag: 'wx' });
+          captured = { sha256: sha(bytes), bytes: bytes.length, format: bytes.subarray(0, 16).equals(Buffer.from('SQLite format 3\0')) ? 'sqlite' : 'file' };
+        } else captured = await captureFile({ file: input.file, destination: frozen, mode: input.mode, writersStopped: input.writersStopped });
+        if (input.expectedSha256 && captured.format !== 'sqlite' && input.expectedSha256 !== captured.sha256) throw fail('source_changed');
+        const { metadata } = await freeze({ ...input, ...captured, record: input.objectId ? { objectId: input.objectId, objectType: input.objectType, path: input.path } : undefined, captured, frozen });
+        return { sha256: metadata.sha256, bytes: metadata.bytes, format: metadata.format };
+      } finally { await unlink(frozen).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+    },
     pending() {
       if (!existsSync(spoolDir)) return [];
       return readdirSync(spoolDir).filter(name => /^[a-f0-9]{64}$/u.test(name)).map(name => readMeta(join(spoolDir, name)))
-        .filter(item => !item.complete).map(({ scopeId, sha256, bytes }) => ({ scopeId, sha256, bytes }));
+        .filter(item => !item.complete).map(({ scopeId, sha256, bytes, record }) => ({ scopeId, sha256, bytes, ...(record ? { record } : {}) }));
     },
     async upload(input) {
       const { id, directory, metadata } = await freeze(input);
       const upload = await client.beginFileUpload({ scopeId: metadata.scopeId, sha256: metadata.sha256, bytes: metadata.bytes });
+      if (upload.complete && (upload.sha256 !== metadata.sha256 || upload.bytes !== metadata.bytes)) throw fail('file_digest_mismatch');
       if (!upload.complete) {
         const status = await client.fileUploadStatus({ uploadId: upload.uploadId });
         const received = new Set(status.receivedChunks), key = Buffer.from(metadata.key, 'base64');

@@ -1,4 +1,4 @@
-<!-- Owner: src/definition.ts (WorldDefinition), src/world.ts, src/ENV_PROMPT.md, src/ENV_PROMPT.en.md, src/webui/client.ts, src/meme-install.ts -->
+<!-- Owner: src/definition.ts (WorldDefinition), src/world.ts, src/ENV_PROMPT.md, src/ENV_PROMPT.en.md, src/webui/client.ts, src/meme-install.ts, src/sync-data.ts -->
 
 # 表情包管理器
 
@@ -23,3 +23,5 @@ Coopanion 内置表情包管理器，默认关闭。在设置中启用表情包�
 资源包保存在运行 Core 的主机上，路径为 `dataDir/meme-manager/packs/`。已安装的资源包可离线使用。扩展代码使用 MIT 许可；每个图片资源包各自声明许可，并显示在市场和已安装列表中。
 
 市场显示资源包说明、维护者、GitHub 来源和声明许可；图库显示所选资源包的来源与声明许可。
+
+批准扩展数据同步后，每个资源包连同清单、来源和图片作为一个版本传输。所有文件校验完成后才会替换已安装资源包；Core 随后刷新分类列表。
