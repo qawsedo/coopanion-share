@@ -138,6 +138,7 @@ export const S: Partial<typeof en> = {
   rememberLabel: 'Position',
   soundLabel: 'Sons',
   groupOther: 'Autres',
+  proactiveChat: 'Conversation spontanée',
   overlayLabel: 'Overlay OBS',
   overlay: "Exporter l'overlay OBS",
   overlayHint: 'Dans OBS, ajoutez une source « Navigateur » avec cette adresse et la résolution de votre écran comme largeur et hauteur.',

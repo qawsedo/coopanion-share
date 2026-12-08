@@ -138,6 +138,7 @@ export const S: Partial<typeof en> = {
   rememberLabel: 'Положение',
   soundLabel: 'Звуки',
   groupOther: 'Прочее',
+  proactiveChat: 'Инициативный чат',
   overlayLabel: 'Оверлей для OBS',
   overlay: 'Выводить оверлей для OBS',
   overlayHint: 'В OBS добавьте источник «Браузер» с этим адресом, а ширину и высоту укажите по разрешению экрана.',

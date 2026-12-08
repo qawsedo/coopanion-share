@@ -82,7 +82,7 @@ async function mount(loaded = true) {
   const root = document.createElement('div');
   document.body.append(root);
   const ui = createConsoleUi({ doc: document, overlayHost: document.body, signal: life.signal, memo: { get: (_, fallback) => fallback, set() {} } });
-  await petPage.mount({ root, ui, signal: life.signal, lifecycle: life, capabilities: {}, router: { navigate() {} }, onError(err) { throw err; } });
+  await petPage.mount({ root, ui, signal: life.signal, lifecycle: life, capabilities: {}, router: { navigate() {} }, mountPanel: async () => ({ dispose() {} }), onError(err) { throw err; } });
   const label = [...root.querySelectorAll('label')].find((el) => el.textContent === S.enabled);
   const enabled = label.querySelector('input');
   const control = [...root.querySelectorAll('label')].find((el) => el.textContent === S.control).querySelector('input');

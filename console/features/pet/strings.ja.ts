@@ -138,6 +138,7 @@ export const S: Partial<typeof en> = {
   rememberLabel: '位置',
   soundLabel: 'サウンド',
   groupOther: 'その他',
+  proactiveChat: '自発チャット',
   overlayLabel: 'OBS オーバーレイ',
   overlay: 'OBS オーバーレイを出力',
   overlayHint: 'OBS で「ブラウザ」ソースを追加し、この URL を入力して、幅と高さを画面の解像度にします。',
