@@ -72,7 +72,7 @@ const WORKSPACE = ['cortico-world-desktop-pet', 'cortico-provider-coo', 'cortico
  * (app/updater.cjs, not in the portable build) or for Steam steamworks.js (app/steam.cjs), and the workspace packages' own.
  */
 const DEPS: Record<string, string> = {
-  express: '^4.22.3', fflate: '0.8.3', ws: '^8.21.3', undici: '7.29.1', tsx: '^4.23.15', pnpm: '11.28.6',
+  '@babel/parser': '7.28.5', express: '^4.22.3', fflate: '0.8.3', ws: '^8.21.3', undici: '7.29.1', tsx: '^4.23.15', pnpm: '11.28.6',
   ...STEAM ? { 'steamworks.js': '0.4.0' } : PORTABLE ? {} : { 'electron-updater': '^6.8.9' },
 };
 for (const name of WORKSPACE) {
@@ -197,6 +197,10 @@ const packed = process.platform === 'darwin'
 const missing = NATIVE.filter((name) => !existsSync(join(packed, 'node_modules', name, 'package.json')));
 if (missing.length > 0) {
   console.error(`打包出的应用缺少 ${process.platform}-${ARCH} 的原生包:${missing.join('、')}(${relative(ROOT, packed)})`);
+  process.exit(1);
+}
+if (!existsSync(join(packed, 'node_modules', '@babel', 'parser', 'package.json'))) {
+  console.error(`打包出的应用缺少扩展源码静态解析器(@babel/parser):${relative(ROOT, packed)}`);
   process.exit(1);
 }
 console.log(`native packages in ${relative(ROOT, packed)}: ${NATIVE.join(', ')}`);

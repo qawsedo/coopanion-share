@@ -16,6 +16,17 @@
   ];
   const raw = navigator.language;
   const locale = /^zh-(TW|HK|MO)/iu.test(raw) ? 'zh-Hant' : /^zh/iu.test(raw) ? 'zh' : /^ja/iu.test(raw) ? 'ja' : /^ko/iu.test(raw) ? 'ko' : /^fr/iu.test(raw) ? 'fr' : /^de/iu.test(raw) ? 'de' : /^es/iu.test(raw) ? 'es-419' : /^pt/iu.test(raw) ? 'pt-BR' : /^it/iu.test(raw) ? 'it' : /^ru/iu.test(raw) ? 'ru' : 'en';
+  const extensionPageTitle = { zh: '已安装扩展', en: 'Installed extensions', 'zh-Hant': '已安裝擴充功能', ja: 'インストール済み拡張機能', ko: '설치된 확장', fr: 'Extensions installées', de: 'Installierte Erweiterungen', 'es-419': 'Extensiones instaladas', 'pt-BR': 'Extensões instaladas', it: 'Estensioni installate', ru: 'Установленные расширения' };
+  const extensionPageCopy = {
+    zh: ['设备', '版本', '类型', '状态', '尚未同步已安装扩展清单'], en: ['Device', 'Version', 'Kind', 'State', 'No installed extension inventory has synced'],
+    'zh-Hant': ['裝置', '版本', '類型', '狀態', '尚未同步已安裝擴充清單'], ja: ['デバイス', 'バージョン', '種類', '状態', 'インストール済み拡張機能はまだ同期されていません'],
+    ko: ['기기', '버전', '종류', '상태', '설치된 확장 목록이 아직 동기화되지 않았습니다'], fr: ['Appareil', 'Version', 'Type', 'État', 'Aucun inventaire synchronisé'],
+    de: ['Gerät', 'Version', 'Typ', 'Status', 'Noch kein Erweiterungsverzeichnis synchronisiert'], 'es-419': ['Dispositivo', 'Versión', 'Tipo', 'Estado', 'Aún no se sincronizó el inventario'],
+    'pt-BR': ['Dispositivo', 'Versão', 'Tipo', 'Status', 'O inventário ainda não foi sincronizado'], it: ['Dispositivo', 'Versione', 'Tipo', 'Stato', 'Inventario non ancora sincronizzato'],
+    ru: ['Устройство', 'Версия', 'Тип', 'Состояние', 'Список расширений ещё не синхронизирован'],
+  };
+  const extensionNameLabel = { zh: '扩展', en: 'Extension', 'zh-Hant': '擴充功能', ja: '拡張機能', ko: '확장', fr: 'Extension', de: 'Erweiterung', 'es-419': 'Extensión', 'pt-BR': 'Extensão', it: 'Estensione', ru: 'Расширение' };
+  const extensionDataTitle = { zh: '共享扩展数据', en: 'Shared extension data', 'zh-Hant': '共享擴充資料', ja: '共有拡張データ', ko: '공유 확장 데이터', fr: 'Données d’extension partagées', de: 'Geteilte Erweiterungsdaten', 'es-419': 'Datos compartidos de extensiones', 'pt-BR': 'Dados compartilhados de extensões', it: 'Dati condivisi delle estensioni', ru: 'Общие данные расширений' };
   const values = copy.find(([id]) => id === locale)[1];
   const S = Object.fromEntries(keys.map((key, index) => [key, values[index]]));
   const dataLabels = {
@@ -116,7 +127,7 @@
   async function dashboard() {
     app.replaceChildren(); const shell = el('div', 'shell'); const rail = el('aside', 'rail'); const brand = el('div', 'brand'); brand.append(el('span', 'brand-mark', 'C'), el('span', '', 'Coopanion'));
     const nav = el('nav', 'nav'); nav.setAttribute('aria-label', S.overview); nav.append(el('div', 'nav-label', S.summary));
-    const navItems = [[S.overview, 'overview'], [S.devices, 'devices'], [S.versions, 'versions'], [C.title, 'conflicts'], [S.data, 'data']]; let selected = 'overview';
+    const navItems = [[S.overview, 'overview'], [S.devices, 'devices'], [S.versions, 'versions'], [extensionPageTitle[locale], 'extensions'], [C.title, 'conflicts'], [S.data, 'data']]; let selected = 'overview';
     for (const [item, view] of navItems) { const b = el('button', '', item); b.type = 'button'; b.dataset.view = view; if (view === selected) b.setAttribute('aria-current', 'page'); b.addEventListener('click', () => { selected = view; for (const button of nav.querySelectorAll('button')) { if (button.dataset.view === selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); } void load(); }); nav.append(b); }
     rail.append(brand, nav, el('div', 'rail-footer', S.secure)); const main = el('main', 'main'); const top = el('header', 'topbar'); top.append(el('strong', '', S.overview)); const actions = el('div', 'top-actions');
     const refresh = el('button', 'button', S.refresh); refresh.type = 'button'; const logout = el('button', 'button', S.logout); logout.type = 'button'; actions.append(refresh, logout); top.append(actions);
@@ -234,12 +245,38 @@
       await Promise.all([loadRevisions(), loadHistory()]);
       content.append(page);
     };
+    const loadInstalledExtensions = async () => {
+      const copy = extensionPageCopy[locale];
+      const response = await api('/extensions/inventory');
+      const section = el('section', 'section'); section.append(el('h2', '', extensionPageTitle[locale]));
+      if (!response.extensions.length) section.append(el('p', 'empty', copy[4]));
+      else {
+        const rows = response.extensions.map(item => [item.name, item.version ?? '—', item.kind ?? '—', item.deviceName, item.installedState]);
+        section.append(table([extensionNameLabel[locale], copy[1], copy[2], copy[0], copy[3]], rows, copy[4]));
+      }
+      content.append(section);
+      const dataSection = el('section', 'section'); dataSection.append(el('h2', '', extensionDataTitle[locale])); content.append(dataSection);
+      const loadSharedData = async (cursor = null) => {
+        const query = new URLSearchParams({ limit: '10' }); if (cursor) query.set('cursor', cursor);
+        const shared = await api(`/extensions/data?${query}`);
+        if (!shared.objects.length && !cursor) dataSection.append(el('p', 'empty', copy[4]));
+        for (const item of shared.objects) {
+          const article = el('article', 'data-event');
+          article.append(el('h3', '', `${item.objectId} · ${item.deviceName} · v${item.version}`));
+          const pre = el('pre', 'data-preview'); pre.textContent = typeof item.preview.content === 'string' ? item.preview.content : JSON.stringify(item.preview.content, null, 2);
+          article.append(pre); dataSection.append(article);
+        }
+        if (shared.cursor) { const next = el('button', 'button', D.next); next.type = 'button'; next.addEventListener('click', () => { next.remove(); void loadSharedData(shared.cursor); }); dataSection.append(next); }
+      };
+      await loadSharedData();
+    };
     const load = async () => {
-      const label = selected === 'devices' ? S.devices : selected === 'versions' ? S.versions : selected === 'conflicts' ? C.title : selected === 'data' ? S.data : S.overview;
+      const label = selected === 'devices' ? S.devices : selected === 'versions' ? S.versions : selected === 'extensions' ? extensionPageTitle[locale] : selected === 'conflicts' ? C.title : selected === 'data' ? S.data : S.overview;
       top.querySelector('strong').textContent = label;
       content.replaceChildren(); const head = el('div', 'page-head'); const title = el('div'); title.append(el('h1', '', label), el('p', 'subhead', S.summary)); head.append(title); content.append(head, status);
       try {
         if (selected === 'data') { await loadDataBrowser(); return; }
+        if (selected === 'extensions') { await loadInstalledExtensions(); return; }
         const [devicesData, snapshotsData, conflictsData, changeConflictsData] = await Promise.all([api('/devices'), api('/snapshots'), api('/conflicts'), api('/change-conflicts')]);
         const deviceRows = devicesData.devices.map(device => {
           const action = el('button', 'button button-danger', S.revoke); action.type = 'button'; action.disabled = !!device.revokedAt;

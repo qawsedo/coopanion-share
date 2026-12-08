@@ -1,4 +1,4 @@
-<!-- Owner: package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, core/seed.ts, packages/cortico-world-meme-manager/src/world.ts, packages/cortico-world-meme-manager/src/ENV_PROMPT.md, packages/cortico-world-desktop-pet/src/tools.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js, packages/cortico-world-desktop-pet/web/kit/body.js -->
+<!-- Owner: app/sync/protocol.cjs, app/sync/batch-journal.cjs, app/sync/batch-session.cjs, app/sync/history-migration.cjs, package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, core/seed.ts, packages/cortico-world-meme-manager/src/world.ts, packages/cortico-world-meme-manager/src/ENV_PROMPT.md, packages/cortico-world-desktop-pet/src/tools.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js, packages/cortico-world-desktop-pet/web/kit/body.js -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -292,11 +292,13 @@ node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D
 
 ### 个人同步服务器
 
-[`sync-server/`](sync-server/README_zh.md) 中的 Docker 服务用于保存加密快照、共享变更日志和不可变扩展包。桌面端连接后会自动同步 Memory、对话记录、白名单共享配置和扩展声明的共享数据；扩展是否启用仍由每台电脑本地决定。网页端提供设备、扩展、服务器备份和远程请求管理。服务器备份包含同步数据库、对象、Core 数据、共享扩展和下载目录。每日加密备份默认在 Asia/Shanghai 03:00 执行并保留 30 天，也可上传到兼容 S3 的对象存储。迁移服务器需在目标端离线恢复，并使用相同的加密密钥和环境配置。服务器会记录远程操作请求和授权；桌面实际执行仍需接入 Cortico CUA 接口。
+[`sync-server/`](sync-server/README_zh.md) 中的 Docker 服务用于保存加密快照、共享变更日志和不可变扩展包。桌面端连接后会自动同步 Memory、对话记录、白名单共享配置和扩展数据。扩展同步页展示静态扫描发现的数据目录，只有桌面端逐项批准且扫描完整的目录才会同步；疑似凭据或超出单文件限制的目录会被拦截。网页端「已安装扩展」页只读显示设备清单，「共享扩展数据」页可查看已同步内容，其他已配对桌面端可应用这些数据。网页端不提供扩展安装或卸载，扩展是否启用仍由每台电脑本地决定。服务器备份包含同步数据库、对象、Core 数据、共享扩展和下载目录。每日加密备份默认在 Asia/Shanghai 03:00 执行并保留 30 天，也可上传到兼容 S3 的对象存储。迁移服务器需在目标端离线恢复，并使用相同的加密密钥和环境配置。服务器会记录远程操作请求和授权；桌面实际执行仍需接入 Cortico CUA 接口。
 
 账户网页和桌面设置页会显示可搜索、分页的同步历史、对象状态、传输数量、错误码和内容预览。等待连接或首次恢复快照时不生成传输记录。桌面同步、服务器检查和快照操作依次执行；手动操作失败后可直接重试。快照清单列出文件和目录；预览默认隐藏疑似密钥。查看原文或下载文件会记录访问审计。历史记录功能启用前导入的事件显示为未知状态，旧对象内容不可查看。
 
 扩展同步会在旧包的 ZIP 时间戳不同时比较文件内容；内容相同就按服务器已有包的校验值上报。新打包的扩展使用固定时间戳。
+
+桌面同步将普通传输、扩展发布、安装和清单上报的结果保存在加密本机批次日志中。协议 2 服务器每批最多保存 50,000 项结果，支持分页和校验后重试。旧历史继续读取，迁移时保留原始加密文件备份。扩展发布冲突时保留本机程序文件，并暂停该扩展的自动替换，直到冲突解决；其他扩展继续同步。
 
 同步历史和最后同步时间使用 `YYYY-MM-DD HH:mm:ss UTC+8`，时间筛选也按北京时间解释。恢复服务器快照时，逐项替换快照中的顶层条目，保留正在使用的数据目录、Electron 配置和本机设备凭据。被替换的条目会备份，替换失败时回滚。
 

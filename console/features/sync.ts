@@ -18,6 +18,8 @@ declare global {
   interface Window {
     coopanionSync?: {
       status(): Promise<SyncStatus>;
+      extensionData(): Promise<Array<{ extensionName: string; extensionVersion: string; scopeId: string; scanDigest: string; rootKind: string; relativeRoot: string; state: string; reason: string | null; scanComplete: boolean; fileCount: number; bytes: number; unresolved: number }>>;
+      approveExtensionData(scope: { scopeId: string; scanDigest: string }): Promise<{ state: string }>;
       listHistory(filters?: { cursor?: string | null; limit?: number; deviceId?: string; status?: string; objectType?: string; direction?: string; keyword?: string }): Promise<{ events: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
       listSnapshots(filters?: { deviceId?: string; cursor?: string | null; limit?: number }): Promise<{ snapshots: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
       listSnapshotEntries(revision: string, filters?: { cursor?: string | null; limit?: number }): Promise<{ entries: Array<Record<string, any>>; cursor: string | null; hasMore: boolean }>;
@@ -51,6 +53,20 @@ const text = {
 } as const;
 
 const S = text[LANGUAGE];
+const discoveryText = {
+  zh: { title: '扩展数据', candidate: '待确认', approved: '已共享', blocked: '已阻止', unavailable: '暂不可用', approve: '允许同步', files: '个文件', bytes: '字节', unresolved: '未识别路径', empty: '没有发现扩展数据目录。', root: (kind: string, path: string) => `${kind}：${path}` },
+  en: { title: 'Extension data', candidate: 'Review', approved: 'Shared', blocked: 'Blocked', unavailable: 'Unavailable', approve: 'Allow sync', files: 'files', bytes: 'bytes', unresolved: 'unresolved paths', empty: 'No extension data directories were found.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  'zh-Hant': { title: '擴充資料', candidate: '待確認', approved: '已共享', blocked: '已封鎖', unavailable: '暫不可用', approve: '允許同步', files: '個檔案', bytes: '位元組', unresolved: '未識別路徑', empty: '沒有發現擴充資料目錄。', root: (kind: string, path: string) => `${kind}：${path}` },
+  ja: { title: '拡張データ', candidate: '確認待ち', approved: '共有中', blocked: 'ブロック', unavailable: '利用不可', approve: '同期を許可', files: 'ファイル', bytes: 'バイト', unresolved: '未解決パス', empty: '拡張データのディレクトリは見つかりませんでした。', root: (kind: string, path: string) => `${kind}：${path}` },
+  ko: { title: '확장 데이터', candidate: '검토 필요', approved: '공유됨', blocked: '차단됨', unavailable: '사용할 수 없음', approve: '동기화 허용', files: '개 파일', bytes: '바이트', unresolved: '미확인 경로', empty: '확장 데이터 디렉터리를 찾지 못했습니다.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  fr: { title: 'Données des extensions', candidate: 'À vérifier', approved: 'Partagé', blocked: 'Bloqué', unavailable: 'Indisponible', approve: 'Autoriser la synchronisation', files: 'fichiers', bytes: 'octets', unresolved: 'chemins non résolus', empty: 'Aucun dossier de données trouvé.', root: (kind: string, path: string) => `${kind} : ${path}` },
+  de: { title: 'Erweiterungsdaten', candidate: 'Prüfen', approved: 'Geteilt', blocked: 'Blockiert', unavailable: 'Nicht verfügbar', approve: 'Synchronisierung erlauben', files: 'Dateien', bytes: 'Bytes', unresolved: 'ungeklärte Pfade', empty: 'Keine Erweiterungsdatenordner gefunden.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  'es-419': { title: 'Datos de extensiones', candidate: 'Revisar', approved: 'Compartido', blocked: 'Bloqueado', unavailable: 'No disponible', approve: 'Permitir sincronización', files: 'archivos', bytes: 'bytes', unresolved: 'rutas sin resolver', empty: 'No se encontraron directorios de datos.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  'pt-BR': { title: 'Dados de extensões', candidate: 'Revisar', approved: 'Compartilhado', blocked: 'Bloqueado', unavailable: 'Indisponível', approve: 'Permitir sincronização', files: 'arquivos', bytes: 'bytes', unresolved: 'caminhos não resolvidos', empty: 'Nenhum diretório de dados foi encontrado.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  it: { title: 'Dati delle estensioni', candidate: 'Da verificare', approved: 'Condivisi', blocked: 'Bloccati', unavailable: 'Non disponibili', approve: 'Consenti sincronizzazione', files: 'file', bytes: 'byte', unresolved: 'percorsi irrisolti', empty: 'Nessuna cartella dati trovata.', root: (kind: string, path: string) => `${kind}: ${path}` },
+  ru: { title: 'Данные расширений', candidate: 'Проверить', approved: 'Общие', blocked: 'Заблокировано', unavailable: 'Недоступно', approve: 'Разрешить синхронизацию', files: 'файлов', bytes: 'байт', unresolved: 'неопределённые пути', empty: 'Папки данных расширений не найдены.', root: (kind: string, path: string) => `${kind}: ${path}` },
+} as const;
+const D = discoveryText[LANGUAGE];
 const pairingText = {
   zh: { code: '连接码', invalid: '请填写有效的服务器地址、连接码和设备名称。' },
   en: { code: 'Pairing code', invalid: 'Enter a valid server URL, pairing code, and device name.' },
@@ -362,6 +378,32 @@ async function mount({ root, signal }: PageContext): Promise<void> {
     }
     content.append(button(S.disconnect, async () => perform(async () => { await bridge.disconnect(); render(await bridge.status()); }, S.okDisconnect), true));
     content.append(addHistoryPanel());
+    void renderExtensionData();
+  };
+  let extensionDataRender = 0;
+  const renderExtensionData = async () => {
+    const generation = ++extensionDataRender;
+    content.querySelector('.sync-extension-data')?.remove();
+    const section = root.ownerDocument.createElement('section'); section.className = 'sync-extension-data';
+    const title = root.ownerDocument.createElement('h2'); title.textContent = D.title; section.append(title);
+    try {
+      const scopes = await bridge.extensionData();
+      if (!scopes.length) { const empty = root.ownerDocument.createElement('p'); empty.textContent = D.empty; section.append(empty); }
+      for (const scope of scopes) {
+        const item = root.ownerDocument.createElement('article'); item.className = 'sync-extension-scope';
+        const heading = root.ownerDocument.createElement('h3'); heading.textContent = `${scope.extensionName} · ${scope.state === 'approved' ? D.approved : scope.state === 'blocked' ? D.blocked : scope.state === 'unavailable' ? D.unavailable : D.candidate}`;
+        const path = root.ownerDocument.createElement('p'); path.textContent = D.root(scope.rootKind, scope.relativeRoot);
+        const counts = root.ownerDocument.createElement('p'); counts.textContent = `${scope.fileCount} ${D.files} · ${scope.bytes} ${D.bytes}${scope.unresolved ? ` · ${scope.unresolved} ${D.unresolved}` : ''}`;
+        item.append(heading, path, counts);
+        if (scope.state === 'candidate' && scope.scanComplete) item.append(button(D.approve, async () => perform(async () => {
+          await bridge.approveExtensionData({ scopeId: scope.scopeId, scanDigest: scope.scanDigest });
+          await bridge.syncNow();
+          render(await bridge.status());
+        }, D.approved)));
+        section.append(item);
+      }
+    } catch (error) { const failed = root.ownerDocument.createElement('p'); failed.textContent = `${S.failed}: ${errorText(error)}`; section.append(failed); }
+    if (content.isConnected && generation === extensionDataRender) content.append(section);
   };
   const perform = async (run: () => Promise<void>, success: string) => {
     status.textContent = S.loading;

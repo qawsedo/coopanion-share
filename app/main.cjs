@@ -40,7 +40,7 @@
  */
 const { app, crashReporter, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, net, safeStorage, screen, session, shell } = require('electron');
 const { spawn } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const http = require('node:http');
 const { Readable } = require('node:stream');
 const { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
@@ -311,6 +311,10 @@ const core = new CoreHost({
 const { createDeviceStore } = require('./sync/device-store.cjs');
 const { createChangeQueue } = require('./sync/change-queue.cjs');
 const { createSyncHistoryStore } = require('./sync/history-store.cjs');
+const { createBatchJournal } = require('./sync/batch-journal.cjs');
+const { runBatchSession } = require('./sync/batch-session.cjs');
+const { normalizeTransferItem } = require('./sync/batch-result.cjs');
+const { migrateLegacyHistory } = require('./sync/history-migration.cjs');
 const { createDesktopSyncManager } = require('./sync/desktop-manager.cjs');
 const { createSyncSourceAdapter } = require('./sync/source-adapter.cjs');
 const { createSyncSourceState, createSyncCoordinator } = require('./sync/source-coordinator.cjs');
@@ -320,6 +324,20 @@ const { createExtensionPublisher } = require('./sync/extension-publisher.cjs');
 const { createExtensionAgent } = require('./sync/extension-agent.cjs');
 const { createExtensionSync } = require('./sync/extension-sync.cjs');
 const { createSyncClient } = require('./sync/client.cjs');
+const { createExtensionInventory, createInventoryCollector } = require('./sync/extension-inventory.cjs');
+const { createExtensionDiscoveryService } = require('./sync/extension-discovery-service.cjs');
+const extensionInventory = createExtensionInventory({ filePath: join(DATA, 'sync-local', 'inventory.bin'), safeStorage });
+const inventoryCollector = createInventoryCollector({ inventory: extensionInventory, extensionsDir: join(DATA, 'extensions') });
+const extensionDiscovery = createExtensionDiscoveryService({ filePath: join(DATA, 'sync-local', 'extension-scopes.bin'), safeStorage });
+core.on('sync-inventory', report => {
+  inventoryCollector.accept(report);
+  if (report.complete === false) return;
+  try {
+    const current = extensionInventory.current();
+    if (current && !current.stale) extensionDiscovery.scan({ inventory: current, localContext: current.localContext });
+  } catch (error) { console.warn('[sync] extension data discovery failed', error?.code ?? error?.message ?? 'extension_discovery_failed'); }
+});
+core.on('state', state => inventoryCollector.coreState(state));
 const changeQueue = createChangeQueue({ filePath: join(DATA, 'sync-local', 'changes.bin'), safeStorage });
 const syncHistoryStore = createSyncHistoryStore({ filePath: join(DATA, 'sync-local', 'history.bin'), safeStorage });
 const syncDeviceStore = createDeviceStore({ filePath: join(DATA, 'sync-local', 'connection.bin'), safeStorage });
@@ -368,23 +386,57 @@ const extensionAgent = createExtensionAgent({
     }
   },
 });
-const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent: extensionAgent, fetcher: syncFetch });
+const extensionSync = createExtensionSync({ publisher: extensionPublisher, agent: extensionAgent, fetcher: syncFetch,
+  extensionScopes: () => extensionDiscovery.scopes(),
+  receiveExtensionScopes: scopes => extensionDiscovery.acceptAccountScopes(scopes),
+  reportInventory: async ({ serverUrl, deviceToken }) => {
+    const connection = syncDeviceStore.read();
+    if (!connection) return null;
+    const target = createHash('sha256').update(`${serverUrl}:${connection.deviceId}`).digest('hex');
+    const report = extensionInventory.pending(target);
+    if (!report) return null;
+    const client = createSyncClient({ baseUrl: serverUrl, deviceToken, fetcher: syncFetch });
+    if ((await client.capabilities()).inventory !== 2) return { supported: false };
+    const receipt = await client.reportExtensionInventory(report);
+    extensionInventory.acknowledge(report.generation, target);
+    return { generation: receipt.generation };
+  },
+});
 const syncCoordinator = createSyncCoordinator({
-  source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions') }),
+  source: createSyncSourceAdapter({ homeDir: join(DATA, 'home'), extensionsDir: join(DATA, 'extensions'),
+    extensionScopes: () => extensionDiscovery.scopes() }),
   state: createSyncSourceState({ filePath: join(DATA, 'sync-local', 'sources.bin'), safeStorage }),
   queue: changeQueue,
   manager: syncManager,
 });
 const syncRunner = createSyncRunner({
-  syncOnce: () => runSyncOperation(async () => {
+  syncOnce: ({ trigger }) => runSyncOperation(async () => {
     const connection = syncDeviceStore.read();
-    if (connection && !syncManager.status().needsRestore) {
-      try {
-        await extensionSync.sync({ serverUrl: connection.serverUrl, deviceToken: connection.token });
+    if (!connection || !syncManager.status().connected || syncManager.status().needsRestore) return syncCoordinator.syncOnce();
+    inventoryCollector.refresh();
+    migrateLegacyHistory({ filePath: join(DATA, 'sync-local', 'history.bin'),
+      directory: join(DATA, 'sync-local', 'legacy-history'), safeStorage });
+    const namespace = createHash('sha256').update(`${connection.serverUrl}:${connection.deviceId}`).digest('hex');
+    const journal = createBatchJournal({ directory: join(DATA, 'sync-local', 'batches', namespace), safeStorage });
+    const client = createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch });
+    return runBatchSession({ journal, client, trigger, syncOnce: async ({ onItem }) => {
+      let extensionItems;
+      try { extensionItems = (await extensionSync.sync({ serverUrl: connection.serverUrl, deviceToken: connection.token })).items; }
+      catch (error) {
+        extensionItems = [normalizeTransferItem({ objectId: 'extension-inventory', objectType: 'extension-inventory',
+          action: 'report', direction: 'upload', status: 'failed', errorCode: 'extension_sync_failed' })];
+        console.warn('[sync] extension synchronization failed', error?.code ?? 'extension_sync_failed');
       }
-      catch (error) { console.warn('[sync] extension synchronization failed', error?.code ?? error?.message ?? error); }
-    }
-    return syncCoordinator.syncOnce();
+      for (const item of extensionItems) await onItem(item);
+      try {
+        const ordinary = await syncCoordinator.syncOnce({ onItem });
+        return { ...ordinary, items: [...extensionItems, ...(ordinary.items ?? [])] };
+      } catch (error) {
+        error.partialResult = { ...(error.partialResult ?? {}),
+          items: [...extensionItems, ...(error.partialResult?.items ?? [])] };
+        throw error;
+      }
+    } });
   }),
   onResult: ({ result }) => {
     if (result?.restartRequired && core.state === 'running') return core.restart();
@@ -908,6 +960,16 @@ function isSettingsFrame(event) {
 ipcMain.handle('settings:sync:status', (event) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
   return syncManager.status();
+});
+ipcMain.handle('settings:sync:extension-data', (event) => {
+  if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');
+  const current = extensionInventory.current();
+  if (!current || current.stale) return [];
+  return extensionDiscovery.scan({ inventory: current, localContext: current.localContext });
+});
+ipcMain.handle('settings:sync:extension-data:approve', (event, input) => {
+  if (!isSettingsFrame(event) || !input || typeof input.scopeId !== 'string' || typeof input.scanDigest !== 'string') throw new Error('sync_ipc_denied');
+  return extensionDiscovery.approve(input);
 });
 ipcMain.handle('settings:sync:history', (event, filters) => {
   if (!isSettingsFrame(event)) throw new Error('sync_ipc_denied');

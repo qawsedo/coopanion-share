@@ -102,3 +102,25 @@ it('keeps the data navigation label present in every supported locale', async ()
     expect(label).not.toBe('undefined');
   }
 });
+
+it('shows the installed extension inventory as a read-only portal page', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: 'https://sync.example.test/', runScripts: 'outside-only' });
+  windows.push(dom); Object.defineProperty(dom.window.navigator, 'language', { value: 'zh-CN' });
+  dom.window.fetch = async path => {
+    const body = String(path).includes('/auth/session') ? { authenticated: true, csrfToken: 'fixture' }
+      : String(path).includes('/auth/devices') ? { devices: [] }
+        : String(path).includes('/admin/snapshots') ? { snapshots: [], latestRevision: null }
+      : String(path).includes('/extensions/inventory') ? { extensions: [{ name: 'fixture-gallery', version: '1.2.0', kind: 'world', deviceName: 'desktop one', installedState: 'installed' }] }
+        : String(path).includes('/extensions/data') ? { objects: [{ objectId: 'extension/fixture-gallery/scope-abc/items.json', version: 1, deviceName: 'desktop one', preview: { content: '{"items":[]}' } }] }
+            : { conflicts: [] };
+    return { ok: true, status: 200, json: async () => body };
+  };
+  dom.window.eval(source); await new Promise(resolve => setTimeout(resolve, 0));
+  const nav = [...dom.window.document.querySelectorAll('nav button')].find(button => button.textContent === '已安装扩展');
+  expect(nav).toBeTruthy(); nav.click(); await new Promise(resolve => setTimeout(resolve, 0));
+  expect(dom.window.document.querySelector('.content').textContent).toContain('fixture-gallery');
+  expect(dom.window.document.querySelector('.content').textContent).toContain('desktop one');
+  expect(dom.window.document.querySelector('.content').textContent).toContain('共享扩展数据');
+  expect(dom.window.document.querySelector('.content').textContent).toContain('{"items":[]}');
+  expect([...dom.window.document.querySelectorAll('.content button')].map(button => button.textContent)).not.toContain('安装');
+});

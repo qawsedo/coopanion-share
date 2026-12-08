@@ -19,6 +19,8 @@ import { createBackupScheduler, nextBackupTime } from './backup-scheduler.mjs';
 import { createS3BackupRemote } from './backup-remote.mjs';
 import { createMonitoring } from './monitoring.mjs';
 import { formatPreview } from './content-preview.mjs';
+import { createBatchRepository } from './batches.mjs';
+import { SYNC_V2_LIMITS, validateBatchStart, validateBatchPage, validateBatchFinish } from '../app/sync/protocol.cjs';
 
 const JSON_LIMIT = 16 * 1024;
 const CHANGE_LIMIT = 1024 * 1024;
@@ -28,7 +30,10 @@ const DEVICE_ID = /^[0-9a-f-]{36}$/i;
 const SESSION_MS = 8 * 60 * 60 * 1000;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const HISTORY_EVENT_ID = /^[A-Za-z0-9:._-]{1,128}$/u;
+const validBatchReference = value => REQUEST_ID.test(value.batchId ?? '') && typeof value.itemId === 'string'
+  && value.itemId.length > 0 && Buffer.byteLength(value.itemId) <= 128 && !/[\u0000-\u001f\u007f]/u.test(value.itemId);
 const isSyncApiRoute = path => path === '/api/v1/changes' || path === '/api/v1/changes/ack'
+  || path === '/api/v1/capabilities' || path === '/api/v1/batches' || path.startsWith('/api/v1/batches/')
   || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
 const encodePageCursor = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const decodePageCursor = value => {
@@ -118,10 +123,10 @@ function validConflictPayload(objectId, objectType, payload) {
   return false;
 }
 
-async function jsonBody(req) {
+async function jsonBody(req, limit = JSON_LIMIT) {
   if (!jsonContent(req)) throw Object.assign(new Error(), { status: 415 });
   let value;
-  try { value = JSON.parse((await readBody(req, JSON_LIMIT)).toString('utf8')); }
+  try { value = JSON.parse((await readBody(req, limit)).toString('utf8')); }
   catch (error) { if (error.status) throw error; throw Object.assign(new Error(), { status: 400 }); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Object.assign(new Error(), { status: 400 });
   return value;
@@ -143,6 +148,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   const core = coreOrigin ? new URL(coreOrigin) : null;
   if (core && !['http:', 'https:'].includes(core.protocol)) throw new Error('invalid Core origin');
   const store = new SyncStore({ dataDir, encryptionKey, ownerEmail, ownerPasswordHash });
+  const batches = createBatchRepository({ db: store.db });
   const backupKeyId = createHash('sha256').update(encryptionKey).digest('hex').slice(0, 16);
   const backupRoots = {
     ...(coreDataDir ? { 'core-data': resolve(coreDataDir) } : {}),
@@ -291,6 +297,52 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     })();
     return { revision, entry, bytes, text };
   };
+  const batchItemForAccount = (accountId, reference, download = false) => {
+    const item = batches.readItem({ accountId, batchId: reference.batchId, itemId: reference.itemId });
+    if (!item) return { status: 404, error: 'batch_item_not_found' };
+    if (!['memory', 'conversation', 'shared-config', 'extension-data'].includes(item.objectType)
+      || !['uploaded', 'applied'].includes(item.status) || !Number.isSafeInteger(item.version) || item.version < 1) {
+      return { status: 415, error: 'batch_item_content_unsupported' };
+    }
+    const payload = store.readBatchChangePayload(accountId, item);
+    if (payload === null) return { status: 404, error: 'batch_item_not_found' };
+    let content = payload;
+    let bytes = Buffer.from(JSON.stringify(payload));
+    if (['memory', 'extension-data'].includes(item.objectType)) {
+      if (payload.kind !== 'file' || typeof payload.contentBase64 !== 'string') {
+        return { status: 415, error: 'batch_item_content_unsupported' };
+      }
+      bytes = Buffer.from(payload.contentBase64, 'base64');
+      if (!download) {
+        try {
+          if (bytes.includes(0)) return { status: 415, error: 'binary_entry_requires_download' };
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          try { content = JSON.parse(text); } catch { content = text; }
+        } catch { return { status: 415, error: 'binary_entry_requires_download' }; }
+      }
+    }
+    return { content, bytes };
+  };
+  const batchHistoryPage = (accountId, url) => {
+    const filters = Object.fromEntries(['cursor', 'deviceId', 'kind', 'status', 'objectType', 'direction', 'itemStatus', 'from', 'to', 'keyword']
+      .map(key => [key, url.searchParams.get(key) || null]));
+    const rawLimit = url.searchParams.get('limit') ?? '100';
+    filters.limit = Number(rawLimit);
+    if (!/^[1-9][0-9]*$/u.test(rawLimit) || filters.limit > 100
+      || filters.deviceId && !DEVICE_ID.test(filters.deviceId)
+      || filters.kind && !['incremental', 'snapshot-publish', 'snapshot-restore'].includes(filters.kind)
+      || filters.status && !['running', 'success', 'partial', 'conflict', 'failed'].includes(filters.status)
+      || filters.objectType && !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot',
+        'extension-package', 'extension-inventory', 'extension-scope'].includes(filters.objectType)
+      || filters.direction && !['upload', 'download'].includes(filters.direction)
+      || filters.itemStatus && !['uploaded', 'applied', 'conflict', 'skipped', 'failed', 'pending'].includes(filters.itemStatus)
+      || filters.from && !Number.isFinite(Date.parse(filters.from)) || filters.to && !Number.isFinite(Date.parse(filters.to))
+      || filters.from && filters.to && Date.parse(filters.from) > Date.parse(filters.to)
+      || filters.keyword && Buffer.byteLength(filters.keyword) > 200) {
+      throw Object.assign(new Error('invalid_history_query'), { status: 400, code: 'invalid_history_query' });
+    }
+    return { protocolVersion: 2, ...batches.listBatches({ accountId, filters }) };
+  };
   const coreServiceAuthorized = req => {
     if (!expectedCoreServiceToken) return false;
     const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/u.exec(String(req.headers.authorization ?? ''))?.[1];
@@ -307,6 +359,61 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       const url = new URL(req.url ?? '/', 'http://sync.local');
       const path = url.pathname;
       if (req.method === 'GET' && path === '/healthz') return respond(res, 200, { ok: true });
+      if (req.method === 'GET' && ['/api/v1/history', '/api/v1/auth/data/history'].includes(path)
+        && url.searchParams.get('protocolVersion') === '2') {
+        const accountRead = path.startsWith('/api/v1/auth/');
+        const identity = accountRead ? admin(req, res) : store.authenticateDevice(bearer(req) ?? '');
+        if (!identity) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
+        try { return respond(res, 200, batchHistoryPage(identity.accountId, url)); }
+        catch (error) { if (error.status === 400) return respond(res, 400, { error: error.code }); throw error; }
+      }
+      const batchRoute = /^\/api\/v1\/(auth\/data\/)?batches(?:\/([0-9a-f-]{36})\/(items|finish|pages\/([0-9]+)))?$/u.exec(path);
+      if (path === '/api/v1/capabilities' || batchRoute) {
+        const accountRead = Boolean(batchRoute?.[1]);
+        const identity = accountRead ? admin(req, res) : store.authenticateDevice(bearer(req) ?? '');
+        if (!identity) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
+        if (accountRead && req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
+        if (path === '/api/v1/capabilities') return req.method === 'GET'
+          ? respond(res, 200, { batches: 2, inventory: 2, limits: { batchPageItems: SYNC_V2_LIMITS.batchPageItems,
+            batchMaxItems: SYNC_V2_LIMITS.batchMaxItems, batchPageBytes: SYNC_V2_LIMITS.batchPageBytes } })
+          : respond(res, 405, { error: 'method_not_allowed' });
+        const input = { accountId: identity.accountId, deviceId: identity.id, batchId: batchRoute[2] };
+        try {
+          if (req.method === 'GET') {
+            const rawLimit = url.searchParams.get('limit') ?? '100';
+            const limit = Number(rawLimit);
+            if (!/^[1-9][0-9]*$/u.test(rawLimit) || limit > SYNC_V2_LIMITS.batchPageItems) return respond(res, 400, { error: 'invalid_batch_query' });
+            const cursor = url.searchParams.get('cursor');
+            if (batchRoute[3] === 'items') return respond(res, 200, batches.listItems({ ...input, cursor, limit }));
+            if (!batchRoute[2]) return respond(res, 200, batches.listBatches({ ...input,
+              filters: { cursor, limit, deviceId: url.searchParams.get('deviceId') } }));
+            return respond(res, 405, { error: 'method_not_allowed' });
+          }
+          if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+          let body;
+          try { body = JSON.parse((await readBody(req, batchRoute[4] ? SYNC_V2_LIMITS.batchPageBytes : JSON_LIMIT)).toString('utf8')); }
+          catch (error) { if (error.status) throw error; return respond(res, 400, { error: 'invalid_batch_request' }); }
+          if (!batchRoute[2] && req.method === 'POST') {
+            if (!validateBatchStart(body)) return respond(res, 400, { error: 'invalid_batch_start' });
+            const result = batches.begin({ ...input, batch: body });
+            return respond(res, result.duplicate ? 200 : 201, result);
+          }
+          if (batchRoute[4] && req.method === 'PUT') {
+            const page = Number(batchRoute[4]);
+            if (!Number.isSafeInteger(page) || page < 0 || page >= Math.ceil(SYNC_V2_LIMITS.batchMaxItems / SYNC_V2_LIMITS.batchPageItems)
+              || !validateBatchPage(body)) return respond(res, 400, { error: 'invalid_batch_page' });
+            return respond(res, 200, batches.putPage({ ...input, page, ...body }));
+          }
+          if (batchRoute[3] === 'finish' && req.method === 'POST') {
+            if (!validateBatchFinish(body)) return respond(res, 400, { error: 'invalid_batch_finish' });
+            return respond(res, 200, batches.finish({ ...input, ...body }));
+          }
+          return respond(res, 405, { error: 'method_not_allowed' });
+        } catch (error) {
+          if (error.code && [400, 404, 409].includes(error.status)) return respond(res, error.status, { error: error.code });
+          throw error;
+        }
+      }
       if (req.method === 'GET' && path === '/favicon.ico') return respond(res, 204);
       if (req.method === 'GET' && path === '/api/v1/downloads/windows-x64') {
         if (!admin(req, res)) return;
@@ -354,6 +461,11 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!device) return respond(res, 401, { error: 'unauthorized' });
         return respond(res, 200, { extensions: extensions.list(device.accountId, device.id) });
       }
+      if (path === '/api/v1/extensions/inventory' && req.method === 'GET') {
+        const session = sessionFor(req);
+        if (!session) return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { extensions: extensions.listInventory(session.accountId) });
+      }
       if (path === '/api/v1/extensions/installations' && req.method === 'PUT') {
         const device = store.authenticateDevice(bearer(req) ?? '');
         if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
@@ -371,6 +483,56 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (result.kind === 'duplicate-name') return respond(res, 400, { error: 'duplicate_extension_installation' });
         if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
         return respond(res, 200, { reportedAt: result.reportedAt });
+      }
+      if (path === '/api/v1/extensions/scopes' && req.method === 'GET') {
+        const session = sessionFor(req);
+        const device = session ? null : store.authenticateDevice(bearer(req) ?? '');
+        if (!session && !device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { scopes: extensions.listDataScopes(session?.accountId ?? device.accountId) });
+      }
+      if (path === '/api/v1/extensions/scopes' && req.method === 'PUT') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const body = await jsonBody(req, 1024 * 1024);
+        if (Object.keys(body).some(key => key !== 'scopes')) return respond(res, 400, { error: 'invalid_extension_scopes' });
+        const result = extensions.reportDataScopes({ accountId: device.accountId, deviceId: device.id, scopes: body.scopes });
+        if (result.kind === 'invalid-scopes') return respond(res, 400, { error: 'invalid_extension_scopes' });
+        if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
+        if (result.kind === 'package-not-installed') return respond(res, 409, { error: 'extension_package_not_installed' });
+        return respond(res, 200, result);
+      }
+      if (path === '/api/v1/extensions/inventory' && req.method === 'PUT') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const body = await jsonBody(req, 1024 * 1024);
+        const validName = /^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u;
+        if (Object.keys(body).some(key => !['protocolVersion', 'generation', 'extensions'].includes(key))
+          || body.protocolVersion !== 2 || !Number.isSafeInteger(body.generation) || body.generation < 1
+          || !Array.isArray(body.extensions) || body.extensions.length > 1000) return respond(res, 400, { error: 'invalid_extension_inventory' });
+        const seen = new Set();
+        const valid = body.extensions.every(item => {
+          const keys = ['name', 'version', 'kind', 'source', 'worldIds', 'platforms', 'installedState', 'runningVersion', 'reason'];
+          if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).length !== keys.length || Object.keys(item).some(key => !keys.includes(key))
+            || typeof item.name !== 'string' || !validName.test(item.name) || seen.has(item.name)
+            || ![null, undefined].includes(item.version) && (typeof item.version !== 'string' || item.version.length > 128)
+            || ![null, undefined, 'world', 'provider', 'bot'].includes(item.kind)
+            || !['bundled', 'installed'].includes(item.source)
+            || !Array.isArray(item.worldIds) || item.worldIds.length > 100 || !item.worldIds.every(id => typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/u.test(id))
+            || !Array.isArray(item.platforms) || item.platforms.length > 32 || !item.platforms.every(platform => typeof platform === 'string' && /^!?[a-z0-9_-]{1,32}$/u.test(platform))
+            || !['installed', 'failed', 'pending-install', 'pending-uninstall'].includes(item.installedState)
+            || ![null, undefined].includes(item.runningVersion) && (typeof item.runningVersion !== 'string' || item.runningVersion.length > 128)
+            || ![null, undefined].includes(item.reason) && !/^[a-z0-9_-]{1,80}$/u.test(item.reason)) return false;
+          if (item.version === null && item.installedState !== 'pending-uninstall' && item.installedState !== 'failed') return false;
+          if (item.installedState === 'pending-uninstall' && (item.version !== null || typeof item.runningVersion !== 'string')) return false;
+          seen.add(item.name); return true;
+        });
+        if (!valid) return respond(res, 400, { error: 'invalid_extension_inventory' });
+        const result = extensions.reportInventory({ accountId: device.accountId, deviceId: device.id,
+          report: { generation: body.generation, extensions: body.extensions } });
+        if (result.kind === 'stale') return respond(res, 409, { error: 'inventory_generation_stale' });
+        if (result.kind === 'reused') return respond(res, 409, { error: 'inventory_generation_reused' });
+        if (result.kind === 'device-not-found') return respond(res, 401, { error: 'unauthorized' });
+        return respond(res, 200, { generation: result.generation, reportedAt: result.reportedAt, duplicate: !!result.duplicate });
       }
       if (path === '/api/v1/internal/extensions' && req.method === 'GET') {
         if (!coreServiceAuthorized(req)) return respond(res, 401, { error: 'unauthorized' });
@@ -604,6 +766,21 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         return respond(res, 200, { devices: store.listAccountDevices(session.accountId) });
       }
       const accountHistoryPath = path === '/api/v1/auth/data/history' || path === '/api/v1/auth/data/changes';
+      if (path === '/api/v1/auth/extensions/data' && req.method === 'GET') {
+        const session = admin(req, res);
+        if (!session) return;
+        const cursor = url.searchParams.get('cursor');
+        const limit = Number(url.searchParams.get('limit') ?? 10);
+        if (cursor && (cursor.length > 240 || !cursor.startsWith('extension/')) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) return respond(res, 400, { error: 'invalid_extension_data_query' });
+        const page = store.listExtensionDataHeads(session.accountId, { cursor, limit });
+        const objects = page.objects.map(item => {
+          const bytes = Buffer.from(item.payload.contentBase64, 'base64');
+          let content;
+          try { content = JSON.parse(bytes.toString('utf8')); } catch { content = bytes.toString('utf8'); }
+          return { ...item, path: item.payload.path, preview: formatPreview(content, { reveal: false }) };
+        });
+        return respond(res, 200, { ...page, objects });
+      }
       if (accountHistoryPath && req.method === 'GET') {
         const session = admin(req, res);
         if (!session) return;
@@ -784,7 +961,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let content;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(device.accountId, body);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          content = selected.content;
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
@@ -816,7 +998,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let digest;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(device.accountId, body, true);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          bytes = selected.bytes; digest = createHash('sha256').update(bytes).digest('hex');
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
@@ -848,7 +1035,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let content;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(session.accountId, body);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          content = selected.content;
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
@@ -880,7 +1072,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         let digest;
         let objectKind;
         let objectId;
-        if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
+        if (body.kind === 'batch-item' && validBatchReference(body)) {
+          const selected = batchItemForAccount(session.accountId, body, true);
+          if (selected.error) return respond(res, selected.status, { error: selected.error });
+          bytes = selected.bytes; digest = createHash('sha256').update(bytes).digest('hex');
+          objectKind = 'batch-item'; objectId = `${body.batchId}:${body.itemId}`;
+        } else if (body.kind === 'snapshot-entry' && DEVICE_ID.test(body.revision ?? '')
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });

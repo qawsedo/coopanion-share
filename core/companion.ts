@@ -65,6 +65,7 @@ import { CONSOLE } from 'cortico/worlds/console/definition.ts';
 import { desktopPetDefinition, figurePacks, type DesktopPetWorld, type PetDialogHandle } from 'cortico-world-desktop-pet';
 import COO, { CHATGPT, CHATGPT_PROVIDER, signedIn, usageLimited, vendorOf } from 'cortico-provider-coo';
 import { optionalWorlds } from './optional-worlds.ts';
+import { buildSyncInventory } from './sync-inventory.ts';
 import { appWebUiAsset, bundledWebUiAssets } from './bundled-panels.ts';
 import { followPetLook, refreshFigureSchemes } from './console-theme.ts';
 import { askForKey, guideDone, runGuide, type GuideDeps } from './guide.ts';
@@ -633,6 +634,19 @@ export async function main(): Promise<void> {
     throw err;
   });
   stats.start();
+  try { process.send?.({ type: 'companion:sync-inventory', ...buildSyncInventory({
+    bundled: [
+      { name: 'cortico', packageRoot: repoRoot(), kind: 'world', worldIds: [CONSOLE.id] },
+      { name: 'coopanion', packageRoot: APP_ROOT, kind: 'world', worldIds: [NOTICE_ID] },
+      { name: 'cortico-provider-coo', packageRoot: join(APP_ROOT, 'node_modules', 'cortico-provider-coo'), kind: 'provider', worldIds: [] },
+      ...bundled.filter(world => ![CONSOLE.id, NOTICE_ID].includes(world.id)).map(world => ({
+        name: `cortico-world-${world.id}`, packageRoot: join(APP_ROOT, 'node_modules', `cortico-world-${world.id}`),
+        kind: 'world' as const, worldIds: [world.id],
+      })),
+    ], extensions, config: loaded.config, dataDir: loaded.dataDir,
+  }) }); } catch {
+    process.send?.({ type: 'companion:sync-inventory', complete: false, reason: 'inventory_unavailable' });
+  }
   process.send?.({ type: 'companion:ready', port, dataDir: loaded.dataDir, keyMissing, language: language() });
   const guideDeps: GuideDeps = {
     pet: () => pet,

@@ -1,4 +1,6 @@
 const { createHash, randomUUID } = require('node:crypto');
+const { validateBatchStart, validateBatchPage, validateBatchFinish, batchPageDigest, SYNC_V2_LIMITS } = require('./protocol.cjs');
+const { validInventoryEntries } = require('./extension-inventory.cjs');
 
 const CONTENT_TYPE = 'application/vnd.coopanion.snapshot+gzip';
 const DEVICE_ID = /^[0-9a-f-]{36}$/iu;
@@ -61,6 +63,9 @@ function validHistoryEvent(event) {
 
 function validHistoryReference(reference) {
   if (!reference || typeof reference !== 'object' || Array.isArray(reference)) return false;
+  if (reference.kind === 'batch-item') return DEVICE_ID.test(reference.batchId ?? '')
+    && typeof reference.itemId === 'string' && reference.itemId.length > 0 && Buffer.byteLength(reference.itemId) <= 128
+    && !/[\u0000-\u001f\u007f]/u.test(reference.itemId);
   if (reference.kind === 'snapshot-entry') return DEVICE_ID.test(reference.revision ?? '')
     && typeof reference.path === 'string' && reference.path.length > 0 && reference.path.length <= 1024;
   return reference.kind === 'change' && /^[A-Za-z0-9:._-]{1,128}$/u.test(reference.eventId ?? '')
@@ -73,6 +78,7 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
     throw new TypeError('invalid device token');
   }
   const auth = { authorization: `Bearer ${deviceToken}` };
+  let capabilitiesPromise = null;
 
   async function json(path, init = {}) {
     let response;
@@ -94,6 +100,41 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
   }
 
   return Object.freeze({
+    capabilities() {
+      if (!capabilitiesPromise) capabilitiesPromise = json('/api/v1/capabilities').catch(error => {
+        capabilitiesPromise = null;
+        if (error.status === 404) return { batches: 0 };
+        throw error;
+      });
+      return capabilitiesPromise;
+    },
+    beginBatch(batch) {
+      if (!validateBatchStart(batch)) throw new TypeError('invalid_batch_start');
+      return json('/api/v1/batches', { method: 'POST', body: JSON.stringify(batch) });
+    },
+    putBatchPage({ batchId, page, items, pageDigest = batchPageDigest(items) }) {
+      if (!DEVICE_ID.test(batchId) || !Number.isSafeInteger(page) || page < 0
+        || page >= Math.ceil(SYNC_V2_LIMITS.batchMaxItems / SYNC_V2_LIMITS.batchPageItems)
+        || !validateBatchPage({ items, pageDigest })) throw new TypeError('invalid_batch_page');
+      return json(`/api/v1/batches/${batchId}/pages/${page}`, { method: 'PUT', body: JSON.stringify({ items, pageDigest }) });
+    },
+    finishBatch({ batchId, pageCount, finishedAt }) {
+      if (!DEVICE_ID.test(batchId) || !validateBatchFinish({ pageCount, finishedAt })) throw new TypeError('invalid_batch_finish');
+      return json(`/api/v1/batches/${batchId}/finish`, { method: 'POST', body: JSON.stringify({ pageCount, finishedAt }) });
+    },
+    listBatchItems({ batchId, cursor = null, limit = 200 }) {
+      if (!DEVICE_ID.test(batchId) || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new TypeError('invalid_batch_query');
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (cursor) query.set('cursor', cursor);
+      return json(`/api/v1/batches/${batchId}/items?${query}`);
+    },
+    listBatches({ cursor = null, limit = 100, deviceId = null } = {}) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 || deviceId !== null && !DEVICE_ID.test(deviceId)) throw new TypeError('invalid_batch_query');
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (cursor) query.set('cursor', cursor);
+      if (deviceId) query.set('deviceId', deviceId);
+      return json(`/api/v1/batches?${query}`);
+    },
     async latest() {
       try { return await json('/api/v1/snapshots/latest'); }
       catch (error) {
@@ -265,9 +306,29 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
 
     async listExtensions() { return json('/api/v1/extensions'); },
 
+    async reportExtensionScopes(scopes) {
+      if (!Array.isArray(scopes) || scopes.length > 1000 || scopes.some(scope => !scope || typeof scope.name !== 'string'
+        || !/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '') || Object.keys(scope).some(key => !['name', 'scopeId'].includes(key)))) {
+        throw new TypeError('invalid_extension_scopes');
+      }
+      const body = JSON.stringify({ scopes });
+      if (Buffer.byteLength(body) > 1024 * 1024) throw new TypeError('extension_scopes_too_large');
+      return json('/api/v1/extensions/scopes', { method: 'PUT', body });
+    },
+
+    async listExtensionScopes() { return json('/api/v1/extensions/scopes'); },
+
     async reportExtensionInstallations(installations) {
       if (!Array.isArray(installations)) throw new TypeError('invalid extension installations');
       return json('/api/v1/extensions/installations', { method: 'PUT', body: JSON.stringify({ installations }) });
+    },
+
+    async reportExtensionInventory(report) {
+      if (!report || report.protocolVersion !== 2 || !Number.isSafeInteger(report.generation) || report.generation < 1
+        || !validInventoryEntries(report.extensions)) throw new TypeError('invalid_extension_inventory');
+      const body = JSON.stringify(report);
+      if (Buffer.byteLength(body) > 1024 * 1024) throw new TypeError('extension_inventory_too_large');
+      return json('/api/v1/extensions/inventory', { method: 'PUT', body });
     },
 
     async downloadExtension(name, version) {

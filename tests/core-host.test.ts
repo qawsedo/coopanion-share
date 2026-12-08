@@ -13,7 +13,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 /** stop()'s wait for extensions in the `installing-stuck` run; its shutdown countdown is 100 ms. */
 const STUCK_EXTENSIONS_MS = 300;
 
-async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'installing-hung' | 'installing-stuck') {
+async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'installing-hung' | 'installing-stuck' | 'inventory') {
   const root = mkdtempSync(join(tmpdir(), 'coo-core-host-'));
   roots.push(root);
   mkdirSync(join(root, 'core'));
@@ -35,6 +35,11 @@ async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'ins
       }
       if (msg.type === 'test:exit') process.exit(0);
     });
+    if (process.env.COOPANION_TEST_STOP === 'inventory') {
+      process.send({ type: 'companion:sync-inventory', generation: 1, extensions: [], localContext: { dataDir: process.cwd(), extensions: {} } });
+      process.send({ type: 'companion:sync-inventory', generation: 2, extensions: [{ name: '../../invalid' }], localContext: {} });
+      process.send({ type: 'companion:sync-inventory', complete: false, reason: 'inventory_unavailable' });
+    }
     process.send({ type: 'companion:ready', port: 1, dataDir: process.cwd() });
   `);
   writeFileSync(join(root, 'drive.cjs'), `
@@ -44,6 +49,8 @@ async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'ins
     const host = new CoreHost({ appRoot: process.cwd(), logDir, env: process.env, resolveProxy: async () => 'DIRECT' });
     const states = [];
     const exits = [];
+    const inventories = [];
+    host.on('sync-inventory', report => inventories.push(report));
     host.on('state', (state, exit) => { states.push(state); if (exit) exits.push(exit); });
     (async () => {
       const ready = once(host, 'ready');
@@ -75,7 +82,7 @@ async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'ins
       require('node:fs').renameSync(require('node:path').join(process.cwd(), 'data'), require('node:path').join(process.cwd(), 'data-backup'));
       console.log(JSON.stringify({ code, signal, elapsed, original: original.pid, replacement,
         child: host.child, port: host.port, state: host.state, crashes: host.crashes, states, exits, logClosed: host.log?.closed,
-        settled: require('node:fs').existsSync('settled') }));
+        settled: require('node:fs').existsSync('settled'), inventories }));
     })().catch((err) => { console.error(err); process.exitCode = 1; host.child?.kill('SIGKILL'); });
   `);
   const child = spawn(require('electron'), [join(root, 'drive.cjs')], {
@@ -94,6 +101,12 @@ async function exercise(mode: 'clean' | 'hung' | 'console' | 'installing' | 'ins
 }
 
 describe('Core shutdown', () => {
+  it('forwards complete local inventory reports and rejects malformed child messages', async () => {
+    const result = await exercise('inventory');
+    expect(result.inventories).toEqual([{ generation: 1, extensions: [], localContext: {
+      dataDir: expect.any(String), extensions: {},
+    } }, { complete: false, reason: 'inventory_unavailable' }]);
+  });
   it.each(['installing', 'installing-hung'] as const)('waits past the grace period for mutations, then resumes the shutdown deadline (%s)', async mode => {
     const result = await exercise(mode);
     expect(result).toMatchObject({ settled: true, child: null, state: 'stopped', crashes: [] });

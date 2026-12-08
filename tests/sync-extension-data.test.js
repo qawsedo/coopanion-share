@@ -26,6 +26,8 @@ describe('shared extension data', () => {
     writeFileSync(join(directory, 'auth', 'token.json'), '{"secret":true}');
     const source = createSyncSourceAdapter({ homeDir: root, extensionsDir: join(root, 'extensions') });
     expect(source.scan()).toEqual([expect.objectContaining({ objectId: 'extension/fixture-tools/data/templates.json', objectType: 'extension-data' })]);
+    expect(source.canDeleteMissingExtensionObject('extension/fixture-tools/data/removed.json')).toBe(true);
+    expect(source.canDeleteMissingExtensionObject('extension/fixture-tools/auth/token.json')).toBe(false);
     expect(classifyExtensionPath('fixture-tools/auth/token.json')).toBe('private');
     expect(() => sharedExtensionObjectId('fixture-tools', 'auth/token.json')).toThrow(/private/iu);
   });
@@ -42,5 +44,26 @@ describe('shared extension data', () => {
     source.apply({ objectId, objectType: 'extension-data', payload: { kind: 'deleted', path: 'data/settings.json' } });
     expect(() => readFileSync(join(directory, 'data', 'settings.json'))).toThrow();
     expect(readFileSync(join(directory, 'auth', 'token.json'), 'utf8')).toBe('keep-local');
+  });
+
+  it('scans and applies an explicitly approved discovered scope', () => {
+    const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-data-')); roots.push(root);
+    const directory = extension(root, 'fixture-tools', []); const dataRoot = join(root, 'external', 'gallery');
+    mkdirSync(dataRoot, { recursive: true }); writeFileSync(join(dataRoot, 'items.json'), '{"local":true}');
+    const scope = { extensionName: 'fixture-tools', scopeId: 'a'.repeat(64), state: 'approved', absoluteRoot: dataRoot };
+    const source = createSyncSourceAdapter({ homeDir: root, extensionsDir: join(root, 'extensions'), extensionScopes: () => [scope] });
+    const objectId = `extension/fixture-tools/scope-${scope.scopeId}/items.json`;
+    expect(source.scan()).toEqual([expect.objectContaining({ objectId, objectType: 'extension-data' })]);
+    source.apply({ objectId, objectType: 'extension-data', payload: { kind: 'file', path: `scope-${scope.scopeId}/items.json`, contentBase64: Buffer.from('{"remote":true}').toString('base64') } });
+    expect(readFileSync(join(dataRoot, 'items.json'), 'utf8')).toBe('{"remote":true}');
+  });
+
+  it('does not authorize deletion when an approved extension data root is unavailable', () => {
+    const root = mkdtempSync(join(process.cwd(), 'scratch', 'coo-extension-data-')); roots.push(root);
+    extension(root, 'fixture-tools', []);
+    const scope = { extensionName: 'fixture-tools', scopeId: 'b'.repeat(64), state: 'unavailable', absoluteRoot: join(root, 'external', 'missing') };
+    const source = createSyncSourceAdapter({ homeDir: root, extensionsDir: join(root, 'extensions'), extensionScopes: () => [scope] });
+    source.scan();
+    expect(source.canDeleteMissingExtensionObject(`extension/fixture-tools/scope-${scope.scopeId}/items.json`)).toBe(false);
   });
 });

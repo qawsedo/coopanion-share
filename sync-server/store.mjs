@@ -637,8 +637,16 @@ export class SyncStore {
     return change ? this.readAccountChangePayload(change) : null;
   }
 
+  readBatchChangePayload(accountId, item) {
+    const change = this.db.prepare(`SELECT c.object_key AS objectKey, c.payload_sha256 AS payloadDigest,
+      c.payload_bytes AS payloadBytes FROM account_changes c WHERE c.account_id = ?
+        AND c.object_id = ? AND c.object_type = ? AND c.version = ?`)
+      .get(accountId, item.objectId, item.objectType, item.version);
+    return change ? this.readAccountChangePayload(change) : null;
+  }
+
   recordAccess({ accountId, deviceId = null, objectKind, objectId, action }) {
-    if (!['snapshot-entry', 'change'].includes(objectKind) || typeof objectId !== 'string' || !objectId
+    if (!['snapshot-entry', 'change', 'batch-item'].includes(objectKind) || typeof objectId !== 'string' || !objectId
       || objectId.length > 512 || !['preview-reveal', 'download'].includes(action)) throw new Error('invalid_access_audit');
     if (deviceId) {
       const device = this.db.prepare('SELECT account_id AS accountId FROM devices WHERE id = ?').get(deviceId);
@@ -651,6 +659,19 @@ export class SyncStore {
   accountObjectHead(accountId, objectId) {
     return this.db.prepare('SELECT version, sequence FROM account_object_heads WHERE account_id = ? AND object_id = ?')
       .get(accountId, objectId) ?? null;
+  }
+
+  listExtensionDataHeads(accountId, { cursor = null, limit = 10 } = {}) {
+    const rows = this.db.prepare(`SELECT c.object_id AS objectId, c.version, c.device_id AS deviceId, d.label AS deviceName,
+      c.payload_sha256 AS payloadDigest, c.payload_bytes AS payloadBytes, c.object_key AS objectKey
+      FROM account_object_heads h JOIN account_changes c ON c.sequence=h.sequence
+      JOIN devices d ON d.id=c.device_id AND d.account_id=c.account_id
+      WHERE c.account_id=? AND c.object_type='extension-data' AND (? IS NULL OR c.object_id COLLATE NOCASE > ?)
+      ORDER BY c.object_id COLLATE NOCASE LIMIT ?`).all(accountId, cursor, cursor, limit + 1);
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit).map(row => ({ objectId: row.objectId, version: row.version, deviceId: row.deviceId, deviceName: row.deviceName,
+      payload: this.readAccountChangePayload(row) }));
+    return { objects: page, cursor: hasMore ? page.at(-1)?.objectId ?? null : null, hasMore };
   }
 
   createCoreDevice(accountId) {
