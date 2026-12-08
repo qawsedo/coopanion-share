@@ -14,9 +14,10 @@ const safeStorage = {
 };
 const entry = { name: 'fixture-world', version: '1.0.0', kind: 'world', source: 'installed', worldIds: ['fixture'],
   platforms: [], installedState: 'installed', runningVersion: '1.0.0', reason: null };
-const report = { generation: 1, extensions: [entry], localContext: { dataDir: 'C:/private-data', extensions: {
-  'fixture-world': { packageRoot: 'C:/private-program', config: {}, bindings: { roots: { 'ctx.dataDir': { rootKind: 'deployment-data', absoluteRoot: 'C:/private-data' } } } },
-} } };
+const privateData = join(process.cwd(), 'private-data');
+const report = { generation: 1, extensions: [entry], localContext: { dataDir: privateData, extensions: {
+  'fixture-world': { packageRoot: join(process.cwd(), 'private-program'), config: {} },
+}, bindings: { 'fixture-world': { roots: { 'ctx.dataDir': { rootKind: 'deployment-data', absoluteRoot: privateData } } } } } };
 
 it('encrypts local context and persists monotonic generations without acknowledging newer content', () => {
   const { createExtensionInventory } = require('../app/sync/extension-inventory.cjs');
@@ -57,7 +58,7 @@ it('merges pending installations and removals using only direct package metadata
     ]));
     const idle = mergeInstalledInventory({ report: { ...report, extensions: [{ ...entry, runningVersion: null }] }, extensionsDir: root });
     expect(idle.extensions.find(item => item.name === entry.name)).toMatchObject({ version: '2.0.0', runningVersion: null, installedState: 'pending-install' });
-    expect(idle.localContext.extensions['fixture-world'].bindings).toEqual(report.localContext.extensions['fixture-world'].bindings);
+    expect(idle.localContext.bindings).toEqual(report.localContext.bindings);
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: {} }));
     const removed = mergeInstalledInventory({ report, extensionsDir: root });
     expect(removed.extensions).toEqual([expect.objectContaining({ name: 'fixture-world', version: null, runningVersion: '1.0.0', installedState: 'pending-uninstall' })]);

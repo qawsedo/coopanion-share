@@ -32,6 +32,7 @@ it('reports real bundled and direct extension versions with local paths kept sep
     expect(JSON.stringify(report.extensions)).not.toContain(root.replaceAll('\\', '\\\\'));
     expect(report.localContext.dataDir).toBe(join(root, 'data'));
     expect(report.localContext.extensions['fixture-bundled']).toMatchObject({ packageRoot: bundledRoot, config: { gallery: { dataDir: 'local-gallery' } } });
+    expect(report.localContext.bindings['fixture-bundled'].roots['ctx.dataDir']).toEqual({ rootKind: 'deployment-data', absoluteRoot: join(root, 'data') });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

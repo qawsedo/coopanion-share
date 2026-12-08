@@ -23,6 +23,10 @@ function validLocalReport(report) {
   return record(report) && Number.isSafeInteger(report.generation) && report.generation > 0
     && validInventoryEntries(report.extensions) && record(report.localContext) && typeof report.localContext.dataDir === 'string'
     && isAbsolute(report.localContext.dataDir) && record(report.localContext.extensions)
+    && (report.localContext.bindings === undefined || record(report.localContext.bindings)
+      && Object.entries(report.localContext.bindings).every(([name, binding]) => nameIsValid(name) && record(binding) && record(binding.roots)
+        && Object.entries(binding.roots).every(([key, root]) => text(key) && record(root) && text(root.rootKind, 80)
+          && typeof root.absoluteRoot === 'string' && isAbsolute(root.absoluteRoot))))
     && Object.entries(report.localContext.extensions).every(([name, item]) => nameIsValid(name) && record(item)
       && typeof item.packageRoot === 'string' && isAbsolute(item.packageRoot) && record(item.config));
 }
@@ -50,8 +54,7 @@ function mergeInstalledInventory({ report, extensionsDir }) {
       source: 'installed', worldIds: running?.worldIds ?? [], platforms: Array.isArray(metadata?.os) ? metadata.os : [],
       installedState: !version ? 'failed' : pending ? 'pending-install' : running?.installedState === 'failed' ? 'failed' : 'installed',
       runningVersion: running?.runningVersion ?? null, reason: reason ?? (pending ? 'restart_required' : running?.reason ?? null) });
-    localContext.extensions[name] = { packageRoot: existsSync(root) ? realpathSync(root) : root, config: localContext.extensions[name]?.config ?? {},
-      ...(localContext.extensions[name]?.bindings ? { bindings: localContext.extensions[name].bindings } : {}) };
+    localContext.extensions[name] = { packageRoot: existsSync(root) ? realpathSync(root) : root, config: localContext.extensions[name]?.config ?? {} };
   }
   for (const [name, item] of entries) if (item.source === 'installed' && !Object.hasOwn(dependencies, name)) {
     entries.set(name, { ...item, version: null, installedState: 'pending-uninstall', reason: 'restart_required' });

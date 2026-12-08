@@ -35,7 +35,8 @@ function metadata(root: string, name: string): { value: PackageMetadata | null; 
 
 export function buildSyncInventory({ bundled, extensions, config, dataDir }: InventoryOptions) {
   const entries = new Map<string, SyncInventoryEntry>();
-  const context: Record<string, { packageRoot: string; config: Record<string, unknown>; bindings: { roots: Record<string, { rootKind: string; absoluteRoot: string }> } }> = {};
+  const context: { extensions: Record<string, { packageRoot: string; config: Record<string, unknown> }>;
+    bindings: Record<string, { roots: Record<string, { rootKind: string; absoluteRoot: string }> }> } = { extensions: {}, bindings: {} };
   const add = (name: string, root: string, kind: Kind | null, worldIds: string[], source: SyncInventoryEntry['source'], running?: RunningExtension) => {
     const { value, reason } = metadata(root, name);
     const version = value?.version ?? null;
@@ -46,9 +47,9 @@ export function buildSyncInventory({ bundled, extensions, config, dataDir }: Inv
     entries.set(name, { name, version, kind: packageKind && ['world', 'provider', 'bot'].includes(packageKind) ? packageKind : kind, source, worldIds: [...new Set(worldIds)].sort(),
       platforms: Array.isArray(value?.os) ? value.os.filter(v => typeof v === 'string') : [], installedState, runningVersion,
       reason: reason ?? (installedState === 'failed' ? 'extension_load_failed' : installedState === 'pending-install' ? 'restart_required' : null) });
-    context[name] = { packageRoot: existsSync(root) ? realpathSync(root) : root,
-      config: Object.fromEntries(worldIds.filter(id => config.worlds?.[id] !== undefined).map(id => [id, config.worlds![id]])),
-      bindings: { roots: { 'ctx.dataDir': { rootKind: 'deployment-data', absoluteRoot: dataDir } } } };
+    context.extensions[name] = { packageRoot: existsSync(root) ? realpathSync(root) : root,
+      config: Object.fromEntries(worldIds.filter(id => config.worlds?.[id] !== undefined).map(id => [id, config.worlds![id]])) };
+    context.bindings[name] = { roots: { 'ctx.dataDir': { rootKind: 'deployment-data', absoluteRoot: dataDir } } };
   };
   for (const item of bundled) add(item.name, item.packageRoot, item.kind, item.worldIds, 'bundled');
   const manifestFile = join(extensions.dir, 'package.json');
@@ -70,5 +71,5 @@ export function buildSyncInventory({ bundled, extensions, config, dataDir }: Inv
       installedState: 'pending-uninstall', runningVersion: record.loaded ? record.version : null, reason: 'restart_required' });
   }
   return { generation: 1, extensions: [...entries.values()].sort((a, b) => a.name.localeCompare(b.name)),
-    localContext: { dataDir, extensions: context } };
+    localContext: { dataDir, ...context } };
 }
