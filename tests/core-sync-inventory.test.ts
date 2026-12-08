@@ -47,3 +47,16 @@ it('preserves installed and running versions separately across an on-disk upgrad
     expect(report.extensions[0]).toMatchObject({ version: '2.0.0', runningVersion: '1.0.0', installedState: 'pending-install' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('does not flag an installed idle bot package as waiting for restart', () => {
+  const root = mkdtempSync(join(process.cwd(), 'scratch', 'core-idle-'));
+  try {
+    mkdirSync(join(root, 'node_modules', 'fixture-bot'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { 'fixture-bot': '^1' } }));
+    writeFileSync(join(root, 'node_modules', 'fixture-bot', 'package.json'), JSON.stringify({ name: 'fixture-bot', version: '1.0.0', cortico: { kind: 'bot' } }));
+    const report = buildSyncInventory({ bundled: [], extensions: { dir: root, records: [
+      { name: 'fixture-bot', version: '1.0.0', loaded: false, idle: true, kind: 'bot' },
+    ], worldOwners: {} }, config: {}, dataDir: join(root, 'data') });
+    expect(report.extensions[0]).toMatchObject({ version: '1.0.0', runningVersion: null, installedState: 'installed', reason: null });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

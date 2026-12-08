@@ -40,8 +40,8 @@ export function buildSyncInventory({ bundled, extensions, config, dataDir }: Inv
     const { value, reason } = metadata(root, name);
     const version = value?.version ?? null;
     const runningVersion = source === 'bundled' ? version : running?.loaded ? running.version : null;
-    const installedState = !version ? 'failed' : source === 'installed' && version !== running?.version ? 'pending-install'
-      : running && !running.loaded && !running.idle ? 'failed' : 'installed';
+    const installedState = !version ? 'failed' : source === 'installed' && running && !running.loaded && !running.idle ? 'failed'
+      : source === 'installed' && version !== running?.version ? 'pending-install' : 'installed';
     const packageKind = value?.cortico?.kind;
     entries.set(name, { name, version, kind: packageKind && ['world', 'provider', 'bot'].includes(packageKind) ? packageKind : kind, source, worldIds: [...new Set(worldIds)].sort(),
       platforms: Array.isArray(value?.os) ? value.os.filter(v => typeof v === 'string') : [], installedState, runningVersion,
