@@ -27,4 +27,20 @@ it('lists safe discovery summaries and approves only a current complete scope', 
   expect(scopes).toEqual([expect.objectContaining({ extensionName: 'fixture-tools', relativeRoot: 'data', state: 'candidate', fileCount: 1 })]);
   expect(scopes[0]).not.toHaveProperty('absoluteRoot');
   expect(service.approve({ scopeId: scopes[0].scopeId, scanDigest: scopes[0].scanDigest })).toMatchObject({ state: 'approved' });
+  writeFileSync(join(dataRoot, 'settings.json'), '{"password":"private-value"}');
+  service.scan({ inventory, localContext });
+  expect(service.scopes()[0]).toMatchObject({ state: 'blocked', reason: 'sensitive_content' });
+  expect(() => service.approve({ scopeId: scopes[0].scopeId, scanDigest: scopes[0].scanDigest })).toThrow('discovery_changed');
+});
+
+it('rescans the source before approving a saved discovery result', () => {
+  const { createExtensionDiscoveryService } = require('../app/sync/extension-discovery-service.cjs');
+  const root = mkdtempSync(join(process.cwd(), 'scratch', 'discovery-service-')); roots.push(root);
+  const packageRoot = join(root, 'fixture-tools'), data = join(packageRoot, 'data'); mkdirSync(data, { recursive: true });
+  writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name: 'fixture-tools', version: '1.0.0', coopanion: { sharedData: ['data'] } }));
+  writeFileSync(join(data, 'items.json'), '{}');
+  const service = createExtensionDiscoveryService({ filePath: join(root, 'state.bin'), safeStorage });
+  const reports = service.scan({ inventory: { extensions: [{ name: 'fixture-tools', version: '1.0.0', source: 'installed' }] }, localContext: { extensions: { 'fixture-tools': { packageRoot } } } });
+  writeFileSync(join(data, 'new.json'), '{"new":true}');
+  expect(() => service.approve({ scopeId: reports[0].scopeId, scanDigest: reports[0].scanDigest })).toThrow('discovery_changed');
 });

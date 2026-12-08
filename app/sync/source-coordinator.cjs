@@ -47,7 +47,9 @@ function createSyncCoordinator({ source, state, queue, manager }) {
   }
 
   async function applyRemote(change) {
-    if (source.apply(change) === 'restart-required') restartRequired = true;
+    const result = source.apply(change);
+    if (result !== true && result !== 'restart-required') return false;
+    if (result === 'restart-required') restartRequired = true;
     const current = state.read();
     recordHead(current, change, change.version);
     return true;

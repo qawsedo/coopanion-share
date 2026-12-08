@@ -220,7 +220,7 @@ describe('server extension repository', () => {
       body: JSON.stringify({ installations: [{ name: 'fixture-tools', version: '1.0.0', sha256 }] }) });
     const scopeId = 'a'.repeat(64);
     const granted = await fetch(`${baseUrl}/api/v1/extensions/scopes`, { method: 'PUT', headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ scopes: [{ name: 'fixture-tools', scopeId }] }) });
+      body: JSON.stringify({ scopes: [{ name: 'fixture-tools', scopeId, version: '1.0.0', scopeProof: 'b'.repeat(64) }] }) });
     expect(granted.status).toBe(200);
     const payload = { kind: 'file', path: `scope-${scopeId}/items.json`, contentBase64: Buffer.from('{}').toString('base64') };
     const objectId = `extension/fixture-tools/scope-${scopeId}/items.json`;
@@ -234,7 +234,7 @@ describe('server extension repository', () => {
       body: JSON.stringify({ objectId: secondObjectId, objectType: 'extension-data', baseVersion: null, operationId: 'scoped-data-2', payload: secondPayload,
         payloadDigest: createHash('sha256').update(JSON.stringify(secondPayload)).digest('hex') }) })).status).toBe(201);
     const listed = await fetch(`${baseUrl}/api/v1/extensions/scopes`, { headers: { cookie } });
-    expect(await listed.json()).toEqual({ scopes: [{ name: 'fixture-tools', scopeId }] });
+    expect(await listed.json()).toEqual({ scopes: [{ name: 'fixture-tools', scopeId, version: '1.0.0', scopeProof: 'b'.repeat(64) }] });
     const sharedData = await fetch(`${baseUrl}/api/v1/auth/extensions/data?limit=1`, { headers: { cookie } });
     const page = await sharedData.json();
     expect(page).toMatchObject({ objects: [{ objectId, path: `scope-${scopeId}/items.json`, deviceName: 'fixture desktop', preview: { content: {} } }], cursor: objectId, hasMore: true });

@@ -538,7 +538,7 @@ export class SyncStore {
       || !Array.isArray(event.items) || event.items.length > 500) throw new Error('invalid_history_event');
     for (const item of event.items) {
       if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !itemKeys.includes(key))
-        || typeof item.objectId !== 'string' || !item.objectId || item.objectId.length > 240
+        || typeof item.objectId !== 'string' || !item.objectId || Buffer.byteLength(item.objectId) > 4096
         || typeof item.objectType !== 'string' || !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'].includes(item.objectType)
         || !['upload', 'download'].includes(item.direction)
         || (item.version != null && (!Number.isSafeInteger(item.version) || item.version < 1))

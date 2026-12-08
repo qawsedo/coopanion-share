@@ -105,6 +105,23 @@ it('retains a real immutable-version conflict while publishing, installing and r
   expect(attempts.at(-1).key).not.toBe(conflictAttempts[0].key);
 });
 
+it('records a valid batch result when it reports an approved scope', async () => {
+  const f = await fixture();
+  const local = join(f.root, 'local');
+  const dependencies = localExtensions(local, ['fixture-scoped']);
+  const directory = join(local, 'node_modules', 'fixture-scoped');
+  await publish(f, directory, 'fixture-scoped');
+  const emitted = [];
+  const result = await createExtensionSync({ ...dependencies,
+    extensionScopes: () => [{ extensionName: 'fixture-scoped', extensionVersion: '1.0.0', scopeProof: 'b'.repeat(64), scopeId: 'a'.repeat(64), state: 'approved' }],
+  }).sync({ serverUrl: f.baseUrl, deviceToken: f.token, onItem: async item => emitted.push(item) });
+  expect(result.items.every(validateBatchItem)).toBe(true);
+  expect(emitted).toEqual(result.items);
+  expect(result.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ objectType: 'extension-scope', action: 'report', status: 'uploaded' }),
+  ]));
+});
+
 it('records a real installer error returned by the agent beside successful installations', async () => {
   const f = await fixture();
   for (const name of ['fixture-broken', 'fixture-working']) {

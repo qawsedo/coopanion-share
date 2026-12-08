@@ -101,4 +101,5 @@ function discoverExtensionData({ inventory, localContext, evidenceByExtension = 
   }
   return reports;
 }
-module.exports = { discoverExtensionData, scopeIdFor };
+const hasSensitiveContent = content => !content.includes(0) && SECRET.test(content.toString('utf8'));
+module.exports = { discoverExtensionData, scopeIdFor, hasSensitiveContent };

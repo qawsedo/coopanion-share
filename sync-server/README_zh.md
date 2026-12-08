@@ -15,7 +15,7 @@
 
 `GET /api/v1/capabilities` 返回 `inventory: 2`。设备使用单调递增的每设备 generation，通过 `PUT /api/v1/extensions/inventory` 完整上报本机清单。未发布程序包的扩展也会显示。相同 generation 和内容可重复上报；复用 generation 但内容不同或发送旧 generation 返回 `409`。清单分别保存磁盘安装版本和 Core 运行版本，不包含本机路径或配置。
 
-桌面端仅静态解析已安装扩展的源码，不执行扩展代码。发现的数据目录先显示在桌面「设备与同步」页；用户逐项批准且扫描完整后，目录文件才会进入 `extension-data` 变更流。目录路径保存在桌面加密状态中；疑似凭据、链接、不可读文件和超过 700 KiB 的文件不会上传。设备通过 `PUT /api/v1/extensions/scopes` 发布已批准范围，服务器只接受已安装包的范围并再次校验每个对象路径。账户会话通过 `GET /api/v1/extensions/inventory` 查看各桌面的已安装扩展，通过 `GET /api/v1/auth/extensions/data` 查看已同步扩展数据；网页端没有安装或卸载扩展的接口。
+桌面端仅静态解析已安装扩展的源码，不执行扩展代码。发现的数据目录先显示在桌面「设备与同步」页；用户逐项批准且扫描完整后，目录文件才会进入 `extension-data` 变更流。目录路径保存在桌面加密状态中；疑似凭据、链接、不可读文件和超过 700 KiB 的文件不会上传。每项范围授权绑定报告设备、扩展版本和扫描证明；设备提交新清单时会替换该设备先前的范围授权。传统对象 ID 无法表示扩展名或路径时，使用 UTF-8 十六进制编码的 `extension-v2` 对象 ID。账户会话通过 `GET /api/v1/extensions/inventory` 查看各桌面的已安装扩展，通过 `GET /api/v1/auth/extensions/data` 查看已同步扩展数据；网页端没有安装或卸载扩展的接口。
 
 ## 运行
 

@@ -5,6 +5,7 @@ import { connect as tlsConnect } from 'node:tls';
 import { createReadStream, readFileSync, statSync, statfsSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { decodeSnapshot, SNAPSHOT_LIMITS } from '../app/sync/snapshot-format.cjs';
 import { createSyncSourceAdapter } from '../app/sync/source-adapter.cjs';
@@ -13,13 +14,14 @@ import { verifyPassword } from './auth.mjs';
 import { createExtensionRepository } from './extensions.mjs';
 import { createRemoteAgent } from './remote-agent.mjs';
 import { parseRemoteRequest } from '../app/sync/remote-agent-protocol.cjs';
-import { classifyExtensionPath, sharedExtensionObjectId } from '../app/sync/extension-policy.cjs';
+import { classifyExtensionPath, parseSharedExtensionObjectId } from '../app/sync/extension-policy.cjs';
 import { createBackupStore } from './backup-store.mjs';
 import { createBackupScheduler, nextBackupTime } from './backup-scheduler.mjs';
 import { createS3BackupRemote } from './backup-remote.mjs';
 import { createMonitoring } from './monitoring.mjs';
 import { formatPreview } from './content-preview.mjs';
 import { createBatchRepository } from './batches.mjs';
+import { createFileObjectRepository } from './file-objects.mjs';
 import { SYNC_V2_LIMITS, validateBatchStart, validateBatchPage, validateBatchFinish } from '../app/sync/protocol.cjs';
 
 const JSON_LIMIT = 16 * 1024;
@@ -34,7 +36,7 @@ const validBatchReference = value => REQUEST_ID.test(value.batchId ?? '') && typ
   && value.itemId.length > 0 && Buffer.byteLength(value.itemId) <= 128 && !/[\u0000-\u001f\u007f]/u.test(value.itemId);
 const isSyncApiRoute = path => path === '/api/v1/changes' || path === '/api/v1/changes/ack'
   || path === '/api/v1/capabilities' || path === '/api/v1/batches' || path.startsWith('/api/v1/batches/')
-  || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
+  || path.startsWith('/api/v1/file-objects') || path.startsWith('/api/v1/snapshots') || path.startsWith('/api/v1/extensions/');
 const encodePageCursor = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const decodePageCursor = value => {
   if (!value) return null;
@@ -106,13 +108,8 @@ function validConflictPayload(objectId, objectType, payload) {
         && (!Object.hasOwn(payload.companion, 'contextRing') || typeof payload.companion.contextRing === 'boolean'));
   }
   if (objectType === 'extension-data') {
-    if (typeof objectId !== 'string' || !objectId.startsWith('extension/')) return false;
-    const parts = objectId.slice('extension/'.length).split('/');
-    const nameParts = parts[0]?.startsWith('@') ? 2 : 1;
-    if (parts.length <= nameParts) return false;
-    const name = parts.slice(0, nameParts).join('/');
-    const path = parts.slice(nameParts).join('/');
-    try { if (sharedExtensionObjectId(name, path) !== objectId || classifyExtensionPath(`${name}/${path}`) !== 'shared') return false; }
+    let name, path;
+    try { ({ name, path } = parseSharedExtensionObjectId(objectId)); if (classifyExtensionPath(`${name}/${path}`) !== 'shared') return false; }
     catch { return false; }
     if (payload?.kind === 'deleted') return payload.path === path && Object.keys(payload).every(key => ['kind', 'path'].includes(key));
     return payload?.kind === 'file' && payload.path === path && typeof payload.contentBase64 === 'string'
@@ -185,6 +182,12 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     return { disk, backups: { latestAgeMs: store.listBackups().at(-1)?.createdAt ? Date.now() - Date.parse(store.listBackups().at(-1).createdAt) : null }, jobs: { failed: jobs.filter(job => job.status === 'failed').length }, remote: { authorizationErrors: 0 } };
   } });
   const extensions = createExtensionRepository({ store, extensionDir: extensionDir ? resolve(extensionDir) : undefined });
+  const fileObjects = createFileObjectRepository({ store });
+  fileObjects.expireUploads();
+  const fileUploadExpiryTimer = setInterval(() => {
+    try { fileObjects.expireUploads(); } catch (error) { console.error('file upload cleanup failed', { code: error.code ?? 'internal' }); }
+  }, 60_000);
+  fileUploadExpiryTimer.unref();
   const remoteAgent = createRemoteAgent({ store });
   const coreSources = coreDataDir ? createSyncSourceAdapter({ homeDir: resolve(coreDataDir, 'home'), extensionsDir: resolve(coreDataDir, 'extensions') }) : null;
   const coreAccount = ownerEmail ? store.ownerAccount(ownerEmail) : null;
@@ -367,6 +370,59 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         try { return respond(res, 200, batchHistoryPage(identity.accountId, url)); }
         catch (error) { if (error.status === 400) return respond(res, 400, { error: error.code }); throw error; }
       }
+      const fileRoute = /^\/api\/v1\/(auth\/data\/)?file-objects(?:\/(uploads)(?:\/([0-9a-f-]{36})(?:\/(complete|chunks\/([0-9]+)))?)?|\/([a-f0-9]{64}))$/u.exec(path);
+      if (fileRoute) {
+        const accountRead = Boolean(fileRoute[1]);
+        const identity = accountRead ? admin(req, res) : store.authenticateDevice(bearer(req) ?? '');
+        if (!identity?.accountId) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
+        if (accountRead && (req.method !== 'GET' || !fileRoute[6])) return respond(res, 405, { error: 'method_not_allowed' });
+        try {
+          if (fileRoute[2] && !fileRoute[3] && req.method === 'POST') {
+            const body = await jsonBody(req);
+            if (Object.keys(body).some(key => !['scopeId', 'sha256', 'bytes'].includes(key))) return respond(res, 400, { error: 'invalid_file_upload' });
+            const result = fileObjects.beginUpload({ device: identity, ...body });
+            return respond(res, result.duplicate ? 200 : 201, result);
+          }
+          if (fileRoute[3]) {
+            const input = { device: identity, uploadId: fileRoute[3] };
+            if (!fileRoute[4] && req.method === 'GET') return respond(res, 200, fileObjects.uploadStatus(input));
+            if (fileRoute[4] === 'complete' && req.method === 'POST') return respond(res, 200, fileObjects.completeUpload(input));
+            if (fileRoute[5] !== undefined && req.method === 'PUT') {
+              if (String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase() !== 'application/octet-stream') return respond(res, 415, { error: 'unsupported_media_type' });
+              const bytes = await readBody(req, SYNC_V2_LIMITS.chunkBytes);
+              return respond(res, 200, fileObjects.writeChunk({ ...input, index: Number(fileRoute[5]), sha256: req.headers['x-chunk-sha256'], bytes }));
+            }
+          }
+          if (fileRoute[6] && req.method === 'GET') {
+            const sha256 = fileRoute[6]; const accountId = identity.accountId;
+            const total = fileObjects.objectInfo({ accountId, sha256 }).bytes; const requestedRange = req.headers.range;
+            let start = 0; let end = total - 1;
+            if (requestedRange !== undefined) {
+              const range = /^bytes=([0-9]*)-([0-9]*)$/u.exec(requestedRange);
+              if (!range || !total || !range[1] && !range[2]) return respond(res, 416, { error: 'file_range_invalid' }, { 'content-range': `bytes */${total}` });
+              if (range[1]) { start = Number(range[1]); end = range[2] ? Math.min(Number(range[2]), total - 1) : total - 1; }
+              else { const count = Number(range[2]); if (!Number.isSafeInteger(count) || count < 1) return respond(res, 416, { error: 'file_range_invalid' }, { 'content-range': `bytes */${total}` }); start = Math.max(0, total - count); }
+              if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= total || end < start) return respond(res, 416, { error: 'file_range_invalid' }, { 'content-range': `bytes */${total}` });
+            }
+            const first = total ? fileObjects.readRange({ accountId, sha256, start, end: Math.min(end, start + SYNC_V2_LIMITS.chunkBytes - 1) }).bytes : Buffer.alloc(0);
+            res.writeHead(requestedRange === undefined ? 200 : 206, { 'cache-control': 'no-store', 'content-type': 'application/octet-stream',
+              'content-length': String(Math.max(0, end - start + 1)), 'accept-ranges': 'bytes', 'x-file-sha256': sha256, etag: `"${sha256}"`,
+              ...(requestedRange === undefined ? {} : { 'content-range': `bytes ${start}-${end}/${total}` }) });
+            async function* chunks() {
+              yield first;
+              for (let offset = start + first.length; offset <= end; offset += SYNC_V2_LIMITS.chunkBytes) {
+                yield fileObjects.readRange({ accountId, sha256, start: offset, end: Math.min(end, offset + SYNC_V2_LIMITS.chunkBytes - 1) }).bytes;
+              }
+            }
+            await pipeline(Readable.from(chunks()), res);
+            return;
+          }
+          return respond(res, 405, { error: 'method_not_allowed' });
+        } catch (error) {
+          if (error.status && !res.headersSent) return respond(res, error.status, { error: error.code ?? 'invalid_request' });
+          throw error;
+        }
+      }
       const batchRoute = /^\/api\/v1\/(auth\/data\/)?batches(?:\/([0-9a-f-]{36})\/(items|finish|pages\/([0-9]+)))?$/u.exec(path);
       if (path === '/api/v1/capabilities' || batchRoute) {
         const accountRead = Boolean(batchRoute?.[1]);
@@ -374,7 +430,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!identity) { if (!accountRead) respond(res, 401, { error: 'unauthorized' }); return; }
         if (accountRead && req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
         if (path === '/api/v1/capabilities') return req.method === 'GET'
-          ? respond(res, 200, { batches: 2, inventory: 2, limits: { batchPageItems: SYNC_V2_LIMITS.batchPageItems,
+          ? respond(res, 200, { batches: 2, inventory: 2, fileObjects: 1, limits: { batchPageItems: SYNC_V2_LIMITS.batchPageItems,
             batchMaxItems: SYNC_V2_LIMITS.batchMaxItems, batchPageBytes: SYNC_V2_LIMITS.batchPageBytes } })
           : respond(res, 405, { error: 'method_not_allowed' });
         const input = { accountId: identity.accountId, deviceId: identity.id, batchId: batchRoute[2] };
@@ -488,7 +544,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         const session = sessionFor(req);
         const device = session ? null : store.authenticateDevice(bearer(req) ?? '');
         if (!session && !device?.accountId) return respond(res, 401, { error: 'unauthorized' });
-        return respond(res, 200, { scopes: extensions.listDataScopes(session?.accountId ?? device.accountId) });
+        return respond(res, 200, { scopes: extensions.listDataScopes(session?.accountId ?? device.accountId, device?.id ?? null) });
       }
       if (path === '/api/v1/extensions/scopes' && req.method === 'PUT') {
         const device = store.authenticateDevice(bearer(req) ?? '');
@@ -771,7 +827,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!session) return;
         const cursor = url.searchParams.get('cursor');
         const limit = Number(url.searchParams.get('limit') ?? 10);
-        if (cursor && (cursor.length > 240 || !cursor.startsWith('extension/')) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) return respond(res, 400, { error: 'invalid_extension_data_query' });
+        if (cursor && (Buffer.byteLength(cursor) > SYNC_V2_LIMITS.objectIdBytes || !/^(?:extension|extension-v2)\//u.test(cursor)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) return respond(res, 400, { error: 'invalid_extension_data_query' });
         const page = store.listExtensionDataHeads(session.accountId, { cursor, limit });
         const objects = page.objects.map(item => {
           const bytes = Buffer.from(item.payload.contentBase64, 'base64');
@@ -1370,7 +1426,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         const operationId = String(req.headers['idempotency-key'] ?? '');
         if (!body || typeof body !== 'object' || Array.isArray(body)
           || !IDEMPOTENCY_KEY.test(operationId) || body.operationId !== operationId
-          || typeof body.objectId !== 'string' || body.objectId.length > 240
+          || typeof body.objectId !== 'string' || Buffer.byteLength(body.objectId) > SYNC_V2_LIMITS.objectIdBytes
           || !/^[A-Za-z0-9._/-]+$/u.test(body.objectId) || body.objectId.split('/').some(part => !part || part === '.' || part === '..')
           || !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config'].includes(body.objectType)
           || !(body.baseVersion === null || Number.isSafeInteger(body.baseVersion) && body.baseVersion >= 1)
@@ -1378,10 +1434,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           || !Object.hasOwn(body, 'payload')) return respond(res, 400, { error: 'invalid_change' });
         if (body.objectType === 'extension-data') {
           if (!validConflictPayload(body.objectId, body.objectType, body.payload)) return respond(res, 400, { error: 'invalid_change_payload' });
-          const parts = body.objectId.slice('extension/'.length).split('/');
-          const nameParts = parts[0]?.startsWith('@') ? 2 : 1;
-          const name = parts.slice(0, nameParts).join('/');
-          const path = parts.slice(nameParts).join('/');
+          const { name, path } = parseSharedExtensionObjectId(body.objectId);
           if (!extensions.allowsData(device.accountId, device.id, name, path)) return respond(res, 400, { error: 'extension_data_not_declared' });
         }
         const owner = /^device\/([0-9a-f-]{36})\//iu.exec(body.objectId)?.[1];
@@ -1511,7 +1564,7 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   });
-  server.on('close', () => { clearInterval(notificationTimer); backupScheduler.stop(); store.close(); });
+  server.on('close', () => { clearInterval(notificationTimer); clearInterval(fileUploadExpiryTimer); backupScheduler.stop(); store.close(); });
   if (coreSources && coreSyncIntervalMs) {
     const coreSyncTimer = setInterval(syncCoreChanges, coreSyncIntervalMs);
     coreSyncTimer.unref();

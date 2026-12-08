@@ -77,6 +77,11 @@ export class ExtensionRepository {
         name TEXT NOT NULL, scope_id TEXT NOT NULL, created_at TEXT NOT NULL,
         PRIMARY KEY(account_id, name, scope_id)
       );
+      CREATE TABLE IF NOT EXISTS extension_data_scope_grants (
+        account_id TEXT NOT NULL REFERENCES accounts(id), device_id TEXT NOT NULL REFERENCES devices(id),
+        name TEXT NOT NULL, scope_id TEXT NOT NULL, extension_version TEXT NOT NULL, scope_proof TEXT NOT NULL,
+        created_at TEXT NOT NULL, PRIMARY KEY(account_id, device_id, name, scope_id)
+      );
     `);
     try { this.db.exec("ALTER TABLE extension_versions ADD COLUMN shared_data TEXT NOT NULL DEFAULT '[]'"); } catch (error) {
       if (!String(error?.message ?? error).includes('duplicate column name')) throw error;
@@ -122,21 +127,23 @@ export class ExtensionRepository {
       i.device_id AS deviceId, d.label AS deviceName FROM extension_installations i
       JOIN devices d ON d.id = i.device_id WHERE i.account_id = ? AND d.revoked_at IS NULL
       ORDER BY i.name, d.label, i.device_id`).all(accountId);
-    const inventory = this.db.prepare(`SELECT e.name, e.entry, d.label AS deviceName, e.device_id AS deviceId,
+    const inventoryRows = this.db.prepare(`SELECT e.name, e.entry, d.label AS deviceName, e.device_id AS deviceId,
       v.reported_at AS reportedAt FROM extension_inventory_entries e
       JOIN extension_inventory_devices v ON v.account_id=e.account_id AND v.device_id=e.device_id
       JOIN devices d ON d.id=e.device_id WHERE e.account_id=? AND d.revoked_at IS NULL
-      ORDER BY e.name, d.label, e.device_id`).all(accountId).map(row => {
+      ORDER BY e.name, d.label, e.device_id`).all(accountId);
+    const inventoryDevices = new Set(this.db.prepare(`SELECT device_id AS deviceId FROM extension_inventory_devices
+      WHERE account_id=?`).all(accountId).map(row => row.deviceId));
+    const inventory = inventoryRows.map(row => {
       const entry = JSON.parse(row.entry);
       if (entry.installedState === 'pending-uninstall') return null;
-      const version = entry.installedState === 'pending-uninstall' ? entry.runningVersion : entry.version;
+      const version = entry.version;
       const packageVersion = version && grouped.get(row.name)?.find(item => item.version === version);
       return { name: row.name, version, sha256: packageVersion?.sha256 ?? null, runningVersion: entry.runningVersion,
         installedState: entry.installedState, source: entry.source, kind: entry.kind, reportedAt: row.reportedAt,
         deviceId: row.deviceId, deviceName: row.deviceName };
     }).filter(Boolean);
-    const inventoryDevices = new Set(inventory.map(item => `${item.deviceId}:${item.name}`));
-    const installations = [...legacyInstallations.filter(item => !inventoryDevices.has(`${item.deviceId}:${item.name}`)), ...inventory];
+    const installations = [...legacyInstallations.filter(item => !inventoryDevices.has(item.deviceId)), ...inventory];
     const byName = new Map();
     for (const item of installations) {
       if (!byName.has(item.name)) byName.set(item.name, []);
@@ -228,10 +235,16 @@ export class ExtensionRepository {
 
   allowsData(accountId, deviceId, name, path) {
     const scopeMatch = /^scope-([a-f0-9]{64})\//u.exec(path);
-    if (scopeMatch) return classifyExtensionPath(`${name}/${path}`) === 'shared' && !!this.installedVersion(accountId, deviceId, name)
-      && this.db.prepare(`SELECT 1 FROM extension_data_scopes WHERE account_id = ? AND name = ? AND scope_id = ?`)
-        .get(accountId, name, scopeMatch[1]) !== undefined;
     const installed = this.installedVersion(accountId, deviceId, name);
+    const inventory = this.db.prepare(`SELECT json_extract(e.entry, '$.version') AS version FROM extension_inventory_entries e
+      JOIN extension_inventory_devices v ON v.account_id=e.account_id AND v.device_id=e.device_id
+      JOIN devices d ON d.id=e.device_id AND d.account_id=e.account_id
+      WHERE e.account_id=? AND e.device_id=? AND e.name=? AND d.revoked_at IS NULL
+        AND json_extract(e.entry, '$.installedState')='installed'`).get(accountId, deviceId, name);
+    const installedVersion = inventory?.version ?? installed?.version;
+    if (scopeMatch) return classifyExtensionPath(`${name}/${path}`) === 'shared' && !!installedVersion
+      && this.db.prepare(`SELECT 1 FROM extension_data_scope_grants WHERE account_id=? AND device_id=? AND name=? AND scope_id=?
+        AND extension_version=?`).get(accountId, deviceId, name, scopeMatch[1], installedVersion) !== undefined;
     if (!installed) return false;
     const row = this.db.prepare(`SELECT shared_data AS sharedData FROM extension_versions
       WHERE account_id = ? AND name = ? AND version = ? AND sha256 = ? AND withdrawn_at IS NULL`)
@@ -247,18 +260,33 @@ export class ExtensionRepository {
     if (!device) return { kind: 'device-not-found' };
     const validName = /^(?:@[a-z0-9][a-z0-9._~-]{0,63}\/)?[a-z0-9][a-z0-9._~-]{0,127}$/u;
     if (!Array.isArray(scopes) || scopes.length > 1000 || scopes.some(scope => !scope || typeof scope !== 'object'
-      || Object.keys(scope).some(key => !['name', 'scopeId'].includes(key)) || !validName.test(scope.name ?? '')
-      || !/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '')) || new Set(scopes.map(scope => `${scope.name}:${scope.scopeId}`)).size !== scopes.length) return { kind: 'invalid-scopes' };
-    if (scopes.some(scope => !this.installedVersion(accountId, deviceId, scope.name))) return { kind: 'package-not-installed' };
-    const insert = this.db.prepare(`INSERT INTO extension_data_scopes (account_id, device_id, name, scope_id, created_at)
-      VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_id, name, scope_id) DO UPDATE SET device_id=excluded.device_id`);
-    const now = new Date().toISOString();
-    for (const scope of scopes) insert.run(accountId, deviceId, scope.name, scope.scopeId, now);
+      || Object.keys(scope).some(key => !['name', 'scopeId', 'version', 'scopeProof'].includes(key)) || !validName.test(scope.name ?? '')
+      || !/^[a-f0-9]{64}$/u.test(scope.scopeId ?? '') || typeof scope.version !== 'string' || !scope.version.length
+      || !/^[a-f0-9]{64}$/u.test(scope.scopeProof ?? '')) || new Set(scopes.map(scope => `${scope.name}:${scope.scopeId}`)).size !== scopes.length) return { kind: 'invalid-scopes' };
+    for (const scope of scopes) {
+      const inventory = this.db.prepare(`SELECT json_extract(e.entry, '$.version') AS version FROM extension_inventory_entries e
+        JOIN extension_inventory_devices v ON v.account_id=e.account_id AND v.device_id=e.device_id
+        WHERE e.account_id=? AND e.device_id=? AND e.name=? AND json_extract(e.entry, '$.installedState')='installed'`).get(accountId, deviceId, scope.name);
+      const installed = this.installedVersion(accountId, deviceId, scope.name);
+      if ((inventory?.version ?? installed?.version) !== scope.version) return { kind: 'package-not-installed' };
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM extension_data_scope_grants WHERE account_id=? AND device_id=?').run(accountId, deviceId);
+      const insert = this.db.prepare(`INSERT INTO extension_data_scope_grants (account_id, device_id, name, scope_id, extension_version, scope_proof, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      const now = new Date().toISOString();
+      for (const scope of scopes) insert.run(accountId, deviceId, scope.name, scope.scopeId, scope.version, scope.scopeProof, now);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     return { accepted: scopes.length };
   }
 
-  listDataScopes(accountId) {
-    return this.db.prepare('SELECT name, scope_id AS scopeId FROM extension_data_scopes WHERE account_id=? ORDER BY name, scope_id').all(accountId);
+  listDataScopes(accountId, deviceId = null) {
+    if (deviceId) return this.db.prepare(`SELECT name, scope_id AS scopeId, extension_version AS version, scope_proof AS scopeProof
+      FROM extension_data_scope_grants WHERE account_id=? AND device_id=? ORDER BY name, scope_id`).all(accountId, deviceId);
+    return this.db.prepare(`SELECT name, scope_id AS scopeId, extension_version AS version, scope_proof AS scopeProof
+      FROM extension_data_scope_grants WHERE account_id=? ORDER BY name, device_id, scope_id`).all(accountId);
   }
 
   listInventory(accountId) {
@@ -268,7 +296,8 @@ export class ExtensionRepository {
       i.reported_at AS reportedAt
       FROM extension_inventory_entries e JOIN devices d ON d.id=e.device_id AND d.account_id=e.account_id
       JOIN extension_inventory_devices i ON i.account_id=e.account_id AND i.device_id=e.device_id
-      WHERE e.account_id=? AND json_extract(e.entry, '$.installedState') IN ('installed','pending-install')
+      WHERE e.account_id=? AND d.revoked_at IS NULL
+        AND json_extract(e.entry, '$.installedState') IN ('installed','pending-install')
       ORDER BY e.name COLLATE NOCASE, d.label COLLATE NOCASE`).all(accountId);
   }
 }

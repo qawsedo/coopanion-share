@@ -328,7 +328,8 @@ const { createExtensionInventory, createInventoryCollector } = require('./sync/e
 const { createExtensionDiscoveryService } = require('./sync/extension-discovery-service.cjs');
 const extensionInventory = createExtensionInventory({ filePath: join(DATA, 'sync-local', 'inventory.bin'), safeStorage });
 const inventoryCollector = createInventoryCollector({ inventory: extensionInventory, extensionsDir: join(DATA, 'extensions') });
-const extensionDiscovery = createExtensionDiscoveryService({ filePath: join(DATA, 'sync-local', 'extension-scopes.bin'), safeStorage });
+const extensionDiscovery = createExtensionDiscoveryService({ filePath: join(DATA, 'sync-local', 'extension-scopes.bin'), safeStorage,
+  currentReport: () => { const inventory = extensionInventory.current(); return inventory && !inventory.stale ? { inventory, localContext: inventory.localContext } : null; } });
 core.on('sync-inventory', report => {
   inventoryCollector.accept(report);
   if (report.complete === false) return;
@@ -414,6 +415,7 @@ const syncRunner = createSyncRunner({
     const connection = syncDeviceStore.read();
     if (!connection || !syncManager.status().connected || syncManager.status().needsRestore) return syncCoordinator.syncOnce();
     inventoryCollector.refresh();
+    extensionDiscovery.refresh();
     migrateLegacyHistory({ filePath: join(DATA, 'sync-local', 'history.bin'),
       directory: join(DATA, 'sync-local', 'legacy-history'), safeStorage });
     const namespace = createHash('sha256').update(`${connection.serverUrl}:${connection.deviceId}`).digest('hex');
@@ -421,7 +423,7 @@ const syncRunner = createSyncRunner({
     const client = createSyncClient({ baseUrl: connection.serverUrl, deviceToken: connection.token, fetcher: syncFetch });
     return runBatchSession({ journal, client, trigger, syncOnce: async ({ onItem }) => {
       let extensionItems;
-      try { extensionItems = (await extensionSync.sync({ serverUrl: connection.serverUrl, deviceToken: connection.token })).items; }
+      try { extensionItems = (await extensionSync.sync({ serverUrl: connection.serverUrl, deviceToken: connection.token, onItem })).items; }
       catch (error) {
         extensionItems = [normalizeTransferItem({ objectId: 'extension-inventory', objectType: 'extension-inventory',
           action: 'report', direction: 'upload', status: 'failed', errorCode: 'extension_sync_failed' })];

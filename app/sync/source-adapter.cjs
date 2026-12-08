@@ -1,7 +1,8 @@
 const { createHash } = require('node:crypto');
 const { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join, relative, resolve, sep } = require('node:path');
-const { classifyExtensionPath, sharedExtensionObjectId } = require('./extension-policy.cjs');
+const { classifyExtensionPath, sharedExtensionObjectId, parseSharedExtensionObjectId } = require('./extension-policy.cjs');
+const { hasSensitiveContent } = require('./extension-discovery.cjs');
 
 const SHARED_COMPANION_KEYS = ['language', 'contextRing'];
 const RUN_ID = /^r-[A-Za-z0-9-]{1,100}$/u;
@@ -85,7 +86,7 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
       for (const declared of paths) {
         const root = join(directory, ...declared.split('/'));
         if (!existsSync(root)) continue;
-        availableRoots.push({ name, path: declared, root });
+        let complete = true;
         const walk = (file, relative) => {
           const stat = lstatSync(file);
           if (stat.isSymbolicLink()) throw new Error('invalid_extension_data_path');
@@ -94,15 +95,18 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
           } else if (stat.isFile()) {
             const path = normalizedRelative(relative);
             const objectId = sharedExtensionObjectId(name, path);
+            const content = readFileSync(file);
+            if (hasSensitiveContent(content)) { complete = false; return; }
             result.push({ objectId, objectType: 'extension-data', payload: {
-              kind: 'file', path, contentBase64: readFileSync(file).toString('base64'),
+              kind: 'file', path, contentBase64: content.toString('base64'),
             } });
           }
         };
         walk(root, declared);
+        if (complete) availableRoots.push({ name, path: declared, root });
       }
       for (const scope of scopeByExtension.get(name) ?? []) {
-        availableRoots.push({ name, path: `scope-${scope.scopeId}`, root: scope.absoluteRoot });
+        let complete = true;
         const walkScope = (file, relative = '') => {
           const stat = lstatSync(file);
           if (stat.isSymbolicLink()) throw new Error('invalid_extension_data_path');
@@ -110,12 +114,15 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
           else if (stat.isFile() && classifyExtensionPath(`${name}/${relative}`) === 'shared') {
             const path = normalizedRelative(relative);
             const syncPath = `scope-${scope.scopeId}/${path}`;
+            const content = readFileSync(file);
+            if (hasSensitiveContent(content)) { complete = false; return; }
             result.push({ objectId: sharedExtensionObjectId(name, syncPath), objectType: 'extension-data', payload: {
-              kind: 'file', path: syncPath, contentBase64: readFileSync(file).toString('base64'),
+              kind: 'file', path: syncPath, contentBase64: content.toString('base64'),
             } });
           }
         };
         walkScope(scope.absoluteRoot);
+        if (complete) availableRoots.push({ name, path: `scope-${scope.scopeId}`, root: scope.absoluteRoot });
       }
     }
     availableExtensionRoots = availableRoots;
@@ -135,12 +142,10 @@ function createSyncSourceAdapter({ homeDir, deploymentName = 'companion', extens
   }
 
   function parseExtensionObject(objectId) {
-    if (typeof objectId !== 'string' || !objectId.startsWith('extension/')) throw new Error('invalid_extension_data_object');
-    const parts = objectId.slice('extension/'.length).split('/');
-    const nameParts = parts[0]?.startsWith('@') ? 2 : 1;
-    if (parts.length <= nameParts) throw new Error('invalid_extension_data_object');
-    const name = extensionName(parts.slice(0, nameParts).join('/'));
-    const path = normalizedRelative(parts.slice(nameParts).join('/'));
+    let parsed;
+    try { parsed = parseSharedExtensionObjectId(objectId); } catch { throw new Error('invalid_extension_data_object'); }
+    const name = extensionName(parsed.name);
+    const path = normalizedRelative(parsed.path);
     const nodeModuleDirectory = join(extensionsDir, 'node_modules', ...name.split('/'));
     const flatDirectory = join(extensionsDir, ...name.split('/'));
     return { name, path, directory: existsSync(nodeModuleDirectory) ? nodeModuleDirectory : flatDirectory };
