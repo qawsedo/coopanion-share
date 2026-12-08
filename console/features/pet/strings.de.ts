@@ -138,6 +138,7 @@ export const S: Partial<typeof en> = {
   rememberLabel: 'Position',
   soundLabel: 'Töne',
   groupOther: 'Sonstiges',
+  proactiveChat: 'Aktiver Chat',
   overlayLabel: 'OBS-Overlay',
   overlay: 'OBS-Overlay ausgeben',
   overlayHint: 'Füge in OBS eine „Browser“-Quelle mit dieser Adresse hinzu und setze Breite und Höhe auf die Bildschirmauflösung.',

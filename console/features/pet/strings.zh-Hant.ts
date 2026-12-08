@@ -138,6 +138,7 @@ export const S: Partial<typeof en> = {
   rememberLabel: '位置',
   soundLabel: '音效',
   groupOther: '其他',
+  proactiveChat: '主動聊天',
   overlayLabel: 'OBS 畫面',
   overlay: '匯出 OBS 畫面',
   overlayHint: '在 OBS 新增「瀏覽器」來源，網址填寫這個位址，寬度和高度設為螢幕解析度。',

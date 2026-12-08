@@ -676,6 +676,8 @@ async function mount(ctx: PageContext): Promise<void> {
   const ring = ui.checkbox(S.ring, { onChange: (on) => void save(RING_KEY, on, STATS_GROUP, ring.el) });
   other.body.append(row(S.overlayLabel, overlayBox, S.overlayHint), row(S.ringLabel, ring.el, S.ringHint));
   root.append(other.el);
+  const proactive = ui.h('div', 'companion-proactive');
+  root.append(proactive);
 
   // the page is long: tabs under its title jump to each section, as other pages' tabs switch their views
   heading.append(sectionTabs(root.ownerDocument, signal, root, [
@@ -687,6 +689,7 @@ async function mount(ctx: PageContext): Promise<void> {
     { value: 'speech', label: S.speechTitle, el: speechSheet.el },
     { value: 'cua', label: CUA.title, el: cua.el },
     { value: 'other', label: S.groupOther, el: other.el },
+    { value: 'proactive-chat', label: S.proactiveChat, el: proactive },
   ]).el);
 
   /* ---------- behaviour ---------- */
@@ -841,6 +844,7 @@ async function mount(ctx: PageContext): Promise<void> {
 
   await refreshValues();
   ctx.lifecycle.interval(() => void refreshValues(), 3000);
+  ctx.lifecycle.own(await ctx.mountPanel(PET_PAGE, 'proactive-chat', proactive));
 }
 
 export const petPage: Page = {
