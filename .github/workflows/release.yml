@@ -104,9 +104,16 @@ jobs:
           printf '%s\n' '62.234.12.149 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIODeLrS6Y1nDfE/7pPMqYVx6QSSzitlskCWq25z0gZBk' > ~/.ssh/known_hosts
           remote="ubuntu@62.234.12.149"
           staging="/tmp/coopanion-release-${RUN_ID}"
-          ssh -i ~/.ssh/deploy-key "$remote" "mkdir -m 700 -p '$staging'"
-          scp -i ~/.ssh/deploy-key release-artifacts/Coopanion-Setup-*.exe release-artifacts/manifest.json "$remote:$staging/"
+          installer="$(find release-artifacts -maxdepth 1 -type f -name 'Coopanion-Setup-*.exe' -print -quit)"
+          chunks="$RUNNER_TEMP/installer-chunks"
+          mkdir -p "$chunks"
+          split --bytes=8M --numeric-suffixes=0 --suffix-length=4 "$installer" "$chunks/part-"
+          ssh -i ~/.ssh/deploy-key "$remote" "mkdir -m 700 -p '$staging/chunks'"
+          scp -i ~/.ssh/deploy-key release-artifacts/manifest.json "$remote:$staging/"
           scp -i ~/.ssh/deploy-key scripts/publish-windows-release.sh "$remote:/tmp/publish-windows-release-${RUN_ID}.sh"
+          find "$chunks" -type f -print0 | xargs -0 -r -P 6 -I{} scp -i ~/.ssh/deploy-key "{}" "$remote:$staging/chunks/"
+          installer_name="$(basename "$installer")"
+          ssh -i ~/.ssh/deploy-key "$remote" "cat '$staging'/chunks/part-* > '$staging/$installer_name'"
           ssh -i ~/.ssh/deploy-key "$remote" "sudo bash /tmp/publish-windows-release-${RUN_ID}.sh '${RELEASE_TAG#v}' '$RUN_ID'"
       - name: Publish the verified release
         env:
