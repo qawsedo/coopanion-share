@@ -5,12 +5,13 @@ const { tmpdir } = require('node:os');
 const { enrollSyncDevice, createSyncClient, SyncApiError } = require('./client.cjs');
 const { readSnapshot, restoreOfflineSnapshot, writeOfflineSnapshot } = require('./offline-snapshot.cjs');
 const { replaceRestoredEntries } = require('./restore-directory.cjs');
+const { createFileTransfer } = require('./file-transfer.cjs');
 
 function failure(code, status = 409) {
   return new SyncApiError(status, code);
 }
 
-function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCoreStopped, fetcher = fetch, tempDir = tmpdir() }) {
+function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStorage = null, withCoreStopped, fetcher = fetch, tempDir = tmpdir() }) {
   function state() { return store.read(); }
   function status() {
     const current = state();
@@ -28,14 +29,29 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
       conflictId: current.conflictId ?? null,
       conflictBranchId: current.conflictBranchId ?? null,
       changeConflicts: current.changeConflicts ?? {},
+      changeCursor: current.changeCursor ?? 0,
       needsRestore: current.needsRestore,
       pendingUpload: !!current.pendingUpload,
       lastSyncedAt: current.lastSyncedAt,
     };
   }
 
+  function fileTransfer() {
+    const current = state();
+    if (!current) throw failure('sync_device_not_connected', 401);
+    if (!safeStorage) throw failure('sync_encryption_unavailable', 503);
+    const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
+    const namespace = createHash('sha256').update(`${current.serverUrl}:${current.deviceId}`).digest('hex');
+    return createFileTransfer({ client, spoolDir: join(dataDir, 'sync-local', 'file-spool', namespace), safeStorage });
+  }
+
   return Object.freeze({
+    ...require('./snapshot-plan-support.cjs').createSnapshotPlanSupport({ dataDir, store, withCoreStopped, fetcher }),
     status,
+    captureFile(input) { return fileTransfer().capture(input); },
+    pendingFiles() { return fileTransfer().pending(); },
+    uploadFile(input) { return fileTransfer().upload(input); },
+    downloadFile(input) { return fileTransfer().download(input); },
 
     enqueueChange(change) {
       if (!state()) throw failure('sync_device_not_connected', 401);
@@ -45,7 +61,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
 
     pendingChanges() { return changeQueue?.pending(500) ?? []; },
 
-    async syncChanges({ applyChange, onUploaded = () => {}, applyResolution = null, onItem = async () => {} }) {
+    async syncChanges({ applyChange, onUploaded = () => {}, applyResolution = null, onItem = async () => {}, remoteSnapshot = null, onlyObjectIds = null }) {
       let current = state();
       if (!current) throw failure('sync_device_not_connected', 401);
       if (!changeQueue) throw failure('sync_change_queue_unavailable', 503);
@@ -61,14 +77,15 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
         const bytes = payload?.kind === 'deleted' || payload === undefined ? null
           : payload.kind === 'file' && typeof payload.contentBase64 === 'string'
             ? Buffer.from(payload.contentBase64, 'base64') : Buffer.from(JSON.stringify(payload));
-        return { operationId: change.operationId, action: actionFor(change), bytes: bytes?.length ?? null,
-          sha256: bytes ? createHash('sha256').update(bytes).digest('hex') : null,
+        return { operationId: change.operationId, action: actionFor(change), bytes: payload?.kind === 'file-reference' ? payload.object.bytes : bytes?.length ?? null,
+          sha256: payload?.kind === 'file-reference' ? payload.object.sha256 : bytes ? createHash('sha256').update(bytes).digest('hex') : null,
           ...(change.objectType === 'extension-data' && typeof payload?.path === 'string' ? { path: payload.path } : {}) };
       };
       const blocked = new Set(Object.keys(current.changeConflicts ?? {}));
       const conflicts = new Map();
       try {
         for (const change of changeQueue.pending(500)) {
+          if (onlyObjectIds && !onlyObjectIds.includes(change.objectId)) continue;
           if (blocked.has(change.objectId)) {
             await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'upload', status: 'skipped', errorCode: 'change_conflict' });
             continue;
@@ -101,8 +118,11 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
 
         let cursor = current.changeCursor ?? 0;
         while (true) {
-          const page = await client.listChanges({ after: cursor, limit: 100 });
+          const page = remoteSnapshot
+            ? { ...remoteSnapshot, changes: remoteSnapshot.changes ?? [], conflicts: remoteSnapshot.conflicts ?? [], resolutions: remoteSnapshot.resolutions ?? [], hasMore: false }
+            : await client.listChanges({ after: cursor, limit: 100 });
           for (const conflict of page.conflicts ?? []) {
+            if (onlyObjectIds && !onlyObjectIds.includes(conflict.objectId)) continue;
             blocked.add(conflict.objectId);
             conflicts.set(conflict.objectId, conflict);
             await record({ ...metadataFor(conflict), objectId: conflict.objectId, objectType: conflict.objectType, direction: 'download',
@@ -111,6 +131,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
           }
           if (conflicts.size) store.write(current);
           for (const resolution of page.resolutions ?? []) {
+            if (onlyObjectIds && !onlyObjectIds.includes(resolution.objectId)) continue;
             const localBranches = changeQueue.pending(500).filter(change => resolution.branchOperationIds?.includes(change.operationId));
             const result = applyResolution
               ? await applyResolution(resolution, localBranches)
@@ -136,6 +157,8 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
             store.write(current);
           }
           for (const change of page.changes) {
+            if (change.sequence <= cursor) continue;
+            if (onlyObjectIds && !onlyObjectIds.includes(change.objectId)) continue;
             if (blocked.has(change.objectId)) {
               await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'download',
                 ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'skipped', errorCode: 'change_conflict' });
@@ -152,12 +175,14 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, withCore
               await record({ ...metadataFor(change), objectId: change.objectId, objectType: change.objectType, direction: 'download',
                 ...(Number.isSafeInteger(change.version) ? { version: change.version } : {}), status: 'applied', errorCode: null });
             }
-            await client.acknowledgeChanges(change.sequence);
-            cursor = change.sequence;
-            current = { ...current, changeCursor: cursor };
-            store.write(current);
+            if (!onlyObjectIds) {
+              await client.acknowledgeChanges(change.sequence);
+              cursor = change.sequence;
+              current = { ...current, changeCursor: cursor };
+              store.write(current);
+            }
           }
-          if (page.cursor > cursor) {
+          if (!onlyObjectIds && page.cursor > cursor) {
             await client.acknowledgeChanges(page.cursor);
             cursor = page.cursor;
             current = { ...current, changeCursor: cursor };

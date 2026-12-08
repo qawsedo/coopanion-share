@@ -39,6 +39,7 @@ it('keeps devices independent and excludes revoked and pending-uninstall entries
     expect((await directory(f)).extensions[0].installations).toEqual([expect.objectContaining({ deviceId: second.device.id, version: '2.0.0' })]);
     expect((await fetch(`${f.baseUrl}/api/v1/auth/devices/${second.device.id}`, { method: 'DELETE', headers: { cookie: f.cookie, 'x-csrf-token': f.csrfToken } })).status).toBe(204);
     expect((await put(f, second.token, report([], 2))).status).toBe(401);
+    expect((await inventory(f)).extensions).toEqual([]);
     expect((await directory(f)).extensions).toHaveLength(0);
   } finally { await f.close(); }
 });

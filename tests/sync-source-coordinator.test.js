@@ -35,6 +35,22 @@ describe('desktop sync coordinator', () => {
     const result = await coordinator.syncOnce();
     expect(result).toMatchObject({ uploaded: 1, applied: 1, items: [uploaded, applied] });
   });
+  it('does not record or acknowledge a remote version that the source could not apply', async () => {
+    const stateValue = { version: 1, heads: {}, pending: {} };
+    const state = { read: () => structuredClone(stateValue), write: value => Object.assign(stateValue, value) };
+    const change = { objectId: 'extension/fixture-tools/scope/items.json', objectType: 'extension-data',
+      version: 4, payload: { kind: 'file', path: 'scope/items.json', contentBase64: 'e30=' } };
+    const source = { scan: () => [], apply: () => false };
+    const manager = { status: () => ({ connected: true, needsRestore: false }),
+      async syncChanges({ applyChange }) {
+        const applied = await applyChange(change);
+        return applied === false ? { uploaded: 0, applied: 0, pending: change } : { uploaded: 0, applied: 1 };
+      } };
+    const coordinator = createSyncCoordinator({ source, state, queue: { pending: () => [] }, manager });
+    const result = await coordinator.syncOnce();
+    expect(result).toMatchObject({ pending: change, applied: 0 });
+    expect(stateValue.heads).toEqual({});
+  });
   it('queues a deletion for a previously synchronized shared extension file', () => {
     const pending = [];
     const queue = { pending: () => [...pending], enqueue: change => pending.push(change) };

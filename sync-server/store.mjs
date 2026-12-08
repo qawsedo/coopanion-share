@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, 
 import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, closeSync, fsyncSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { validateFileReferences, retainFileReferences } from './file-references.mjs';
 
 const sha256Hex = value => createHash('sha256').update(value).digest('hex');
 const tokenHash = token => createHash('sha256').update(token).digest();
@@ -416,6 +417,7 @@ export class SyncStore {
   }
 
   appendChange({ device, operationId, objectId, objectType, baseVersion, payload, payloadDigest }) {
+    if (objectType === 'extension-data') validateFileReferences({ db: this.db, accountId: device.accountId, objectId, payload });
     const bytes = Buffer.from(JSON.stringify(payload));
     const digest = sha256Hex(bytes);
     if (digest !== payloadDigest) return { kind: 'invalid-digest' };
@@ -448,6 +450,7 @@ export class SyncStore {
         .run(device.accountId, device.id, operationId, objectId, objectType, baseVersion, version, digest, digest, bytes.length,
           Number(conflict), createdAt);
       const sequence = Number(result.lastInsertRowid);
+      retainFileReferences({ db: this.db, accountId: device.accountId, objectId, sequence, payload });
       let conflictId = null;
       if (!conflict) this.db.prepare(`INSERT INTO account_object_heads (account_id, object_id, version, sequence)
         VALUES (?, ?, ?, ?) ON CONFLICT(account_id, object_id) DO UPDATE SET version = excluded.version, sequence = excluded.sequence`)
@@ -538,7 +541,7 @@ export class SyncStore {
       || !Array.isArray(event.items) || event.items.length > 500) throw new Error('invalid_history_event');
     for (const item of event.items) {
       if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !itemKeys.includes(key))
-        || typeof item.objectId !== 'string' || !item.objectId || item.objectId.length > 240
+        || typeof item.objectId !== 'string' || !item.objectId || Buffer.byteLength(item.objectId) > 4096
         || typeof item.objectType !== 'string' || !['memory', 'conversation', 'shared-config', 'extension-data', 'device-config', 'snapshot'].includes(item.objectType)
         || !['upload', 'download'].includes(item.direction)
         || (item.version != null && (!Number.isSafeInteger(item.version) || item.version < 1))
@@ -786,6 +789,7 @@ export class SyncStore {
         return { kind: 'conflict-not-found' };
       }
       const current = this.accountObjectHead(accountId, conflict.objectId);
+      if (conflict.objectType === 'extension-data') validateFileReferences({ db: this.db, accountId, objectId: conflict.objectId, payload });
       if ((current?.version ?? null) !== expectedVersion) {
         this.db.exec('ROLLBACK');
         return { kind: 'version-conflict', currentVersion: current?.version ?? null };
@@ -801,6 +805,7 @@ export class SyncStore {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`).run(accountId, firstBranch.deviceId, syntheticOperationId,
         conflict.objectId, conflict.objectType, expectedVersion, version, digest, digest, bytes.length, createdAt);
       const sequence = Number(inserted.lastInsertRowid);
+      retainFileReferences({ db: this.db, accountId, objectId: conflict.objectId, sequence, payload });
       this.db.prepare(`INSERT INTO account_object_heads (account_id, object_id, version, sequence) VALUES (?, ?, ?, ?)
         ON CONFLICT(account_id, object_id) DO UPDATE SET version = excluded.version, sequence = excluded.sequence`)
         .run(accountId, conflict.objectId, version, sequence);

@@ -38,7 +38,7 @@ function createChangeQueue({ filePath, safeStorage }) {
 
   function enqueue(change) {
     if (!change || typeof change !== 'object' || Array.isArray(change)
-      || typeof change.objectId !== 'string' || !/^[A-Za-z0-9._/-]{1,240}$/u.test(change.objectId)
+      || typeof change.objectId !== 'string' || Buffer.byteLength(change.objectId) > 4096 || !/^[A-Za-z0-9@~._/-]{1,4096}$/u.test(change.objectId)
       || change.objectId.split('/').some(part => !part || part === '.' || part === '..')
       || !TYPES.has(change.objectType)
       || !(change.baseVersion === null || Number.isSafeInteger(change.baseVersion) && change.baseVersion >= 1)

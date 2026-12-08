@@ -1,4 +1,4 @@
-<!-- Owner: src/definition.ts (WorldDefinition), src/world.ts, src/ENV_PROMPT.md, src/ENV_PROMPT.en.md, src/webui/client.ts, src/meme-install.ts -->
+<!-- Owner: src/definition.ts (WorldDefinition), src/world.ts, src/ENV_PROMPT.md, src/ENV_PROMPT.en.md, src/webui/client.ts, src/meme-install.ts, src/sync-data.ts -->
 
 # Meme Manager
 
@@ -21,5 +21,7 @@ The environment prompt is available in Chinese and English.
 ## Data and licences
 
 Pack files live on the host running Core under `dataDir/meme-manager/packs/`. Installed packs can be used offline. The extension's MIT licence applies to its code; each image pack has its own licence shown in the market and installed-pack list.
+
+When extension data sync is approved, each pack moves as one version containing its manifest, source and images. A partial transfer leaves the installed pack available until every file passes validation. Core refreshes its category list after a pack is replaced or removed.
 
 The market shows the pack description, maintainer, GitHub source and declared licence. The gallery shows the installed pack's source and declared licence.
