@@ -4,6 +4,7 @@ export const S: Partial<typeof en> = {
   myWorlds: "我的 World",
   serverDirectory: "伺服器目錄",
   serverReadOnly: "僅供檢視",
+  serverExtensionListLoadFailed: "已安裝擴充清單載入失敗。",
   serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
   marketTab: "擴充市集",
   extensionList: "擴展清單",

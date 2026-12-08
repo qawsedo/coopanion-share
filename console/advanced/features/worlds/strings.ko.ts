@@ -4,6 +4,7 @@ export const S: Partial<typeof en> = {
   myWorlds: "내 World",
   serverDirectory: "서버 목록",
   serverReadOnly: "보기 전용",
+  serverExtensionListLoadFailed: "설치된 확장 목록을 불러오지 못했습니다.",
   serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
   marketTab: "확장 마켓",
   extensionList: "확장 목록",

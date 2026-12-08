@@ -73,7 +73,10 @@ function stub(over = {}) {
     let body = {};
     if (u === '/api/worlds') { status = over.worldStatus ?? 200; body = status === 200 ? { worlds: over.worlds ?? [{ id: 'alpha', label: '甲扩展', status: 'active', visible: true }, { id: 'builtin', label: 'Builtin', status: 'inactive' }] } : { error: 'Environment file missing' }; }
     else if (u === '/api/capabilities') body = { capabilities: { worlds: true, extensions: true } };
-    else if (u.includes('/panels/extensions/list')) body = over.extensionDirectory ?? { host: 'desktop', extensions: [] };
+    else if (u.includes('/panels/extensions/list')) {
+      status = over.extensionDirectoryStatus ?? 200;
+      body = status === 200 ? over.extensionDirectory ?? { host: 'desktop', extensions: [] } : { error: 'Unavailable' };
+    }
     else if (u === '/api/webui/manifest') body = { protocolVersion: CONSOLE_PROTOCOL_VERSION, framework: {}, providers: over.pages ?? [] };
     else if (u === '/api/worlds/visibility') body = { driftedWorlds: over.driftedWorlds ?? [] };
     else if (u === '/api/providers') body = { scope: 'test-provider-tabs', active: over.active ?? '', providers: over.providers ?? [] };
@@ -946,6 +949,19 @@ describe('World library and catalog', () => {
     expect(rows[0].textContent).toContain('1.1.0');
     expect(rows[0].textContent).toContain(worldStrings.serverReadOnly);
     expect([...root.querySelectorAll('.world-market .extension-get:not(.is-installed)')].every(button => button.disabled)).toBe(true);
+    expect(calls.some(call => call.url === '/api/extensions/install')).toBe(false);
+  });
+  it('shows a failed server extension inventory and retries the directory request', async () => {
+    const over = { extensionDirectoryStatus: 503, extensionDirectory: { host: 'server', extensions: [{ name: 'shared-world', versions: [], installations: [{ deviceName: 'desktop', version: '1.0.0', reportedAt: '2026-12-04' }] }] } };
+    const { root } = await openWorlds(over, { worlds: true, extensions: true, worldActivation: true, restart: true, supervised: true, 'sync-account': true });
+    expect(root.textContent).toContain(worldStrings.serverExtensionListLoadFailed);
+    expect(root.querySelector('.world-ready-list .world-blade[data-key="directory:shared-world"]')).toBeNull();
+    const before = calls.filter(call => call.url.includes('/panels/extensions/list')).length;
+    over.extensionDirectoryStatus = 200;
+    button(root, '重试').click(); await flush();
+    expect(calls.filter(call => call.url.includes('/panels/extensions/list'))).toHaveLength(before + 1);
+    expect(root.textContent).not.toContain(worldStrings.serverExtensionListLoadFailed);
+    expect(root.querySelector('.world-ready-list .world-blade[data-key="directory:shared-world"]')).not.toBeNull();
     expect(calls.some(call => call.url === '/api/extensions/install')).toBe(false);
   });
   it('keeps an updated World that still runs in its place, with an icon that names the versions and offers the restart', async () => {

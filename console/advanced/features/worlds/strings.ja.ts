@@ -4,6 +4,7 @@ export const S: Partial<typeof en> = {
   myWorlds: "自分の World",
   serverDirectory: "サーバー目録",
   serverReadOnly: "閲覧のみ",
+  serverExtensionListLoadFailed: "インストール済み拡張機能の一覧を読み込めませんでした。",
   serverDeviceVersion: (version: string, device: string, reportedAt: string) => `${device} · ${version} · ${reportedAt}`,
   marketTab: "拡張マーケット",
   extensionList: "拡張機能一覧",
