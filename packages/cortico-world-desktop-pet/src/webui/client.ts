@@ -13,6 +13,7 @@ import { captureKey, PRESSES, splitTaps, withTaps } from './key-capture.ts';
 import { apiRows, type ApiState } from './api-rows.ts';
 import { hostFrameDressDialogs } from './dress-dialog.ts';
 import './style.css';
+import { proactiveChatPanel } from './proactive-chat.ts';
 
 interface Artifact { phase: 'absent' | 'working' | 'ready' | 'error'; path: string; done: number; total: number | null; detail: string | null }
 interface PetState {
@@ -458,5 +459,5 @@ const voicePanel: WebUiPanel = {
   },
 };
 
-const bundle: WebUiClientBundle = { panels: { pet: petPanel, voice: voicePanel } };
+const bundle: WebUiClientBundle = { panels: { pet: petPanel, voice: voicePanel, 'proactive-chat': proactiveChatPanel } };
 export default bundle;

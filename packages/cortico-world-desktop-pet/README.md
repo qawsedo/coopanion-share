@@ -1,4 +1,4 @@
-<!-- Owner: package.json, src/definition.ts, src/tools.ts, src/server.ts, src/webui/client.ts, src/cua/cua.ts, src/cua/engine/user-activity.ts, src/cua/engine/wait-idle.ts, src/cua/engine/foreground.ts, src/world.ts, src/config.ts, src/asr/hotkey.ts, src/asr/system-recognizer.ts, src/asr/transcription-api.ts, web/mic.js, web/pet-app.js, web/pet.css, web/pet.html, web/meme-layout.js, host/display-neighbor.cjs, host/electron-main.cjs, host/preload.cjs, host/app-store.cjs, web/kit/body.js, web/body-host.js, web/figure-frame.js -->
+<!-- Owner: src/proactive-chat.ts, src/webui/proactive-chat.ts, package.json, src/definition.ts, src/tools.ts, src/server.ts, src/webui/client.ts, src/cua/cua.ts, src/cua/engine/user-activity.ts, src/cua/engine/wait-idle.ts, src/cua/engine/foreground.ts, src/world.ts, src/config.ts, src/asr/hotkey.ts, src/asr/system-recognizer.ts, src/asr/transcription-api.ts, web/mic.js, web/pet-app.js, web/pet.css, web/pet.html, web/meme-layout.js, host/display-neighbor.cjs, host/electron-main.cjs, host/preload.cjs, host/app-store.cjs, web/kit/body.js, web/body-host.js, web/figure-frame.js -->
 
 <p align="center">
   <picture>
@@ -15,6 +15,12 @@
 bot 在屏幕底边有一个小身体,由一个形象包提供(见下文):内置的 Coo(C 形的身体,两只 0 形的眼睛,两条短腿)、内置的大肥鱼和哈基米,或者装上的其他包。它用气泡说话、用选项提问、
 沿屏幕底边走动、做表情和动作;人可以对它说话(FunASR 或 Whisper 在本机识别,Windows 上也可用系统自带的识别)、打字、点选项、戳它、摸它、
 把它拎起来甩出去,这些都作为事件送回 bot。开了电脑操作时,bot 还能看屏幕、动鼠标键盘(见「电脑操作」)。
+
+## 主动聊天
+
+Proactive chat is enabled by default. Under **Habits → Proactive chat**, set the random interval (90–360 minutes by default), unanswered limit (4 by default; 0 is unlimited), and opening prompt; view the next attempt and current count, start an attempt now, or pause and resume. First enable starts an opportunity as soon as the pet page is connected. Coo uses the existing Persona and Memory and can choose not to speak. Only a successful opening bubble or question counts; additional lines in the same turn do not. Typing, speech, an answer or a touch resets the count and wait. The limit stops further attempts until input arrives or the limit is raised. Restarts restore the count and start a new random wait; a manual pause lasts for the current run.
+
+Each opening opportunity is a `desktop-pet.proactive` event. The World restores the unanswered count from tagged `desktop-pet.self` records and subsequent input events. Configuration lives under `worlds.desktop-pet.proactiveChat`; the `proactive-chat` panel provides `state`, `triggerNow`, `pause`, and `resume` through the World panel contract and saves settings through the `world:desktop-pet:proactive-chat` ConfigGroup.
 
 ## 工具
 

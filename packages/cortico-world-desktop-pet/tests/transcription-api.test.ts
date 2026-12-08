@@ -73,6 +73,7 @@ const merge = (to: Record<string, unknown>, patch: Record<string, unknown>) => {
 /** A started World on engine `api` at `baseUrl`, listening all the time, with its secrets in `secrets`. */
 async function setup(baseUrl: string, change: (cfg: DesktopPetConfigSection) => void = () => {}) {
   const cfg = structuredClone(DESKTOP_PET_DEFAULTS);
+  cfg.proactiveChat.enabled = false;
   Object.assign(cfg, { enabled: true, port: 0 });
   cfg.window.enabled = false;
   cfg.asr.engine = 'api';

@@ -72,7 +72,7 @@ describe('transcribed speech through Core', () => {
     ] } : { calls: [{ name: 'end_turn' }] });
     bot = await startBot({
       worlds: [definition as never], model,
-      sections: { 'desktop-pet': {
+      sections: { 'desktop-pet': { proactiveChat: { ...DESKTOP_PET_DEFAULTS.proactiveChat, enabled: false },
         port: 0,
         window: { ...DESKTOP_PET_DEFAULTS.window, enabled: false },
         // Recognition must be enabled even when the finished utterance is injected at the segmenter boundary.
