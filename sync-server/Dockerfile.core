@@ -11,7 +11,9 @@ COPY build/cortico ./build/cortico
 COPY build/panels/coopanion ./build/panels/coopanion
 COPY build/console ./build/console
 COPY docs/releases ./docs/releases
-RUN corepack enable && pnpm install --filter coopanion... --frozen-lockfile --prod
+RUN COREPACK_NPM_REGISTRY=https://registry.npmmirror.com \
+    NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
+    sh -c 'corepack enable && pnpm install --filter coopanion... --frozen-lockfile --prod'
 ENV CORTICO_HOME=/data/home \
     CORTICO_EXTENSIONS_DIR=/data/extensions \
     CORTICO_COMPANION_ROOT=/opt/coopanion/build/cortico \
