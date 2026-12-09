@@ -7,8 +7,23 @@ const { open, unlink } = require('node:fs/promises');
 const { dirname, join, resolve } = require('node:path');
 const { captureFile } = require('./file-snapshot.cjs');
 const { SYNC_V2_LIMITS } = require('./protocol.cjs');
+const MAX_CONCURRENT_CHUNKS = 4;
 const fail = code => Object.assign(new Error(code), { code });
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+
+async function forEachConcurrent(count, action) {
+  let cursor = 0, failure;
+  async function worker() {
+    while (failure === undefined) {
+      const index = cursor++;
+      if (index >= count) return;
+      try { await action(index); }
+      catch (error) { failure ??= error; }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(count, MAX_CONCURRENT_CHUNKS) }, worker));
+  if (failure !== undefined) throw failure;
+}
 
 function createFileTransfer({ client, spoolDir, safeStorage }) {
   spoolDir = resolve(spoolDir);
@@ -90,13 +105,18 @@ function createFileTransfer({ client, spoolDir, safeStorage }) {
       if (!upload.complete) {
         const status = await client.fileUploadStatus({ uploadId: upload.uploadId });
         const received = new Set(status.receivedChunks), key = Buffer.from(metadata.key, 'base64');
+        const pending = [];
         for (let index = 0; index < metadata.chunks.length; index++) {
           if (received.has(index)) continue;
+          pending.push(index);
+        }
+        await forEachConcurrent(pending.length, async pendingIndex => {
+          const index = pending[pendingIndex];
           const chunk = metadata.chunks[index];
           const bytes = decrypt(readFileSync(join(directory, `${index}.bin`)), key, `${id}:${index}:${chunk.bytes}`);
           if (bytes.length !== chunk.bytes || sha(bytes) !== chunk.sha256) throw fail('file_spool_corrupt');
           await client.putFileChunk({ uploadId: upload.uploadId, index, bytes, sha256: chunk.sha256 });
-        }
+        });
         const completed = await client.completeFileUpload({ uploadId: upload.uploadId });
         if (completed.sha256 !== metadata.sha256 || completed.bytes !== metadata.bytes) throw fail('file_digest_mismatch');
       }
@@ -110,12 +130,22 @@ function createFileTransfer({ client, spoolDir, safeStorage }) {
       const output = await open(temporary, 'wx', 0o600), hash = createHash('sha256');
       let closed = false;
       try {
-        for (let start = 0; start < bytes; start += SYNC_V2_LIMITS.chunkBytes) {
-          const end = Math.min(bytes, start + SYNC_V2_LIMITS.chunkBytes) - 1;
-          const chunk = await client.downloadFileObject({ sha256, start, end });
-          if (chunk.length !== end - start + 1) throw fail('file_digest_mismatch');
-          hash.update(chunk); let written = 0;
-          while (written < chunk.length) written += (await output.write(chunk, written, chunk.length - written, start + written)).bytesWritten;
+        const chunkCount = Math.ceil(bytes / SYNC_V2_LIMITS.chunkBytes);
+        for (let batchStart = 0; batchStart < chunkCount; batchStart += MAX_CONCURRENT_CHUNKS) {
+          const indices = Array.from({ length: Math.min(MAX_CONCURRENT_CHUNKS, chunkCount - batchStart) }, (_, index) => batchStart + index);
+          const results = await Promise.allSettled(indices.map(async index => {
+            const start = index * SYNC_V2_LIMITS.chunkBytes;
+            const end = Math.min(bytes, start + SYNC_V2_LIMITS.chunkBytes) - 1;
+            const chunk = await client.downloadFileObject({ sha256, start, end });
+            if (chunk.length !== end - start + 1) throw fail('file_digest_mismatch');
+            return { start, chunk };
+          }));
+          const failed = results.find(result => result.status === 'rejected');
+          if (failed) throw failed.reason;
+          for (const { start, chunk } of results.map(result => result.value)) {
+            hash.update(chunk); let written = 0;
+            while (written < chunk.length) written += (await output.write(chunk, written, chunk.length - written, start + written)).bytesWritten;
+          }
         }
         if (hash.digest('hex') !== sha256) throw fail('file_digest_mismatch');
         await output.sync(); await output.close(); closed = true; renameSync(temporary, destination);
