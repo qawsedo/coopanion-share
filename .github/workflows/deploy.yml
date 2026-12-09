@@ -42,5 +42,10 @@ jobs:
           printf '%s\n' '62.234.12.149 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIODeLrS6Y1nDfE/7pPMqYVx6QSSzitlskCWq25z0gZBk' > ~/.ssh/known_hosts
           remote="ubuntu@62.234.12.149"
           archive="/tmp/coopanion-source-${RELEASE_COMMIT}.tar.gz"
-          scp -i ~/.ssh/deploy-key "$RUNNER_TEMP/coopanion-source.tar.gz" "$remote:$archive"
+          parts="$RUNNER_TEMP/coopanion-source-parts"
+          mkdir -p "$parts"
+          split --bytes=8M --numeric-suffixes=0 --suffix-length=4 "$RUNNER_TEMP/coopanion-source.tar.gz" "$parts/part-"
+          ssh -i ~/.ssh/deploy-key "$remote" "mkdir -m 700 -p '$archive.parts'"
+          find "$parts" -type f -print0 | xargs -0 -r -P 6 -I{} scp -i ~/.ssh/deploy-key "{}" "$remote:$archive.parts/"
+          ssh -i ~/.ssh/deploy-key "$remote" "cat '$archive.parts'/part-* > '$archive' && gzip -t '$archive' && rm -rf '$archive.parts'"
           ssh -i ~/.ssh/deploy-key "$remote" "sudo bash -s -- '$RELEASE_COMMIT' '$archive'" < scripts/deploy-sync-release.sh
