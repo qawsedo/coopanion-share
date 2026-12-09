@@ -3,7 +3,6 @@ import { createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID }
 import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { zipSync } from 'fflate';
 import { createSyncFixture } from './helpers/sync-fixture.mjs';
 import { createSyncClient } from '../app/sync/client.cjs';
@@ -60,7 +59,8 @@ it('keeps an existing destination when downloaded bytes fail digest validation',
 
 it('transfers file chunks concurrently with a bounded number of requests', async () => {
   const { createFileTransfer } = require('../app/sync/file-transfer.cjs');
-  const root = mkdtempSync(join(tmpdir(), 'coopanion-parallel-transfer-'));
+  const scratch = join(process.cwd(), 'scratch'); mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, 'coopanion-parallel-transfer-'));
   try {
     const bytes = Buffer.alloc(2 * 1024 * 1024 + 17, 42), digest = sha(bytes);
     const file = join(root, 'parallel.bin'), spoolDir = join(root, 'parallel-spool'); writeFileSync(file, bytes);
