@@ -23,6 +23,12 @@ function hostHarness() {
 }
 
 describe('screen-watch World lifecycle', () => {
+  it('retains the three most recent activity events in model context', () => {
+    const world = new ScreenWatchWorld({ cfg: structuredClone(SCREEN_WATCH_DEFAULTS), timezone: 'UTC' });
+
+    expect(world.eventContextRetention).toEqual([{ type: 'screen-watch.activity', maxEvents: 3 }]);
+  });
+
   it('selects the environment prompt for the requested language', () => {
     const world = new ScreenWatchWorld({ cfg: structuredClone(SCREEN_WATCH_DEFAULTS), timezone: 'UTC' });
 

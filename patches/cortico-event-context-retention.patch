@@ -1,0 +1,99 @@
+diff --git a/vendor/cortico/src/core/loop.ts b/vendor/cortico/src/core/loop.ts
+index 3f93aab..2982d37 100644
+--- a/vendor/cortico/src/core/loop.ts
++++ b/vendor/cortico/src/core/loop.ts
+@@ -571 +571 @@ export class MainLoop {
+-    const msgs = this.d.session.records;
++    const msgs = this.projectEventContext(this.d.session.records);
+@@ -578,0 +579,39 @@ export class MainLoop {
++  private projectEventContext(messages: readonly ContextRecord[]): ContextRecord[] {
++    const limits = new Map<string, number>();
++    for (const world of this.d.worlds.all()) {
++      for (const { type, maxEvents } of world.eventContextRetention ?? []) {
++        limits.set(type, Math.min(limits.get(type) ?? maxEvents, maxEvents));
++      }
++    }
++    if (limits.size === 0) return [...messages];
++
++    const refsByType = new Map<string, number[]>();
++    for (const entry of messages) {
++      if (entry.item.type !== 'function_call_output') continue;
++      for (const event of entry.context.frame?.events ?? []) {
++        if (!limits.has(event.type)) continue;
++        const cursors = refsByType.get(event.type) ?? [];
++        cursors.push(event.cursor);
++        refsByType.set(event.type, cursors);
++      }
++    }
++    const retained = new Map<string, Set<number>>();
++    for (const [type, cursors] of refsByType) {
++      retained.set(type, new Set(cursors.slice(-limits.get(type)!)));
++    }
++
++    const droppedCalls = new Set<string>();
++    for (const entry of messages) {
++      if (entry.item.type !== 'function_call_output') continue;
++      const events = entry.context.frame?.events ?? [];
++      if (events.length === 0 || !events.every((event) => limits.has(event.type))) continue;
++      if (events.every((event) => !retained.get(event.type)?.has(event.cursor))) {
++        droppedCalls.add(entry.item.call_id);
++      }
++    }
++    if (droppedCalls.size === 0) return [...messages];
++    return messages.filter((entry) =>
++      !(entry.item.type === 'function_call' && droppedCalls.has(entry.item.call_id))
++      && !(entry.item.type === 'function_call_output' && droppedCalls.has(entry.item.call_id)));
++  }
++
+diff --git a/vendor/cortico/src/core/types.ts b/vendor/cortico/src/core/types.ts
+index dfbe813..9713e23 100644
+--- a/vendor/cortico/src/core/types.ts
++++ b/vendor/cortico/src/core/types.ts
+@@ -946,0 +947,2 @@ export interface World {
++  /** Maximum number of recent events of each type to keep in generated event frames. */
++  eventContextRetention?: readonly { type: string; maxEvents: number }[];
+diff --git a/vendor/cortico/tests/core/loop.test.ts b/vendor/cortico/tests/core/loop.test.ts
+index 184047e..d3e4bdb 100644
+--- a/vendor/cortico/tests/core/loop.test.ts
++++ b/vendor/cortico/tests/core/loop.test.ts
+@@ -1220,0 +1221,40 @@ describe('MainLoop user事件协议', () => {
++  it('World 的事件保留窗口只投影模型请求，session 仍保存全部事件和附件', async () => {
++    const world = {
++      ...makeFakeIO('qq'),
++      eventContextRetention: [{ type: 'qq.message', maxEvents: 3 }],
++    };
++    rig = makeRig({ worlds: [world] });
++    rig.start();
++    const idle = () => rig.session.messages.at(-1)?.role === 'assistant';
++    await until(() => rig.llm.calls.length >= 1 && idle());
++
++    for (let index = 1; index <= 5; index++) {
++      const event = rig.store.append({
++        type: 'qq.message',
++        ts: `2026-07-17T10:0${index}:00+08:00`,
++        source: 'qq',
++        origin: 'external',
++        text: `观察${index}`,
++        blobs: [{ handle: `log:screen-${index}`, mime: 'image/png', fallbackText: `屏幕${index}` }],
++      });
++      rig.bus.push({ event }, { trigger: 'flush' });
++      await until(() => rig.session.messages.filter((message) => message.role === 'tool').length === index && idle());
++    }
++
++    const request = rig.llm.calls.at(-1)!.messages;
++    const requestText = JSON.stringify(request);
++    expect(requestText).not.toContain('观察1');
++    expect(requestText).not.toContain('观察2');
++    expect(requestText).toContain('观察3');
++    expect(requestText).toContain('观察4');
++    expect(requestText).toContain('观察5');
++    for (const index of [1, 2]) expect(requestText).not.toContain(`screen-${index}`);
++    for (const index of [3, 4, 5]) expect(requestText).toContain(`screen-${index}`);
++
++    const stored = JSON.stringify(rig.session.records);
++    for (let index = 1; index <= 5; index++) {
++      expect(stored).toContain(`观察${index}`);
++      expect(stored).toContain(`screen-${index}`);
++    }
++  });
++

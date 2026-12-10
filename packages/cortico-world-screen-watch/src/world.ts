@@ -66,6 +66,7 @@ function isBatchRecord(value: unknown): value is CompletedBatchRecord {
 
 export class ScreenWatchWorld implements World {
   readonly id = 'screen-watch';
+  readonly eventContextRetention = [{ type: 'screen-watch.activity', maxEvents: 3 }];
   private host: WorldHost | null = null;
   private child: ChildProcess | null = null;
   private captureDir: string | null = null;
