@@ -1,6 +1,8 @@
 FROM node:24-alpine
 WORKDIR /opt/coopanion
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY scripts/apply-cortico-patch.mjs ./scripts/
+COPY patches/cortico-event-context-retention.patch ./patches/
 COPY core ./core
 COPY packages/cortico-provider-coo ./packages/cortico-provider-coo
 COPY packages/cortico-world-desktop-pet ./packages/cortico-world-desktop-pet
