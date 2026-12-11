@@ -28,10 +28,25 @@ async function setup() {
   const state = createSyncSourceState({ filePath: join(dataDir, 'sync-local', 'heads.bin'), safeStorage });
   const coordinator = createSyncCoordinator({ source, state, queue, manager });
   const client = createSyncClient({ baseUrl: fixture.baseUrl, deviceToken: fixture.token });
-  let time = Date.now(); const stateFile = join(dataDir, 'sync-local', 'plan.bin');
-  const plans = createSyncPlanManager({ stateFile, safeStorage, source, coordinator, desktopManager: manager, client, runOperation: createSyncOperationQueue(), clock: () => time });
-  return { ...fixture, notesFile, source, coordinator, manager, plans, client, stateFile, advance: () => { time += PLAN_TTL_MS; } };
+  let time = Date.now(); const stateFile = join(dataDir, 'sync-local', 'plan.bin'); const diagnostics = [];
+  const plans = createSyncPlanManager({ stateFile, safeStorage, source, coordinator, desktopManager: manager, client,
+    runOperation: createSyncOperationQueue(), diagnosticLog: { write: entry => diagnostics.push(entry) }, clock: () => time });
+  return { ...fixture, notesFile, source, coordinator, manager, plans, client, stateFile, diagnostics, advance: () => { time += PLAN_TTL_MS; } };
 }
+it('records restore preparation stages and terminal failures without recording error messages', async () => {
+  const f = await setup();
+  try {
+    await expect(f.plans.prepare({ kind: 'snapshot-restore' })).rejects.toMatchObject({ code: 'sync_restore_not_required' });
+    expect(f.diagnostics.map(item => [item.stage, item.outcome])).toEqual([
+      ['prepare', 'started'], ['remote-state', 'started'], ['remote-latest', 'started'], ['remote-latest', 'completed'],
+      ['remote-changes-page', 'started'], ['remote-changes-page', 'completed'], ['remote-state', 'completed'],
+      ['local-state', 'started'], ['local-scan', 'started'], ['local-scan', 'completed'], ['local-state', 'completed'],
+      ['snapshot-restore', 'started'], ['snapshot-restore', 'failed'], ['prepare', 'failed'],
+    ]);
+    expect(f.diagnostics.at(-1).error.code).toBe('sync_restore_not_required');
+    expect(JSON.stringify(f.diagnostics)).not.toContain(f.baseUrl);
+  } finally { await f.close(); }
+});
 it('rejects changed local bytes after a read-only preview without uploading them', async () => {
   const f = await setup();
   try {

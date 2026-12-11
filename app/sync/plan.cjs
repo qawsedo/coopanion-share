@@ -10,7 +10,7 @@ const PLAN_TTL_MS = 10 * 60 * 1000;
 const digest = value => createHash('sha256').update(canonicalJson(value)).digest('hex');
 const failure = code => Object.assign(new Error(code), { code, status: 409 });
 
-function createSyncPlanManager({ stateFile, safeStorage, source, coordinator, desktopManager, runOperation, client, clock = Date.now, executeIncremental = null }) {
+function createSyncPlanManager({ stateFile, safeStorage, source, coordinator, desktopManager, runOperation, client, clock = Date.now, executeIncremental = null, diagnosticLog = null }) {
   let active = null;
   function save(value) {
     if (!safeStorage.isEncryptionAvailable()) throw failure('sync_encryption_unavailable');
@@ -39,20 +39,34 @@ function createSyncPlanManager({ stateFile, safeStorage, source, coordinator, de
     return { deviceId: status.deviceId, serverUrl: status.serverUrl, baseRevision: status.baseRevision };
   };
   const api = () => typeof client === 'function' ? client() : client;
-  async function remoteState() {
+  const report = (operationId, kind, stage, outcome, details = {}) => {
+    try { diagnosticLog?.write({ operationId, kind, stage, outcome, ...details }); } catch { /* diagnostics do not interrupt sync */ }
+  };
+  async function measured(reportStage, stage, run, summary = () => ({})) {
+    const started = clock(); reportStage(stage, 'started');
+    try {
+      const value = await run();
+      reportStage(stage, 'completed', { durationMs: Math.max(0, clock() - started), ...summary(value) });
+      return value;
+    } catch (error) {
+      reportStage(stage, 'failed', { durationMs: Math.max(0, clock() - started), error });
+      throw error;
+    }
+  }
+  async function remoteState(reportStage = () => {}) {
     const service = api();
-    const latest = await service.latest();
+    const latest = await measured(reportStage, 'remote-latest', () => service.latest());
     let after = 0; const changes = []; const conflicts = []; const resolutions = [];
     while (true) {
-      const page = await service.listChanges({ after, limit: 500 });
+      const page = await measured(reportStage, 'remote-changes-page', () => service.listChanges({ after, limit: 500 }), value => ({ entryCount: value.changes.length }));
       changes.push(...page.changes); conflicts.push(...(page.conflicts ?? [])); resolutions.push(...(page.resolutions ?? []));
       if (!page.hasMore) return { revision: latest?.snapshot.revision ?? null, cursor: page.cursor, changes, conflicts, resolutions };
       if (page.cursor <= after) throw failure('sync_invalid_remote_cursor');
       after = page.cursor;
     }
   }
-  async function localState() {
-    const preview = await coordinator.preview();
+  async function localState(reportStage = () => {}) {
+    const preview = await measured(reportStage, 'local-scan', () => coordinator.preview(), value => ({ entryCount: (value.records ?? []).length + (value.files ?? []).length }));
     const records = [...(preview.records ?? source.scan())];
     for (const file of preview.files ?? []) {
       mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
@@ -79,11 +93,11 @@ function createSyncPlanManager({ stateFile, safeStorage, source, coordinator, de
   const publicPlan = value => ({ planId: value.planId, kind: value.kind, createdAt: value.createdAt, expiresAt: value.expiresAt,
     localDigest: value.localDigest, remoteBases: value.remoteBases, items: value.items,
     totalBytes: value.items.reduce((total, item) => total + (item.bytes ?? 0), 0), excluded: value.excluded ?? [], backupDir: value.prepared?.backupDir ?? null });
-  async function prepareInternal({ kind, revision = null }) {
+  async function prepareInternal({ kind, revision = null }, operationId, reportStage) {
     if (!['incremental', 'snapshot-publish', 'snapshot-restore'].includes(kind)) throw new TypeError('invalid_sync_plan_kind');
     const identity = connection();
-    const remote = await remoteState();
-    const local = await localState();
+    const remote = await measured(reportStage, 'remote-state', () => remoteState(reportStage), value => ({ entryCount: value.changes.length + value.conflicts.length + value.resolutions.length }));
+    const local = await measured(reportStage, 'local-state', () => localState(reportStage), value => ({ entryCount: value.records.length }));
     let prepared = null; let items = [];
     if (kind === 'incremental') {
       const byObject = new Map((local.pending ?? []).map(item => [item.objectId, item]));
@@ -103,10 +117,12 @@ function createSyncPlanManager({ stateFile, safeStorage, source, coordinator, de
     } else {
       const previous = read();
       if (previous?.status === 'failed' && previous.kind === kind && digest(previous.identity) === digest(identity) && previous.localDigest === digest(local) && previous.remoteBases.digest === digest(remote)) prepared = previous.prepared;
-      else prepared = kind === 'snapshot-publish' ? await desktopManager.prepareSnapshot() : await desktopManager.prepareRestore({ revision: revision ?? remote.revision });
+      else prepared = await measured(reportStage, kind === 'snapshot-publish' ? 'snapshot-publish' : 'snapshot-restore', () => kind === 'snapshot-publish'
+        ? desktopManager.prepareSnapshot({ onDiagnostic: reportStage })
+        : desktopManager.prepareRestore({ revision: revision ?? remote.revision, onDiagnostic: reportStage }), value => ({ entryCount: value.items.length, archiveBytes: Buffer.byteLength(value.archive ?? '', 'base64') }));
       items = prepared.items;
     }
-    const value = { planId: randomUUID(), kind, identity, createdAt: new Date(clock()).toISOString(), expiresAt: new Date(clock() + PLAN_TTL_MS).toISOString(),
+    const value = { planId: randomUUID(), operationId, kind, identity, createdAt: new Date(clock()).toISOString(), expiresAt: new Date(clock() + PLAN_TTL_MS).toISOString(),
       localDigest: digest(local), remoteBases: { revision: remote.revision, cursor: remote.cursor, digest: digest(remote) }, local, remote, prepared, items,
       excluded: prepared?.excluded ?? local.excluded ?? [] };
     save(value); active = value;
@@ -114,23 +130,42 @@ function createSyncPlanManager({ stateFile, safeStorage, source, coordinator, de
   }
   return Object.freeze({
     hasReservation() { const value = current(); return !!value && value.status !== 'failed'; },
-    prepare(input) { return runOperation(() => prepareInternal(input)); },
+    prepare(input) { return runOperation(async () => {
+      const operationId = randomUUID(); const kind = input?.kind;
+      const reportStage = (stage, outcome, details = {}) => report(operationId, kind, stage, outcome, details);
+      reportStage('prepare', 'started');
+      try {
+        const result = await prepareInternal(input, operationId, reportStage);
+        reportStage('prepare', 'completed', { entryCount: result.items.length });
+        return result;
+      } catch (error) {
+        reportStage('prepare', 'failed', { error });
+        throw error;
+      }
+    }); },
     cancel({ planId }) { return runOperation(() => { if (current()?.planId === planId) clear(); return { cancelled: true }; }); },
     execute({ planId }) { return runOperation(async () => {
       const value = current();
       if (!value || value.planId !== planId) throw failure('sync_plan_expired');
-      if (digest(connection()) !== digest(value.identity)) { clear(); throw failure('sync_plan_changed'); }
-      const local = await localState(); const remote = await remoteState();
-      if (digest(local) !== value.localDigest || digest(remote) !== value.remoteBases.digest
-        || value.prepared && !await desktopManager.validatePrepared(value.prepared)) {
-        clear(); throw failure('sync_plan_changed');
-      }
+      const operationId = value.operationId ?? randomUUID();
+      const reportStage = (stage, outcome, details = {}) => report(operationId, value.kind, stage, outcome, details);
+      reportStage('execute', 'started');
       try {
+        if (digest(connection()) !== digest(value.identity)) { clear(); throw failure('sync_plan_changed'); }
+        const local = await measured(reportStage, 'local-state', () => localState(reportStage), result => ({ entryCount: result.records.length }));
+        const remote = await measured(reportStage, 'remote-state', () => remoteState(reportStage), result => ({ entryCount: result.changes.length + result.conflicts.length + result.resolutions.length }));
+        const validPrepared = !value.prepared || await measured(reportStage, 'validate-prepared-content', () => desktopManager.validatePrepared(value.prepared, { onDiagnostic: reportStage }));
+        if (digest(local) !== value.localDigest || digest(remote) !== value.remoteBases.digest || !validPrepared) {
+          clear(); throw failure('sync_plan_changed');
+        }
         const result = value.kind === 'incremental'
           ? await (executeIncremental ?? (input => coordinator.executePrepared(input)))({ records: value.local.records, remote: value.remote })
-          : value.kind === 'snapshot-publish' ? await desktopManager.publishPrepared(value.prepared) : await desktopManager.restorePrepared(value.prepared);
-        clear(); return result;
-      } catch (error) { value.status = 'failed'; save(value); active = null; throw error; }
+          : value.kind === 'snapshot-publish' ? await desktopManager.publishPrepared(value.prepared, { onDiagnostic: reportStage }) : await desktopManager.restorePrepared(value.prepared, { onDiagnostic: reportStage });
+        clear(); reportStage('execute', 'completed'); return result;
+      } catch (error) {
+        if (current()?.planId === value.planId) { value.status = 'failed'; save(value); active = null; }
+        reportStage('execute', 'failed', { error }); throw error;
+      }
     }); },
   });
 }
