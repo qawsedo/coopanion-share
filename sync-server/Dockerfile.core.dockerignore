@@ -2,6 +2,10 @@
 !package.json
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
+!scripts/
+!scripts/apply-cortico-patch.mjs
+!patches/
+!patches/cortico-event-context-retention.patch
 !core/
 !core/**
 !packages/
