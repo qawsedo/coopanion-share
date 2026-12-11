@@ -38,15 +38,19 @@ Var ownsPreviousFiles
     System::Call 'kernel32::SetEnvironmentVariableW(w "COOPANION_INSTALL_EXE", w "$INSTDIR\${APP_EXECUTABLE_FILENAME}")'
     System::Call 'kernel32::SetEnvironmentVariableW(w "COOPANION_INSTALL_CLOSE", w r1)'
     System::Call 'kernel32::SetEnvironmentVariableW(w "COOPANION_INSTALL_WAIT_MS", w r2)'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "COOPANION_INSTALL_LOG", w "$installLog")'
+    ${StdUtils.GetParentPath} $3 "$installLog"
+    CreateDirectory "$3"
     nsExec::Exec /TIMEOUT=125000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command \
-      "try { $$watch = [Diagnostics.Stopwatch]::StartNew(); $$close = $$env:COOPANION_INSTALL_CLOSE -eq '1'; \
+      "function Write-InstallEvent([string]$$event) { try { $$stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'; [IO.File]::AppendAllText($$env:COOPANION_INSTALL_LOG, ($$stamp + ' wait=' + $$event + [Environment]::NewLine), [Text.UTF8Encoding]::new($$false)) } catch {} }; \
+      Write-InstallEvent 'started'; try { $$watch = [Diagnostics.Stopwatch]::StartNew(); $$close = $$env:COOPANION_INSTALL_CLOSE -eq '1'; \
       do { \
         $$apps = Get-CimInstance Win32_Process -Filter 'Name=''${APP_EXECUTABLE_FILENAME}''' -ErrorAction Stop; \
         $$running = $$apps | Where-Object ExecutablePath -EQ $$env:COOPANION_INSTALL_EXE; \
-        if (!$$running) { exit 0 }; \
-        if ($$close) { Start-Process -FilePath $$env:COOPANION_INSTALL_EXE -ArgumentList '--quit-for-installer' -ErrorAction Stop; $$close = $$false }; \
+        if (!$$running) { Write-InstallEvent 'process-stopped'; exit 0 }; \
+        if ($$close) { Write-InstallEvent 'close-requested'; Start-Process -FilePath $$env:COOPANION_INSTALL_EXE -ArgumentList '--quit-for-installer' -ErrorAction Stop; $$close = $$false }; \
         Start-Sleep -Milliseconds 500 \
-      } while ($$watch.ElapsedMilliseconds -lt [int]$$env:COOPANION_INSTALL_WAIT_MS) } catch { exit 2 }; exit 1"`
+      } while ($$watch.ElapsedMilliseconds -lt [int]$$env:COOPANION_INSTALL_WAIT_MS); Write-InstallEvent 'timeout'; exit 1 } catch { Write-InstallEvent ('error-' + $$_.Exception.GetType().Name); exit 2 }"`
     Pop $0
   ${EndIf}
 !macroend

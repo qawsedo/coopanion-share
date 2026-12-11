@@ -1,4 +1,4 @@
-<!-- Owner: packages/cortico-world-desktop-pet/src/proactive-chat.ts, packages/cortico-world-desktop-pet/src/world.ts, console/features/pet/index.ts, app/sync/protocol.cjs, app/sync/batch-journal.cjs, app/sync/batch-session.cjs, app/sync/history-migration.cjs, package.json, app/main.cjs, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, app/sync/file-transfer.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, core/seed.ts, packages/cortico-world-meme-manager/src/world.ts, packages/cortico-world-meme-manager/src/ENV_PROMPT.md, packages/cortico-world-desktop-pet/src/tools.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js, packages/cortico-world-desktop-pet/web/kit/body.js -->
+<!-- Owner: packages/cortico-world-desktop-pet/src/proactive-chat.ts, packages/cortico-world-desktop-pet/src/world.ts, console/features/pet/index.ts, app/sync/protocol.cjs, app/sync/batch-journal.cjs, app/sync/batch-session.cjs, app/sync/history-migration.cjs, app/sync/diagnostic-log.cjs, app/sync/plan.cjs, app/sync/snapshot-plan-support.cjs, package.json, app/main.cjs, installer/update.nsh, app/updater.cjs, app/sync-snapshot.cjs, app/sync/offline-snapshot.cjs, app/sync/desktop-manager.cjs, app/sync/source-coordinator.cjs, app/sync/extension-sync.cjs, app/sync/file-transfer.cjs, installer/install.ps1, sync-server/server.mjs, .github/workflows/release.yml, core/companion.ts, core/notice.ts, core/seed.ts, packages/cortico-world-meme-manager/src/world.ts, packages/cortico-world-meme-manager/src/ENV_PROMPT.md, packages/cortico-world-desktop-pet/src/tools.ts, console/index.ts, console/features/release.ts, console/features/backups.ts, console/features/remote.ts, console/advanced/features/worlds/index.ts, packages/cortico-world-desktop-pet/web/body-host.js, packages/cortico-world-desktop-pet/web/figure-frame.js, packages/cortico-world-desktop-pet/web/kit/body.js -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
@@ -301,6 +301,8 @@ node app/sync-snapshot.cjs restore --archive "D:\backups\coo.coo.gz" --target "D
 扩展同步会在旧包的 ZIP 时间戳不同时比较文件内容；内容相同就按服务器已有包的校验值上报。新打包的扩展使用固定时间戳。
 
 桌面同步将普通传输、扩展发布、安装和清单上报的结果保存在加密本机批次日志中。协议 2 服务器每批最多保存 50,000 项结果，支持分页和校验后重试。旧历史继续读取，迁移时保留原始加密文件备份。扩展发布冲突时保留本机程序文件，并暂停该扩展的自动替换，直到冲突解决；其他扩展继续同步。
+
+同步准备、执行和快照恢复阶段记录在 `logs/sync.log`；安装器记录关闭应用的请求、退出、超时或异常类别在 `logs/installer.log`。
 
 同步历史和最后同步时间使用 `YYYY-MM-DD HH:mm:ss UTC+8`，时间筛选也按北京时间解释。恢复服务器快照时，逐项替换快照中的顶层条目，保留正在使用的数据目录、Electron 配置和本机设备凭据。被替换的条目会备份，替换失败时回滚。
 

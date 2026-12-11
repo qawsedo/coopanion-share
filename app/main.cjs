@@ -51,6 +51,7 @@ const { readTextFile } = require('./read-text.cjs');
 const { readSettingsSize, saveSettingsSize } = require('./settings-size.cjs');
 const { settingsChromeOptions, applySettingsTheme } = require('./settings-chrome.cjs');
 const { x11RestartCommand } = require('./x11-restart.cjs');
+const { createSyncDiagnosticLog } = require('./sync/diagnostic-log.cjs');
 
 const MAC = process.platform === 'darwin';
 const LINUX = process.platform === 'linux';
@@ -344,6 +345,7 @@ core.on('state', state => inventoryCollector.coreState(state));
 const changeQueue = createChangeQueue({ filePath: join(DATA, 'sync-local', 'changes.bin'), safeStorage });
 const syncHistoryStore = createSyncHistoryStore({ filePath: join(DATA, 'sync-local', 'history.bin'), safeStorage });
 const syncDeviceStore = createDeviceStore({ filePath: join(DATA, 'sync-local', 'connection.bin'), safeStorage });
+const syncDiagnosticLog = createSyncDiagnosticLog({ filePath: join(DATA, 'logs', 'sync.log') });
 const syncFetch = (url, options) => net.fetch(url, options);
 const syncManager = createDesktopSyncManager({
   dataDir: DATA,
@@ -502,6 +504,7 @@ function batchContext() {
 }
 const syncPlans = createSyncPlanManager({ stateFile: join(DATA, 'sync-local', 'plan.bin'), safeStorage,
   source, coordinator: syncCoordinator, desktopManager: syncManager, runOperation: runSyncOperation, client: clientForConnection,
+  diagnosticLog: syncDiagnosticLog,
   executeIncremental: input => runBatchSession({ ...batchContext(), trigger: 'manual', syncOnce: ({ onItem }) => syncCoordinator.executePrepared({ ...input, onItem }) }),
 });
 function syncSource() {
