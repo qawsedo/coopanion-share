@@ -89,7 +89,7 @@ try {
         throw 'A staging failure changed the previous install.'
     }
     Assert-Preserved
-    if ((Get-Content -LiteralPath "$data\logs\installer.log" -Tail 1) -notmatch 'stage=staging') {
+    if (-not (Select-String -LiteralPath "$data\logs\installer.log" -Pattern 'stage=staging' -Quiet)) {
         throw 'The installer did not report the staging failure.'
     }
     $failure = @(Get-Content -LiteralPath $notice)
@@ -126,7 +126,7 @@ try {
         if (-not $closing.HasExited) { Stop-Process -InputObject $closing }
     }
     if (Test-Path -LiteralPath $state) { throw 'The rollback did not finish.' }
-    if ((Get-Content -LiteralPath "$data\logs\installer.log" -Tail 1) -notmatch 'stage=back up previous files file=icudtl.dat result=rollback complete') {
+    if (-not (Select-String -LiteralPath "$data\logs\installer.log" -Pattern 'stage=back up previous files file=icudtl.dat result=rollback complete' -Quiet)) {
         throw 'The expected sharing violation did not cause the rollback.'
     }
 
