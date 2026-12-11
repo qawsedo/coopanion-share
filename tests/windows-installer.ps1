@@ -176,6 +176,9 @@ try {
         } 'The installed application did not start its Core.'
         Assert-Exit (Install -Manual) $true
         if (-not $app.HasExited) { throw 'The application did not exit for the manual upgrade.' }
+        if (-not (Select-String -LiteralPath "$data\logs\installer.log" -Pattern 'wait=process-stopped' -Quiet)) {
+            throw 'The installer did not record the completed process wait.'
+        }
         Assert-Preserved
     } finally {
         if (-not $app.HasExited) { Stop-Process -InputObject $app }
