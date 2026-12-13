@@ -48,6 +48,15 @@ function sourceRoot(sourceDir) {
   return root;
 }
 
+function instanceLockIsActive(file) {
+  let pid;
+  try { pid = JSON.parse(fs.readFileSync(file, 'utf8')).pid; }
+  catch { return true; }
+  if (!Number.isSafeInteger(pid) || pid < 1) return true;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error.code !== 'ESRCH'; }
+}
+
 function createOfflineSnapshot({ sourceDir, stopped, limits = SNAPSHOT_LIMITS }) {
   if (stopped !== true) fail('snapshot_stop_required');
   const root = sourceRoot(sourceDir);
@@ -61,7 +70,11 @@ function createOfflineSnapshot({ sourceDir, stopped, limits = SNAPSHOT_LIMITS })
     const absolute = path.join(root, ...relative.split('/'));
     const stat = fs.lstatSync(absolute);
     if (stat.isSymbolicLink()) fail('snapshot_symlink');
-    if (path.posix.basename(relative).toLowerCase() === 'instance.lock') fail('snapshot_source_locked');
+    if (path.posix.basename(relative).toLowerCase() === 'instance.lock') {
+      if (instanceLockIsActive(absolute)) fail('snapshot_source_locked');
+      excluded.push({ path: relative, kind: 'file', bytes: stat.size, reason: 'stale_instance_lock', category: 'runtime', recovery: 'rebuildable' });
+      return;
+    }
     if (isLocalSnapshotRoot(relative) || relative === 'extensions/node_modules') {
       excluded.push({ path: relative, kind: stat.isDirectory() ? 'directory' : 'file',
         bytes: stat.isFile() ? stat.size : 0, reason: 'rebuildable_cache_or_dependencies', category: 'runtime', recovery: 'rebuildable' });
@@ -126,7 +139,10 @@ async function createOfflineSnapshotIndex({ sourceDir, stopped, limits = SNAPSHO
     const absolute = path.join(root, ...relative.split('/'));
     const stat = await fsp.lstat(absolute);
     if (stat.isSymbolicLink()) fail('snapshot_symlink');
-    if (path.posix.basename(relative).toLowerCase() === 'instance.lock') fail('snapshot_source_locked');
+    if (path.posix.basename(relative).toLowerCase() === 'instance.lock') {
+      if (instanceLockIsActive(absolute)) fail('snapshot_source_locked');
+      return;
+    }
     if (isLocalSnapshotRoot(relative) || relative === 'extensions/node_modules') return;
     if (stat.isDirectory()) {
       entries.push({ path: relative, kind: 'directory' });
