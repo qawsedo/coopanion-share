@@ -1,5 +1,6 @@
 /** Offline data-root backups. The caller stops all writers; restore publishes a new directory. */
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { gzipSync } = require('node:zlib');
@@ -115,6 +116,47 @@ function createOfflineSnapshot({ sourceDir, stopped, limits = SNAPSHOT_LIMITS })
   return validateManifest({ version: SNAPSHOT_VERSION, inventoryVersion: 1, entries, excluded, limitations }, limits);
 }
 
+async function createOfflineSnapshotIndex({ sourceDir, stopped, limits = SNAPSHOT_LIMITS }) {
+  if (stopped !== true) fail('snapshot_stop_required');
+  const root = sourceRoot(sourceDir);
+  const entries = [];
+  async function visit(relative) {
+    portablePath(relative, limits);
+    if (entries.length >= limits.maxEntries) fail('snapshot_limit_exceeded');
+    const absolute = path.join(root, ...relative.split('/'));
+    const stat = await fsp.lstat(absolute);
+    if (stat.isSymbolicLink()) fail('snapshot_symlink');
+    if (path.posix.basename(relative).toLowerCase() === 'instance.lock') fail('snapshot_source_locked');
+    if (isLocalSnapshotRoot(relative) || relative === 'extensions/node_modules') return;
+    if (stat.isDirectory()) {
+      entries.push({ path: relative, kind: 'directory' });
+      for (const name of (await fsp.readdir(absolute)).sort()) await visit(`${relative}/${name}`);
+    } else if (stat.isFile()) {
+      const descriptor = await fsp.open(absolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      let bytes = 0;
+      const hash = createHash('sha256');
+      try {
+        const before = await descriptor.stat();
+        if (!before.isFile() || before.dev !== stat.dev || before.ino !== stat.ino
+          || before.size !== stat.size || before.mtimeMs !== stat.mtimeMs || before.ctimeMs !== stat.ctimeMs) fail('snapshot_source_changed');
+        const buffer = Buffer.alloc(256 * 1024);
+        while (true) {
+          const { bytesRead } = await descriptor.read(buffer, 0, buffer.length, bytes);
+          if (!bytesRead) break;
+          hash.update(buffer.subarray(0, bytesRead));
+          bytes += bytesRead;
+        }
+        const after = await descriptor.stat();
+        if (bytes !== before.size || after.dev !== before.dev || after.ino !== before.ino
+          || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) fail('snapshot_source_changed');
+      } finally { await descriptor.close(); }
+      entries.push({ path: relative, kind: 'file', bytes, sha256: hash.digest('hex') });
+    } else fail('snapshot_unsupported_file');
+  }
+  for (const name of (await fsp.readdir(root)).sort()) await visit(name);
+  return { version: SNAPSHOT_VERSION, entries };
+}
+
 function writeOfflineSnapshot({ sourceDir, archiveFile, stopped }) {
   const root = sourceRoot(sourceDir);
   const output = path.join(fs.realpathSync(path.dirname(path.resolve(archiveFile))), path.basename(archiveFile));
@@ -186,4 +228,5 @@ function restoreOfflineSnapshot({ archiveFile, targetDir }) {
   return snapshotReport(manifest);
 }
 
-module.exports = { SNAPSHOT_VERSION, SNAPSHOT_LIMITS, createOfflineSnapshot, writeOfflineSnapshot, readSnapshot, restoreOfflineSnapshot, isLocalSnapshotRoot };
+module.exports = { SNAPSHOT_VERSION, SNAPSHOT_LIMITS, createOfflineSnapshot, createOfflineSnapshotIndex,
+  writeOfflineSnapshot, readSnapshot, restoreOfflineSnapshot, isLocalSnapshotRoot };

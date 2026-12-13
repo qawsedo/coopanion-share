@@ -26,6 +26,9 @@ const { createDeviceStore } = require('../app/sync/device-store.cjs') as {
     clear(): void;
   };
 };
+const { SNAPSHOT_LIMITS } = require('../app/sync/snapshot-format.cjs') as {
+  SNAPSHOT_LIMITS: { maxFileBytes: number };
+};
 const { createDesktopSyncManager } = require('../app/sync/desktop-manager.cjs') as {
   createDesktopSyncManager(options: { dataDir: string; store: ReturnType<typeof createDeviceStore>; changeQueue?: ReturnType<typeof createChangeQueue>; tempDir?: string; fetcher?: typeof fetch; withCoreStopped<T>(run: () => Promise<T>): Promise<T> }): {
     connect(options: { serverUrl: string; pairingCode: string; deviceName: string }): Promise<Record<string, any>>;
@@ -35,6 +38,8 @@ const { createDesktopSyncManager } = require('../app/sync/desktop-manager.cjs') 
     status(): Record<string, any>;
     publish(): Promise<Record<string, any>>;
     restore(): Promise<Record<string, any>>;
+    prepareRestore(input: { revision: string }): Promise<Record<string, any>>;
+    restorePrepared(prepared: Record<string, any>): Promise<Record<string, any>>;
     enqueueChange(change: Record<string, unknown>): Record<string, unknown>;
     pendingChanges(): Array<Record<string, unknown>>;
     syncChanges(options: { applyChange(change: Record<string, any>): Promise<boolean> }): Promise<Record<string, any>>;
@@ -286,6 +291,31 @@ describe('desktop sync manager', () => {
     expect(readFileSync(join(secondDataDir, 'deployments', 'fixture', 'workspace', 'PARTNER.md'), 'utf8'))
       .toBe('updated on the first computer\n');
     expect(readdirSync(root).some(name => name.startsWith('second-device.sync-backup-'))).toBe(true);
+  });
+
+  it('prepares and restores a server snapshot when local-only data exceeds upload snapshot limits', async () => {
+    const { manager, baseUrl, root, safeStorage } = await setup();
+    await manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' });
+    await manager.publish();
+
+    const secondDataDir = join(root, 'large-local-device');
+    mkdirSync(join(secondDataDir, 'sync-local'), { recursive: true });
+    const localOnlyBytes = SNAPSHOT_LIMITS.maxFileBytes + 1;
+    writeFileSync(join(secondDataDir, 'local-only.bin'), Buffer.alloc(localOnlyBytes, 7));
+    const second = createDesktopSyncManager({
+      dataDir: secondDataDir,
+      store: createDeviceStore({ filePath: join(secondDataDir, 'sync-local', 'connection.bin'), safeStorage }),
+      tempDir: join(root, 'temp'),
+      withCoreStopped: async run => run(),
+    });
+    const connected = await second.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture laptop' });
+
+    const prepared = await second.prepareRestore({ revision: connected.remoteRevision });
+    expect(prepared.items).toContainEqual(expect.objectContaining({ path: 'local-only.bin', action: 'backup', bytes: localOnlyBytes }));
+    const restored = await second.restorePrepared(prepared);
+    expect(readFileSync(join(restored.backupDir, 'local-only.bin'))).toHaveLength(localOnlyBytes);
+    expect(readFileSync(join(secondDataDir, 'deployments', 'fixture', 'workspace', 'PARTNER.md'), 'utf8'))
+      .toBe('Synthetic desktop fixture\n');
   });
 
   it('retries a publication with the same persisted bytes after losing the response', async () => {
