@@ -22,9 +22,10 @@ function createCoreExtensionAdapters({ coreOrigin, serviceToken, scopeStore, sta
   return Object.freeze({
     handles,
     async capture({ preview = false } = {}) {
+      const scopes = scopeStore.read().scopes.filter(scope => compatible(scope) && scope.state === 'approved' && scope.scanComplete);
+      if (!scopes.length) return [];
       const state = read(); const records = []; const capabilities = await invoke('capabilities');
       available = capabilities.adapters?.some(adapter => adapter.scopeId === 'meme-manager/packs' && adapter.extensionName === 'cortico-world-meme-manager') === true;
-      const scopes = scopeStore.read().scopes.filter(scope => handles(scope) && scope.state === 'approved' && scope.scanComplete);
       for (const scope of scopes) {
         if (!capabilities.adapters?.some(adapter => adapter.scopeId === 'meme-manager/packs' && adapter.extensionName === scope.extensionName)) continue;
         const captured = await invoke('capture', { scopeId: 'meme-manager/packs' }); const seen = new Set();
