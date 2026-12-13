@@ -12,6 +12,13 @@ const it: ScreenWatchText = {
   framesPerDisplayDescription: 'Numero di fotogrammi inviati per ogni schermo in un gruppo.',
   promptTitle: 'Screen Watch · Prompt ambientale',
   promptDescription: 'Istruzioni per interpretare i gruppi di osservazione dello schermo.',
+  historyTitle: 'Cronologia schermo',
+  historyLoading: 'Caricamento della cronologia…',
+  historyFailed: 'Impossibile caricare la cronologia dello schermo.',
+  historyEmpty: 'Nessuna osservazione dello schermo.',
+  historyOlder: 'Osservazioni precedenti',
+  historyDisplays: 'Schermi',
+  historyImageFailed: 'Impossibile caricare questa immagine.',
 };
 
 export default it;

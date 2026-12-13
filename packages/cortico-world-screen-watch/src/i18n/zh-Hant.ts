@@ -12,6 +12,13 @@ const zhHant: ScreenWatchText = {
   framesPerDisplayDescription: '每批從每個顯示器傳送的畫面影格數。',
   promptTitle: '螢幕觀察環境提示詞',
   promptDescription: '說明模型如何理解螢幕觀察批次。',
+  historyTitle: '螢幕紀錄',
+  historyLoading: '正在載入螢幕紀錄…',
+  historyFailed: '無法載入螢幕紀錄。',
+  historyEmpty: '目前沒有螢幕紀錄。',
+  historyOlder: '更早紀錄',
+  historyDisplays: '顯示器',
+  historyImageFailed: '無法載入這張圖片。',
 };
 
 export default zhHant;

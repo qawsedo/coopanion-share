@@ -12,6 +12,13 @@ const ru: ScreenWatchText = {
   framesPerDisplayDescription: 'Количество кадров с каждого дисплея в одном наборе.',
   promptTitle: 'Screen Watch · Контекстная подсказка',
   promptDescription: 'Инструкции по интерпретации наборов наблюдений экрана.',
+  historyTitle: 'История экрана',
+  historyLoading: 'Загрузка истории экрана…',
+  historyFailed: 'Не удалось загрузить историю экрана.',
+  historyEmpty: 'Наблюдений экрана пока нет.',
+  historyOlder: 'Предыдущие наблюдения',
+  historyDisplays: 'Дисплеи',
+  historyImageFailed: 'Не удалось загрузить это изображение.',
 };
 
 export default ru;

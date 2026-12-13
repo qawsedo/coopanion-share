@@ -12,6 +12,13 @@ const en: ScreenWatchText = {
   framesPerDisplayDescription: 'Frames sent for each display in one batch.',
   promptTitle: 'Screen Watch · Environment prompt',
   promptDescription: 'Instructions for interpreting screen observation batches.',
+  historyTitle: 'Screen history',
+  historyLoading: 'Loading screen history…',
+  historyFailed: 'Screen history could not be loaded.',
+  historyEmpty: 'No screen observations yet.',
+  historyOlder: 'Earlier observations',
+  historyDisplays: 'Displays',
+  historyImageFailed: 'This image could not be loaded.',
 };
 
 export default en;

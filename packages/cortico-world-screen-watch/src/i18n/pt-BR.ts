@@ -12,6 +12,13 @@ const ptBR: ScreenWatchText = {
   framesPerDisplayDescription: 'Quantidade de quadros enviados de cada tela por lote.',
   promptTitle: 'Screen Watch · Prompt de ambiente',
   promptDescription: 'Instruções para interpretar os grupos de observação de tela.',
+  historyTitle: 'Histórico de tela',
+  historyLoading: 'Carregando o histórico de tela…',
+  historyFailed: 'Não foi possível carregar o histórico de tela.',
+  historyEmpty: 'Ainda não há observações da tela.',
+  historyOlder: 'Observações anteriores',
+  historyDisplays: 'Monitores',
+  historyImageFailed: 'Não foi possível carregar esta imagem.',
 };
 
 export default ptBR;

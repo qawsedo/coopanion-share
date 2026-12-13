@@ -19,7 +19,7 @@ if (!isWindowsX64Pe(executable)) throw new Error('packed application is not Wind
 const shippedModules = join(root, 'dist', 'win-unpacked', 'resources', 'app', 'node_modules');
 for (const [name, files] of [
   ['cortico-world-meme-manager', ['src/index.ts', 'dist/webui.js', 'dist/webui.css']],
-  ['cortico-world-screen-watch', ['src/index.ts', 'host/watch-screens.ps1']],
+  ['cortico-world-screen-watch', ['src/index.ts', 'host/watch-screens.ps1', 'host/contact-sheet.ps1', 'dist/webui.js', 'dist/webui.css']],
 ]) {
   const pkg = JSON.parse(readFileSync(join(shippedModules, name, 'package.json'), 'utf8'));
   if (pkg.name !== name) throw new Error(`bundled World package mismatch: ${name}`);

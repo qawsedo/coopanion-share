@@ -9,9 +9,11 @@
   "engines": { "node": ">=22" },
   "packageManager": "pnpm@11.28.6",
   "main": "./src/index.ts",
-  "cortico": { "kind": "world", "api": 6, "displayName": "Screen Watch", "describe": "describe.json", "tags": ["sensitive-data", "high-cost", "experimental"] },
-  "files": ["src", "host", "README.md", "README_zh.md", "CHANGELOG.md", "describe.json"],
+  "cortico": { "kind": "world", "api": 6, "displayName": "Screen Watch", "webUiClient": "dist/webui.js", "webUiStyle": "dist/webui.css", "describe": "describe.json", "tags": ["sensitive-data", "high-cost", "experimental"] },
+  "files": ["src", "host", "dist", "README.md", "README_zh.md", "CHANGELOG.md", "describe.json"],
   "scripts": {
+    "build": "node scripts/build-webui.mjs",
+    "prepack": "node scripts/build-webui.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

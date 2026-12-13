@@ -1,11 +1,13 @@
 diff --git a/vendor/cortico/src/core/loop.ts b/vendor/cortico/src/core/loop.ts
-index 3f93aab..2982d37 100644
+index 3f93aab..e2809cc 100644
 --- a/vendor/cortico/src/core/loop.ts
 +++ b/vendor/cortico/src/core/loop.ts
-@@ -571 +571 @@ export class MainLoop {
+@@ -215,0 +216 @@ function frameEventRefs(events: EventEnvelope[], base: number): FrameEventRef[]
++    if (e.blobs?.length) ref.blobHandles = e.blobs.map((blob) => blob.handle);
+@@ -571 +572 @@ export class MainLoop {
 -    const msgs = this.d.session.records;
 +    const msgs = this.projectEventContext(this.d.session.records);
-@@ -578,0 +579,39 @@ export class MainLoop {
+@@ -578,0 +580,76 @@ export class MainLoop {
 +  private projectEventContext(messages: readonly ContextRecord[]): ContextRecord[] {
 +    const limits = new Map<string, number>();
 +    for (const world of this.d.worlds.all()) {
@@ -17,7 +19,6 @@ index 3f93aab..2982d37 100644
 +
 +    const refsByType = new Map<string, number[]>();
 +    for (const entry of messages) {
-+      if (entry.item.type !== 'function_call_output') continue;
 +      for (const event of entry.context.frame?.events ?? []) {
 +        if (!limits.has(event.type)) continue;
 +        const cursors = refsByType.get(event.type) ?? [];
@@ -31,32 +32,75 @@ index 3f93aab..2982d37 100644
 +    }
 +
 +    const droppedCalls = new Set<string>();
-+    for (const entry of messages) {
-+      if (entry.item.type !== 'function_call_output') continue;
-+      const events = entry.context.frame?.events ?? [];
-+      if (events.length === 0 || !events.every((event) => limits.has(event.type))) continue;
-+      if (events.every((event) => !retained.get(event.type)?.has(event.cursor))) {
-+        droppedCalls.add(entry.item.call_id);
++    const projected = messages.map((entry) => {
++      const frame = entry.context.frame;
++      if (!frame) return entry;
++      const dropped = frame.events.filter((event) =>
++        limits.has(event.type) && !retained.get(event.type)?.has(event.cursor));
++      if (dropped.length === 0) return entry;
++      const kept = frame.events.filter((event) => !dropped.includes(event));
++      const item = entry.item;
++      if (item.type !== 'message' && item.type !== 'function_call_output') return entry;
++
++      let content = textOf(entry);
++      const edits = dropped.map((event) => {
++        let start = event.start;
++        let end = event.start + event.chars;
++        if (content[end] === '\n') end++;
++        else if (content[start - 1] === '\n') start--;
++        return { start, end };
++      }).sort((a, b) => b.start - a.start);
++      for (const edit of edits) content = content.slice(0, edit.start) + content.slice(edit.end);
++
++      const handlesFor = (event: FrameEventRef): readonly string[] =>
++        event.blobHandles ?? this.d.store.get(event.cursor)?.blobs?.map((blob) => blob.handle) ?? [];
++      const keptHandles = new Set(kept.flatMap(handlesFor));
++      const droppedHandles = new Set(dropped.flatMap(handlesFor));
++      const blobs = entry.context.blobs?.filter((blob) => !droppedHandles.has(blob.handle) || keptHandles.has(blob.handle));
++      const events = kept.map((event) => {
++        const removedBefore = edits.reduce((count, edit) => count + (edit.end <= event.start ? edit.end - edit.start : 0), 0);
++        const blobHandles = handlesFor(event);
++        return {
++          ...event,
++          start: event.start - removedBefore,
++          ...(blobHandles.length > 0 ? { blobHandles } : {}),
++        };
++      });
++      if (events.length === 0 && item.type === 'function_call_output') {
++        droppedCalls.add(item.call_id);
++        return entry;
 +      }
-+    }
-+    if (droppedCalls.size === 0) return [...messages];
-+    return messages.filter((entry) =>
++      if (events.length === 0 && content.trim() === '' && (blobs?.length ?? 0) === 0) return null;
++      if (item.type === 'function_call_output') content = content.replace(/^\[\d+ new events?\]\n?/, eventFrameHeader(events.length) + '\n');
++      const context = { ...entry.context, frame: { events } };
++      if (blobs) context.blobs = blobs;
++      else delete context.blobs;
++      return { ...withText(entry, content), context };
++    });
++
++    const records = projected.filter((entry): entry is ContextRecord => entry !== null);
++    return droppedCalls.size === 0 ? records : records.filter((entry) =>
 +      !(entry.item.type === 'function_call' && droppedCalls.has(entry.item.call_id))
 +      && !(entry.item.type === 'function_call_output' && droppedCalls.has(entry.item.call_id)));
 +  }
 +
 diff --git a/vendor/cortico/src/core/types.ts b/vendor/cortico/src/core/types.ts
-index dfbe813..9713e23 100644
+index dfbe813..31c60e5 100644
 --- a/vendor/cortico/src/core/types.ts
 +++ b/vendor/cortico/src/core/types.ts
-@@ -946,0 +947,2 @@ export interface World {
+@@ -331,0 +332 @@ export interface FrameEventRef {
++  blobHandles?: readonly string[];
+@@ -946,0 +948,2 @@ export interface World {
 +  /** Maximum number of recent events of each type to keep in generated event frames. */
 +  eventContextRetention?: readonly { type: string; maxEvents: number }[];
 diff --git a/vendor/cortico/tests/core/loop.test.ts b/vendor/cortico/tests/core/loop.test.ts
-index 184047e..d3e4bdb 100644
+index 184047e..f727012 100644
 --- a/vendor/cortico/tests/core/loop.test.ts
 +++ b/vendor/cortico/tests/core/loop.test.ts
-@@ -1220,0 +1221,40 @@ describe('MainLoop user事件协议', () => {
+@@ -25 +25 @@ import type { ChatMessage, LLMDelta } from './fixture-types.ts';
+-import { functionCall, functionResult, type ContextRecord } from '../../src/protocol/open-responses/context.ts';
++import { functionCall, functionResult, message, type ContextRecord } from '../../src/protocol/open-responses/context.ts';
+@@ -1220,0 +1221,97 @@ describe('MainLoop user事件协议', () => {
 +  it('World 的事件保留窗口只投影模型请求，session 仍保存全部事件和附件', async () => {
 +    const world = {
 +      ...makeFakeIO('qq'),
@@ -95,5 +139,62 @@ index 184047e..d3e4bdb 100644
 +      expect(stored).toContain(`观察${index}`);
 +      expect(stored).toContain(`screen-${index}`);
 +    }
++  });
++
++  it('事件帧只保留最近窗口中的事件行', () => {
++    const header = '[3 events]';
++    const content = `${header}\n观察1\n观察2\n观察3`;
++    const world = {
++      ...makeFakeIO('qq'),
++      eventContextRetention: [{ type: 'qq.message', maxEvents: 2 }],
++    };
++    const rig = makeRig({ worlds: [world], preSession: [
++      functionCall('frame-1', 'external_event_frame', '{}'),
++      functionResult('frame-1', content, {
++        frame: { events: [1, 2, 3].map((cursor) => ({
++          cursor, ts: `2026-07-17T10:0${cursor}:00+08:00`, type: 'qq.message', source: 'qq',
++          start: header.length + 1 + (cursor - 1) * 4, chars: 3,
++          blobHandles: [`log:screen-${cursor}.jpg`],
++        })) },
++        blobs: [1, 2, 3].map((cursor) => ({ handle: `log:screen-${cursor}.jpg`, mime: 'image/jpeg', fallbackText: `屏幕${cursor}` })),
++      }),
++    ] });
++
++    const requestRecords = rig.loop.outboundMessages();
++    const request = JSON.stringify(requestRecords);
++    expect(request).not.toContain('观察1');
++    expect(request).toContain('观察2');
++    expect(request).toContain('观察3');
++    expect(request).not.toContain('screen-1');
++    expect(request).toContain('screen-2');
++    expect(request).toContain('screen-3');
++    expect(JSON.stringify(rig.session.records)).toContain('观察1');
++  });
++
++  it('user 投递帧按事件窗口裁剪正文和图片引用', () => {
++    const world = {
++      ...makeFakeIO('qq'),
++      eventContextRetention: [{ type: 'qq.message', maxEvents: 1 }],
++    };
++    const rig = makeRig({ worlds: [world], preState: (_, store) => {
++      for (const cursor of [1, 2]) store.append({
++        type: 'qq.message', ts: `2026-07-17T10:0${cursor}:00+08:00`, source: 'qq', origin: 'external',
++        text: `观察${cursor}`,
++        blobs: [{ handle: `log:screen-${cursor}.jpg`, mime: 'image/jpeg', fallbackText: `屏幕${cursor}` }],
++      });
++    }, preSession: [message('user', '观察1\n观察2', {
++      frame: { events: [1, 2].map((cursor) => ({
++        cursor, ts: `2026-07-17T10:0${cursor}:00+08:00`, type: 'qq.message', source: 'qq',
++        start: (cursor - 1) * 4, chars: 3,
++      })) },
++      blobs: [1, 2].map((cursor) => ({ handle: `log:screen-${cursor}.jpg`, mime: 'image/jpeg', fallbackText: `屏幕${cursor}` })),
++    })] });
++
++    const request = JSON.stringify(rig.loop.outboundMessages());
++    expect(request).not.toContain('观察1');
++    expect(request).toContain('观察2');
++    expect(request).not.toContain('screen-1');
++    expect(request).toContain('screen-2');
++    expect(JSON.stringify(rig.session.records)).toContain('观察1');
 +  });
 +

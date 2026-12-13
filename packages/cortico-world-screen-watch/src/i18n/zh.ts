@@ -10,6 +10,13 @@ const zh = {
   framesPerDisplayDescription: '每块显示器每批发送的画面帧数。',
   promptTitle: '屏幕观察环境提示词',
   promptDescription: '说明模型如何理解屏幕观察批次。',
+  historyTitle: '屏幕历史',
+  historyLoading: '正在读取屏幕历史…',
+  historyFailed: '无法读取屏幕历史。',
+  historyEmpty: '还没有屏幕记录。',
+  historyOlder: '更早记录',
+  historyDisplays: '显示器',
+  historyImageFailed: '无法加载这张图片。',
 };
 
 export default zh;

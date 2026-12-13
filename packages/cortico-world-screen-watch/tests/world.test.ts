@@ -13,13 +13,24 @@ afterEach(async () => {
 
 function hostHarness() {
   const events: Array<{ event: Record<string, unknown>; options: unknown }> = [];
+  const stored: Array<Record<string, unknown>> = [];
   const host = {
     pushEvent: async (event: Record<string, unknown>, options: unknown) => {
       events.push({ event, options });
-      return event;
+      const saved = { ...event, cursor: stored.length + 1, source: event.source ?? 'screen-watch' };
+      stored.push(saved);
+      return saved;
     },
+    store: {
+      get: (cursor: number) => stored.find((event) => event.cursor === cursor),
+      latestCursor: () => stored.length,
+      range: ({ source, toCursor, limit }: { source?: string; toCursor?: number; limit?: number }) => stored
+        .filter((event) => (!source || event.source === source) && (!toCursor || Number(event.cursor) <= toCursor))
+        .slice(-(limit ?? stored.length)),
+    },
+    blob: (handle: string) => handle === 'log:screen-a' ? { bytes: new Uint8Array([255, 216, 255]), mime: 'image/jpeg' } : null,
   } as unknown as WorldHost;
-  return { host, events };
+  return { host, events, stored };
 }
 
 describe('screen-watch World lifecycle', () => {
@@ -34,6 +45,29 @@ describe('screen-watch World lifecycle', () => {
 
     expect(world.webUi('zh').promptDocs?.[0]?.path).toMatch(/ENV_PROMPT\.md$/);
     expect(world.webUi('en').promptDocs?.[0]?.path).toMatch(/ENV_PROMPT\.en\.md$/);
+  });
+
+  it('lists screen batches by cursor and reads a referenced image from the event store', async () => {
+    const cfg = structuredClone(SCREEN_WATCH_DEFAULTS);
+    const { host, stored } = hostHarness();
+    stored.push(
+      { cursor: 1, source: 'screen-watch', type: 'screen-watch.activity', ts: '2026-12-01T10:00:00.000Z', text: 'first', blobs: [{ handle: 'log:screen-a', mime: 'image/jpeg', fallbackText: 'display A' }] },
+      { cursor: 2, source: 'screen-watch', type: 'screen-watch.activity', ts: '2026-12-01T10:01:00.000Z', text: 'second', blobs: [] },
+      { cursor: 3, source: 'other', type: 'other.event', ts: '2026-12-01T10:02:00.000Z', text: 'ignored', blobs: [] },
+    );
+    const world = new ScreenWatchWorld({ cfg, timezone: 'UTC' });
+    const decl = world.webUi('en');
+    await world.start(host);
+
+    const page = await decl.invoke?.('history', 'list', [{ limit: 1 }]) as { events: Array<{ cursor: number; text: string; images: Array<{ handle: string; mime: string }> }>; hasOlder: boolean };
+    expect(page.events).toEqual([{ cursor: 2, ts: '2026-12-01T10:01:00.000Z', text: 'second', images: [] }]);
+    expect(page.hasOlder).toBe(true);
+    const older = await decl.invoke?.('history', 'list', [{ beforeCursor: 2, limit: 30 }]) as { events: Array<{ cursor: number; images: Array<{ handle: string; mime: string }> }> };
+    expect(older.events[0]).toMatchObject({ cursor: 1, images: [{ handle: 'log:screen-a', mime: 'image/jpeg' }] });
+    const image = await decl.invoke?.('history', 'image', [1, 'log:screen-a']) as { $binary: { mime: string; base64: string } };
+    expect(image.$binary).toMatchObject({ mime: 'image/jpeg', base64: '/9j/' });
+    await expect(decl.invoke?.('history', 'image', [2, 'log:screen-a'])).rejects.toThrow();
+    await world.stop();
   });
 
   it('delivers each completed worker batch once with its display image', async () => {
@@ -68,7 +102,7 @@ describe('screen-watch World lifecycle', () => {
 
     expect(events[0]?.event).toMatchObject({ type: 'screen-watch.activity', source: 'screen-watch', senderKey: 'screen-watch' });
     expect(events[0]?.options).toEqual({ trigger: 'flush' });
-    expect((events[0]?.event.blobs as Array<{ name: string }>).map((blob) => blob.name)).toEqual(['screen-DISPLAY-A.png']);
+    expect((events[0]?.event.blobs as Array<{ name: string }>).map((blob) => blob.name)).toEqual(['screen-DISPLAY-A.jpg']);
     await world.stop();
     expect(await readdir(workerRoot)).toEqual([]);
   });
