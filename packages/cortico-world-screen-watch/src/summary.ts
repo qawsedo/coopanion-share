@@ -35,8 +35,8 @@ export async function loadScreenWatchSummary(batch: CompletedBatchRecord): Promi
       const fallbackText = text.contactSheet(display.id, display.name, display.width, display.height);
       blobs.push({
         bytes,
-        mime: 'image/png',
-        name: `screen-${display.id}.png`,
+        mime: 'image/jpeg',
+        name: `screen-${display.id}.jpg`,
         fallbackText,
       });
       lines.push(text.captured(display.id, display.name, display.width, display.height));

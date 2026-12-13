@@ -29,7 +29,8 @@ describe('screen-watch batch summary', () => {
 
     expect(result.text.indexOf('DISPLAY-A')).toBeLessThan(result.text.indexOf('DISPLAY-B'));
     expect(result.text).toContain('1920×1080');
-    expect(result.blobs.map((blob) => blob.name)).toEqual(['screen-DISPLAY-A.png', 'screen-DISPLAY-B.png']);
+    expect(result.blobs.map((blob) => blob.name)).toEqual(['screen-DISPLAY-A.jpg', 'screen-DISPLAY-B.jpg']);
+    expect(result.blobs.map((blob) => blob.mime)).toEqual(['image/jpeg', 'image/jpeg']);
     expect(result.blobs.map((blob) => blob.fallbackText)).toEqual([
       'Screen contact sheet for display DISPLAY-A (左侧屏幕), 1920×1080.',
       'Screen contact sheet for display DISPLAY-B (右侧屏幕), 2560×1440.',
@@ -55,7 +56,7 @@ describe('screen-watch batch summary', () => {
     expect(result.text).toContain('副屏幕');
     expect(result.text).toContain('capture failed');
     expect(result.blobs).toHaveLength(1);
-    expect(result.blobs[0]?.name).toBe('screen-DISPLAY-A.png');
+    expect(result.blobs[0]?.name).toBe('screen-DISPLAY-A.jpg');
   });
 
   it('keeps a display image and reports frame failures from the same display', async () => {

@@ -16,6 +16,9 @@ const ENV_PROMPT_FILES = {
   zh: fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url)),
   en: fileURLToPath(new URL('./ENV_PROMPT.en.md', import.meta.url)),
 } as const;
+const HISTORY_PANEL_ID = 'history';
+const HISTORY_EVENT_TYPE = 'screen-watch.activity';
+const HISTORY_PAGE_SIZE = 30;
 
 export interface CaptureLaunch {
   command: string;
@@ -89,6 +92,8 @@ export class ScreenWatchWorld implements World {
   webUi(language: Language = 'zh'): WorldWebUiDecl {
     const text = screenWatchText(language);
     return {
+      panels: [{ id: HISTORY_PANEL_ID, title: text.historyTitle, getMethods: ['list', 'image'] }],
+      invoke: (panel, method, args) => this.invokePanel(panel, method, args),
       config: [screenWatchConfigGroup(language)],
       promptDocs: [{
         key: 'worlds.screen-watch.envPrompt',
@@ -98,6 +103,47 @@ export class ScreenWatchWorld implements World {
         role: 'envPrompt',
       }],
     };
+  }
+
+  private async invokePanel(panel: string, method: string, args: unknown[]): Promise<unknown> {
+    if (panel !== HISTORY_PANEL_ID) throw new Error(`Unknown Screen Watch panel: ${panel}`);
+    const host = this.host;
+    if (!host) throw new Error('Screen Watch is not started.');
+    if (method === 'list') {
+      const options = (args[0] ?? {}) as { beforeCursor?: unknown; limit?: unknown };
+      const beforeCursor = Number.isSafeInteger(options.beforeCursor) && Number(options.beforeCursor) > 0
+        ? Number(options.beforeCursor) - 1
+        : undefined;
+      const limit = Number.isSafeInteger(options.limit) ? Math.max(1, Math.min(HISTORY_PAGE_SIZE, Number(options.limit))) : HISTORY_PAGE_SIZE;
+      const records = host.store.range({ source: this.id, ...(beforeCursor ? { toCursor: beforeCursor } : {}), limit: limit + 1 })
+        .filter((event) => event.type === HISTORY_EVENT_TYPE)
+        .sort((a, b) => b.cursor - a.cursor);
+      return {
+        events: records.slice(0, limit).map((event) => ({
+          cursor: event.cursor,
+          ts: event.ts,
+          text: event.text,
+          images: (event.blobs ?? []).filter((blob) => blob.mime.startsWith('image/')).map((blob) => ({
+            handle: blob.handle,
+            mime: blob.mime,
+            name: blob.name ?? blob.fallbackText,
+          })),
+        })),
+        hasOlder: records.length > limit,
+      };
+    }
+    if (method === 'image') {
+      const [cursor, handle] = args;
+      if (!Number.isSafeInteger(cursor) || typeof handle !== 'string') throw new Error('Invalid image reference.');
+      const event = host.store.get(Number(cursor));
+      if (event?.source !== this.id || event.type !== HISTORY_EVENT_TYPE || !event.blobs?.some((blob) => blob.handle === handle)) {
+        throw new Error('Screen Watch image was not found.');
+      }
+      const image = host.blob(handle);
+      if (!image || !image.mime.startsWith('image/')) throw new Error('Screen Watch image is unavailable.');
+      return { $binary: { mime: image.mime, base64: Buffer.from(image.bytes).toString('base64') } };
+    }
+    throw new Error(`Unknown Screen Watch method: ${method}`);
   }
 
   async start(host: WorldHost): Promise<void> {

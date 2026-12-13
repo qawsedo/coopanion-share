@@ -9,45 +9,11 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.IO.Directory]::CreateDirectory($OutputDir) | Out-Null
+$contactSheetModule = Join-Path $PSScriptRoot 'contact-sheet.ps1'
+. (Resolve-Path -LiteralPath $contactSheetModule).Path
 
 function Remove-Tree([string]$Path) {
   if ([System.IO.Directory]::Exists($Path)) { [System.IO.Directory]::Delete($Path, $true) }
-}
-
-function Select-FrameIndices([int]$Total, [int]$Requested) {
-  if ($Total -le 0) { return @() }
-  $count = [Math]::Min($Total, [Math]::Max(1, $Requested))
-  if ($count -eq 1) { return @([Math]::Floor(($Total - 1) / 2)) }
-  $indices = @()
-  for ($i = 0; $i -lt $count; $i++) {
-    $indices += [int][Math]::Round($i * ($Total - 1) / ($count - 1), [MidpointRounding]::AwayFromZero)
-  }
-  return $indices
-}
-
-function New-ContactSheet([object[]]$Frames, [int]$Width, [int]$Height, [string]$Path) {
-  $labelHeight = 32
-  $sheet = [System.Drawing.Bitmap]::new($Width, ($Height + $labelHeight) * $Frames.Count)
-  $graphics = [System.Drawing.Graphics]::FromImage($sheet)
-  $font = [System.Drawing.Font]::new('Arial', 16, [System.Drawing.FontStyle]::Bold)
-  $brush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::Black)
-  try {
-    $graphics.Clear([System.Drawing.Color]::White)
-    for ($i = 0; $i -lt $Frames.Count; $i++) {
-      $frame = [System.Drawing.Image]::FromFile($Frames[$i].path)
-      try {
-        $top = $i * ($Height + $labelHeight)
-        $graphics.DrawString($Frames[$i].at, $font, $brush, 8, $top + 5)
-        $graphics.DrawImage($frame, 0, $top + $labelHeight, $Width, $Height)
-      } finally { $frame.Dispose() }
-    }
-    $sheet.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
-  } finally {
-    $brush.Dispose()
-    $font.Dispose()
-    $graphics.Dispose()
-    $sheet.Dispose()
-  }
 }
 
 $layout = ''
@@ -116,7 +82,7 @@ while ($true) {
         continue
       }
       try {
-        $sheetPath = Join-Path $batchDir ('screen-{0}.png' -f $displayRecords.Count)
+        $sheetPath = Join-Path $batchDir ('screen-{0}.jpg' -f $displayRecords.Count)
         New-ContactSheet $selected $screen.Bounds.Width $screen.Bounds.Height $sheetPath
         $displayRecord = [ordered]@{ id = $id; name = $id; width = $screen.Bounds.Width; height = $screen.Bounds.Height; imagePath = $sheetPath }
         if ($sampleFailures.ContainsKey($id)) { $displayRecord.error = $sampleFailures[$id] }

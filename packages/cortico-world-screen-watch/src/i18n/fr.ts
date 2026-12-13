@@ -12,6 +12,13 @@ const fr: ScreenWatchText = {
   framesPerDisplayDescription: 'Nombre d’images envoyées pour chaque écran dans un lot.',
   promptTitle: 'Screen Watch · Prompt de contexte',
   promptDescription: 'Instructions pour interpréter les lots d’observation des écrans.',
+  historyTitle: 'Historique des écrans',
+  historyLoading: 'Chargement de l’historique…',
+  historyFailed: 'Impossible de charger l’historique des écrans.',
+  historyEmpty: 'Aucune observation pour le moment.',
+  historyOlder: 'Observations précédentes',
+  historyDisplays: 'Écrans',
+  historyImageFailed: 'Impossible de charger cette image.',
 };
 
 export default fr;

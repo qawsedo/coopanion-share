@@ -12,6 +12,13 @@ const es419: ScreenWatchText = {
   framesPerDisplayDescription: 'Cantidad de fotogramas enviados por pantalla en cada grupo.',
   promptTitle: 'Screen Watch · Instrucciones de contexto',
   promptDescription: 'Instrucciones para interpretar los grupos de observación de pantalla.',
+  historyTitle: 'Historial de pantalla',
+  historyLoading: 'Cargando el historial de pantalla…',
+  historyFailed: 'No se pudo cargar el historial de pantalla.',
+  historyEmpty: 'Aún no hay observaciones de pantalla.',
+  historyOlder: 'Observaciones anteriores',
+  historyDisplays: 'Pantallas',
+  historyImageFailed: 'No se pudo cargar esta imagen.',
 };
 
 export default es419;
