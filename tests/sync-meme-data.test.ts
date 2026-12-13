@@ -20,6 +20,13 @@ const storage = { isEncryptionAvailable: () => true, encryptString: (text: strin
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aOuoAAAAASUVORK5CYII=', 'base64');
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+it('skips the Core bridge when no approved Meme Manager data scope exists', async () => {
+  const local = createCoreExtensionAdapters({ coreOrigin: null, serviceToken: 'fixture-token',
+    scopeStore: { read: () => ({ scopes: [] }) },
+    stateStore: createDeviceStore({ filePath: join(process.cwd(), 'scratch', `empty-groups-${Date.now()}`), safeStorage: storage }) });
+  await expect(local.capture()).resolves.toEqual([]);
+});
+
 it('makes a verified group available through real Core installed and image panels and captures browser deletion', async () => {
   const root = mkdtempSync(join(process.cwd(), 'scratch', 'meme-core-sync-')); cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source'); const pack = join(source, 'packs/sample-pack'); mkdirSync(join(pack, 'memes/greetings'), { recursive: true });
