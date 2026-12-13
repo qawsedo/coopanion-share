@@ -304,7 +304,7 @@ Desktop sync records ordinary transfers, extension publication, installation and
 
 Sync preparation, execution and snapshot restore stages are recorded in `logs/sync.log`. The installer records app close requests, exits, timeouts and exception categories in `logs/installer.log`.
 
-Sync history and last-sync times use `YYYY-MM-DD HH:mm:ss UTC+8`; time filters use the same timezone. Restoring a server snapshot replaces its top-level entries while retaining the active data directory, Electron profile and local device credentials. Replaced entries are backed up and restored if replacement fails.
+Sync history and last-sync times use `YYYY-MM-DD HH:mm:ss UTC+8`; time filters use the same timezone. Restore preparation hashes local files to detect changes after preview without applying upload archive size limits. Restoring a server snapshot replaces its top-level entries while retaining the active data directory, Electron profile and local device credentials. Replaced entries remain in a backup folder and are restored if replacement fails.
 
 The installer includes Meme Manager and, on Windows, Screen Watch. Both remain disabled until enabled on this device. Meme Manager separates the resource market from installed packs; installed images can be browsed offline by pack and category, with source and license details. Its environment prompt lists installed categories, and an unavailable selection returns the available references. Coo can display a meme and speak in the same response. Existing meme prompt overrides migrate the category placeholder to `meme.categories` at startup, preserving other text. An older separately installed package with the same World id is ignored in favor of the bundled version.
 

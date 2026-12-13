@@ -248,6 +248,27 @@ test('a file larger than the configured limit is rejected before archive creatio
   assert.throws(() => api.createOfflineSnapshot({ sourceDir: f.sourceDir, stopped: true, limits }), { code: 'snapshot_limit_exceeded' });
 });
 
+test('restore indexes hash local files when their aggregate exceeds archive limits', async t => {
+  const f = fixture(t);
+  const directory = path.join(f.sourceDir, 'large-local');
+  fs.mkdirSync(directory, { recursive: true });
+  const { maxFileBytes, maxTotalBytes } = api.SNAPSHOT_LIMITS;
+  let totalBytes = 0;
+  for (let index = 0; totalBytes <= maxTotalBytes; index++) {
+    const file = path.join(directory, `part-${index}.bin`);
+    const descriptor = fs.openSync(file, 'w');
+    try { fs.ftruncateSync(descriptor, maxFileBytes); }
+    finally { fs.closeSync(descriptor); }
+    totalBytes += maxFileBytes;
+  }
+
+  const snapshot = await api.createOfflineSnapshotIndex({ sourceDir: f.sourceDir, stopped: true });
+  const largeFiles = snapshot.entries.filter(entry => entry.kind === 'file' && entry.path.startsWith('large-local/'));
+  assert.equal(largeFiles.length, totalBytes / maxFileBytes);
+  assert.ok(largeFiles.reduce((total, entry) => total + entry.bytes, 0) > maxTotalBytes);
+  assert.ok(largeFiles.every(entry => /^[a-f0-9]{64}$/u.test(entry.sha256)));
+});
+
 test('modified file contents cannot pass archive integrity verification', t => {
   const f = fixture(t);
   f.forge(manifest => { manifest.entries.find(entry => entry.kind === 'file').content = Buffer.from('tampered').toString('base64'); });

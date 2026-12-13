@@ -4,7 +4,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { join, dirname, resolve, basename } = require('node:path');
 const { gzipSync } = require('node:zlib');
-const { createOfflineSnapshot, restoreOfflineSnapshot } = require('./offline-snapshot.cjs');
+const { createOfflineSnapshot, createOfflineSnapshotIndex, restoreOfflineSnapshot } = require('./offline-snapshot.cjs');
 const { decodeSnapshot, snapshotReport } = require('./snapshot-format.cjs');
 const { replaceRestoredEntries } = require('./restore-directory.cjs');
 const { createSyncClient } = require('./client.cjs');
@@ -24,6 +24,7 @@ function createSnapshotPlanSupport({ dataDir, store, withCoreStopped, fetcher })
     }
   };
   const local = onDiagnostic => trace(onDiagnostic, 'local-snapshot', () => withCoreStopped(async () => createOfflineSnapshot({ sourceDir: dataDir, stopped: true })), manifest => ({ entryCount: manifest.entries.length }));
+  const localRestoreIndex = onDiagnostic => trace(onDiagnostic, 'local-snapshot', () => withCoreStopped(async () => createOfflineSnapshotIndex({ sourceDir: dataDir, stopped: true })), manifest => ({ entryCount: manifest.entries.length }));
   const fingerprint = manifest => sha(JSON.stringify({ version: manifest.version, entries: manifest.entries }));
   const items = (manifest, direction) => manifest.entries.map(entry => ({ path: entry.path, kind: entry.kind,
     action: direction === 'upload' ? 'create' : 'replace', objectType: 'snapshot', direction, bytes: entry.bytes ?? 0, status: 'pending' }));
@@ -46,15 +47,18 @@ function createSnapshotPlanSupport({ dataDir, store, withCoreStopped, fetcher })
       if (current.pendingUpload) throw failure('sync_pending_upload_blocks_restore');
       const downloaded = await trace(onDiagnostic, 'snapshot-download', () => api(current).download(revision), value => ({ archiveBytes: value.archive.length }));
       const manifest = await trace(onDiagnostic, 'snapshot-decode', () => decodeSnapshot(downloaded.archive), value => ({ archiveBytes: downloaded.archive.length, entryCount: value.entries.length }));
-      const before = await local(onDiagnostic);
+      const before = await localRestoreIndex(onDiagnostic);
       const backupDir = join(dirname(resolve(dataDir)), `${basename(resolve(dataDir))}.sync-backup-${randomUUID()}`);
       const incoming = new Set(manifest.entries.map(entry => entry.path));
-      return { archive: downloaded.archive.toString('base64'), sha256: downloaded.snapshot.sha256, revision,
+      return { archive: downloaded.archive.toString('base64'), sha256: downloaded.snapshot.sha256, revision, localIndexVersion: 1,
         localDigest: fingerprint(before), backupDir, inventory: snapshotReport(manifest),
         items: [...items(manifest, 'download'), ...before.entries.filter(entry => !incoming.has(entry.path)).map(entry => ({ path: entry.path,
           objectType: 'snapshot', direction: 'download', action: 'backup', bytes: entry.bytes ?? 0, status: 'pending' }))], excluded: manifest.excluded };
     },
-    async validatePrepared(prepared, { onDiagnostic } = {}) { return fingerprint(await local(onDiagnostic)) === prepared.localDigest; },
+    async validatePrepared(prepared, { onDiagnostic } = {}) {
+      const snapshot = prepared.localIndexVersion === 1 ? await localRestoreIndex(onDiagnostic) : await local(onDiagnostic);
+      return fingerprint(snapshot) === prepared.localDigest;
+    },
     async publishPrepared(prepared, { onDiagnostic } = {}) {
       const current = store.read();
       const archive = Buffer.from(prepared.archive, 'base64');
@@ -76,7 +80,7 @@ function createSnapshotPlanSupport({ dataDir, store, withCoreStopped, fetcher })
         writeFileSync(archiveFile, archive, { flag: 'wx', mode: 0o600 });
         const inventory = await trace(onDiagnostic, 'snapshot-stage', () => restoreOfflineSnapshot({ archiveFile, targetDir: restoredDir }), value => ({ entryCount: value.fileCount }));
         await trace(onDiagnostic, 'snapshot-replace', () => withCoreStopped(async () => {
-          const currentManifest = await trace(onDiagnostic, 'local-snapshot-verify', () => createOfflineSnapshot({ sourceDir: dataDir, stopped: true }), value => ({ entryCount: value.entries.length }));
+          const currentManifest = await trace(onDiagnostic, 'local-snapshot-verify', () => createOfflineSnapshotIndex({ sourceDir: dataDir, stopped: true }), value => ({ entryCount: value.entries.length }));
           if (fingerprint(currentManifest) !== prepared.localDigest) throw failure('sync_plan_changed');
           replaceRestoredEntries({ dataDir, restoredDir, backupDir: prepared.backupDir });
         }));
