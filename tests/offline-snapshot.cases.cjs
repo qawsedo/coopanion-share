@@ -178,6 +178,36 @@ test('an existing instance lock prevents export and is not deleted', t => {
   assert.equal(fs.existsSync(f.archiveFile), false);
 });
 
+test('a stale instance lock is excluded from export', t => {
+  const f = fixture(t);
+  let stalePid = 2_147_483_647;
+  while (true) {
+    try { process.kill(stalePid, 0); stalePid--; }
+    catch (error) { if (error.code === 'ESRCH') break; throw error; }
+  }
+  const lockPath = 'home/companion/data/instance.lock';
+  f.put(lockPath, JSON.stringify({ pid: stalePid }));
+  f.exportFile();
+  const snapshot = api.readSnapshot(f.archiveFile);
+  assert.ok(!snapshot.entries.some(entry => entry.path === lockPath));
+  assert.ok(snapshot.excluded.some(entry => entry.path === lockPath && entry.reason === 'stale_instance_lock'));
+  assert.equal(fs.existsSync(path.join(f.sourceDir, ...lockPath.split('/'))), true);
+});
+
+test('a stale instance lock is skipped while building the restore index', async t => {
+  const f = fixture(t);
+  let stalePid = 2_147_483_647;
+  while (true) {
+    try { process.kill(stalePid, 0); stalePid--; }
+    catch (error) { if (error.code === 'ESRCH') break; throw error; }
+  }
+  const lockPath = 'home/companion/data/instance.lock';
+  f.put(lockPath, JSON.stringify({ pid: stalePid }));
+  const index = await api.createOfflineSnapshotIndex({ sourceDir: f.sourceDir, stopped: true });
+  assert.ok(!index.entries.some(entry => entry.path === lockPath));
+  assert.equal(fs.existsSync(path.join(f.sourceDir, ...lockPath.split('/'))), true);
+});
+
 test('rebuildable caches are excluded without excluding a Memory directory named Cache', t => {
   const f = fixture(t);
   f.put('Cache/disposable.bin', 'cache');
