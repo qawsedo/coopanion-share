@@ -1,10 +1,25 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, closeSync, fsyncSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, closeSync, fsyncSync, readSync, statSync, writeFileSync, writeSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { validateFileReferences, retainFileReferences } from './file-references.mjs';
+import { CHUNK_BYTES } from '../app/sync/snapshot-upload-format.cjs';
 
 const sha256Hex = value => createHash('sha256').update(value).digest('hex');
+const STREAM_OBJECT_V2_MAGIC = Buffer.from('COOENC2\n');
+const STREAM_OBJECT_MAGIC = Buffer.from('COOENC3\n');
+const OBJECT_HEADER_BYTES = 20;
+const OBJECT_TAG_BYTES = 16;
+const OBJECT_NONCE_BYTES = 12;
+
+function writeAll(descriptor, bytes) {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = writeSync(descriptor, bytes, offset, bytes.length - offset);
+    if (!written) throw new Error('object_write_failed');
+    offset += written;
+  }
+}
 const tokenHash = token => createHash('sha256').update(token).digest();
 
 function sameToken(token, expectedHash) {
@@ -1032,8 +1047,41 @@ export class SyncStore {
     return this.db.prepare('SELECT id, base_revision AS baseRevision, created_at AS createdAt, resolved_revision AS resolvedRevision, resolved_at AS resolvedAt FROM conflicts WHERE id = ?').get(id) ?? null;
   }
 
-  saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, formatVersion }) {
-    const digest = sha256Hex(archive);
+  decryptStreamObject(encrypted, digest, bytes) {
+    if (!encrypted.subarray(0, STREAM_OBJECT_MAGIC.length).equals(STREAM_OBJECT_MAGIC)
+      || encrypted.length < OBJECT_HEADER_BYTES) throw new Error('invalid encrypted object');
+    const blockBytes = encrypted.readUInt32BE(8);
+    const declaredBytes = Number(encrypted.readBigUInt64BE(12));
+    if (blockBytes !== CHUNK_BYTES || declaredBytes !== bytes) throw new Error('invalid encrypted object');
+    const blockCount = Math.ceil(bytes / blockBytes);
+    if (encrypted.length !== OBJECT_HEADER_BYTES + bytes + blockCount * (OBJECT_NONCE_BYTES + OBJECT_TAG_BYTES)) throw new Error('invalid encrypted object');
+    const pieces = [];
+    const hash = createHash('sha256');
+    let sourceOffset = OBJECT_HEADER_BYTES;
+    let total = 0;
+    for (let index = 0; index < blockCount; index++) {
+      const blockLength = Math.min(blockBytes, bytes - total);
+      const nonce = encrypted.subarray(sourceOffset, sourceOffset + OBJECT_NONCE_BYTES);
+      sourceOffset += OBJECT_NONCE_BYTES;
+      const ciphertext = encrypted.subarray(sourceOffset, sourceOffset + blockLength);
+      sourceOffset += blockLength;
+      const tag = encrypted.subarray(sourceOffset, sourceOffset + OBJECT_TAG_BYTES);
+      sourceOffset += OBJECT_TAG_BYTES;
+      const decipher = createDecipheriv('aes-256-gcm', this.key, nonce);
+      decipher.setAAD(Buffer.from(`${digest}:${bytes}:${index}:${blockLength}`));
+      decipher.setAuthTag(tag);
+      const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      hash.update(plain);
+      total += plain.length;
+      pieces.push(plain);
+    }
+    if (total !== bytes || hash.digest('hex') !== digest) throw new Error('object integrity check failed');
+    return Buffer.concat(pieces, total);
+  }
+
+  saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive = null, archivePath = null,
+    archiveBytes = archive?.length, archiveSha256 = null, formatVersion }) {
+    const digest = archive ? sha256Hex(archive) : archiveSha256;
     const prior = this.db.prepare('SELECT id, conflict_id, sha256 FROM branches WHERE device_id = ? AND idempotency_key = ?').get(deviceId, idempotencyKey);
     if (prior) {
       if (prior.sha256 !== digest) return { kind: 'idempotency-conflict' };
@@ -1050,11 +1098,12 @@ export class SyncStore {
         VALUES (?, 'pending', ?) ON CONFLICT(conflict_id) DO NOTHING`).run(conflict.id, conflict.created_at);
     }
     const id = randomUUID();
-    this.writeObject(digest, digest, archive);
+    if (archive) this.writeObject(digest, digest, archive);
+    else this.writeObjectFromFile(digest, digest, archivePath, archiveBytes);
     this.db.prepare(`INSERT INTO branches
       (id, conflict_id, device_id, idempotency_key, base_revision, format_version, object_key, sha256, bytes, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, conflict.id, deviceId, idempotencyKey, base, formatVersion, digest, digest, archive.length, new Date().toISOString());
+      .run(id, conflict.id, deviceId, idempotencyKey, base, formatVersion, digest, digest, archiveBytes, new Date().toISOString());
     this.db.exec('COMMIT');
     return { kind: 'saved', conflict: this.conflict(conflict.id), branchId: id, duplicate: false };
     } catch (error) {
@@ -1068,10 +1117,16 @@ export class SyncStore {
     if (!branch) return null;
     const encrypted = readFileSync(join(this.objectDir, `${branch.object_key}.bin`));
     if (encrypted.length < 28) throw new Error('invalid encrypted object');
-    const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
+    if (encrypted.subarray(0, STREAM_OBJECT_MAGIC.length).equals(STREAM_OBJECT_MAGIC)) {
+      return { archive: this.decryptStreamObject(encrypted, branch.sha256, branch.bytes), sha256: branch.sha256, bytes: branch.bytes };
+    }
+    const streamed = encrypted.subarray(0, STREAM_OBJECT_V2_MAGIC.length).equals(STREAM_OBJECT_V2_MAGIC);
+    const nonceOffset = streamed ? STREAM_OBJECT_V2_MAGIC.length : 0;
+    const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(nonceOffset, nonceOffset + 12));
     decipher.setAAD(Buffer.from(`${branch.sha256}:${branch.bytes}`));
-    decipher.setAuthTag(encrypted.subarray(12, 28));
-    const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+    decipher.setAuthTag(streamed ? encrypted.subarray(-16) : encrypted.subarray(12, 28));
+    const ciphertext = streamed ? encrypted.subarray(nonceOffset + 12, -16) : encrypted.subarray(28);
+    const archive = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     if (archive.length !== branch.bytes || sha256Hex(archive) !== branch.sha256) throw new Error('object integrity check failed');
     return { archive, sha256: branch.sha256, bytes: branch.bytes };
   }
@@ -1095,6 +1150,19 @@ export class SyncStore {
 
   publish({ deviceId, idempotencyKey, baseRevision, archive, formatVersion, resolveConflictId = null, manifest = null }) {
     const digest = sha256Hex(archive);
+    return this.publishData({ deviceId, idempotencyKey, baseRevision, archive, archiveBytes: archive.length,
+      archiveSha256: digest, formatVersion, resolveConflictId, manifest });
+  }
+
+  publishFile({ deviceId, idempotencyKey, baseRevision, archivePath, archiveBytes, archiveSha256,
+    formatVersion, resolveConflictId = null, manifest = null }) {
+    return this.publishData({ deviceId, idempotencyKey, baseRevision, archivePath, archiveBytes,
+      archiveSha256, formatVersion, resolveConflictId, manifest });
+  }
+
+  publishData({ deviceId, idempotencyKey, baseRevision, archive = null, archivePath = null,
+    archiveBytes, archiveSha256, formatVersion, resolveConflictId = null, manifest = null }) {
+    const digest = archive ? sha256Hex(archive) : archiveSha256;
     const prior = this.byIdempotency.get(deviceId, idempotencyKey);
     if (prior) {
       if (prior.sha256 !== digest) return { kind: 'idempotency-conflict' };
@@ -1103,7 +1171,8 @@ export class SyncStore {
     const latestRevision = this.latestRevision();
     if ((baseRevision === 'none' ? null : baseRevision) !== latestRevision) {
       if (!resolveConflictId) {
-        const branch = this.saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, formatVersion });
+        const branch = this.saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, archivePath,
+          archiveBytes, archiveSha256: digest, formatVersion });
         if (branch.kind === 'idempotency-conflict') return branch;
         return { ...branch, kind: 'revision-conflict', latestRevision };
       }
@@ -1112,7 +1181,8 @@ export class SyncStore {
 
     const revision = randomUUID();
     const objectKey = digest;
-    this.writeObject(objectKey, digest, archive);
+    if (archive) this.writeObject(objectKey, digest, archive);
+    else this.writeObjectFromFile(objectKey, digest, archivePath, archiveBytes);
     const createdAt = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -1120,7 +1190,8 @@ export class SyncStore {
         this.db.exec('ROLLBACK');
         const current = this.latestRevision();
         if (!resolveConflictId) {
-          const branch = this.saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, formatVersion });
+          const branch = this.saveConflictBranch({ deviceId, idempotencyKey, baseRevision, archive, archivePath,
+            archiveBytes, archiveSha256: digest, formatVersion });
           if (branch.kind === 'idempotency-conflict') return branch;
           return { ...branch, kind: 'revision-conflict', latestRevision: current };
         }
@@ -1129,7 +1200,7 @@ export class SyncStore {
       this.db.prepare(`INSERT INTO revisions
         (id, device_id, idempotency_key, base_revision, format_version, object_key, sha256, bytes, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(revision, deviceId, idempotencyKey, latestRevision, formatVersion, objectKey, digest, archive.length, createdAt);
+        .run(revision, deviceId, idempotencyKey, latestRevision, formatVersion, objectKey, digest, archiveBytes, createdAt);
       if (manifest) {
         const insertEntry = this.db.prepare(`INSERT INTO revision_entries
           (revision_id, device_id, path, kind, category, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?)`);
@@ -1169,14 +1240,134 @@ export class SyncStore {
     if (!record) return null;
     const encrypted = readFileSync(join(this.objectDir, `${record.object_key}.bin`));
     if (encrypted.length < 28) throw new Error('invalid encrypted object');
-    const nonce = encrypted.subarray(0, 12);
-    const tag = encrypted.subarray(12, 28);
+    if (encrypted.subarray(0, STREAM_OBJECT_MAGIC.length).equals(STREAM_OBJECT_MAGIC)) {
+      return { revision: this.revision(revision), archive: this.decryptStreamObject(encrypted, record.sha256, record.bytes) };
+    }
+    const streamed = encrypted.subarray(0, STREAM_OBJECT_V2_MAGIC.length).equals(STREAM_OBJECT_V2_MAGIC);
+    const nonceOffset = streamed ? STREAM_OBJECT_V2_MAGIC.length : 0;
+    const nonce = encrypted.subarray(nonceOffset, nonceOffset + 12);
+    const tag = streamed ? encrypted.subarray(-16) : encrypted.subarray(12, 28);
     const decipher = createDecipheriv('aes-256-gcm', this.key, nonce);
     decipher.setAAD(Buffer.from(`${record.sha256}:${record.bytes}`));
     decipher.setAuthTag(tag);
-    const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+    const ciphertext = streamed ? encrypted.subarray(nonceOffset + 12, -16) : encrypted.subarray(28);
+    const archive = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     if (archive.length !== record.bytes || sha256Hex(archive) !== record.sha256) throw new Error('object integrity check failed');
     return { revision: this.revision(revision), archive };
+  }
+
+  readRevisionToFile(revision, outputPath) {
+    const record = this.db.prepare('SELECT * FROM revisions WHERE id = ?').get(revision);
+    if (!record) return null;
+    const saved = this.readEncryptedObjectToFile(record.object_key, record.sha256, record.bytes, outputPath,
+      () => this.readRevision(revision)?.archive);
+    return saved ? { revision: this.revision(revision), file: saved.file } : null;
+  }
+
+  readConflictBranchToFile(conflictId, branchId, outputPath) {
+    const branch = this.db.prepare('SELECT * FROM branches WHERE id = ? AND conflict_id = ?').get(branchId, conflictId);
+    if (!branch) return null;
+    const saved = this.readEncryptedObjectToFile(branch.object_key, branch.sha256, branch.bytes, outputPath,
+      () => this.readConflictBranch(conflictId, branchId)?.archive);
+    return saved ? { ...saved, sha256: branch.sha256, bytes: branch.bytes } : null;
+  }
+
+  readEncryptedObjectToFile(objectKey, digest, bytes, outputPath, readLegacyArchive) {
+    const record = { object_key: objectKey, sha256: digest, bytes };
+    const sourcePath = join(this.objectDir, `${record.object_key}.bin`);
+    const source = openSync(sourcePath, 'r');
+    let destination;
+    try {
+      const size = statSync(sourcePath).size;
+      const readRange = (position, length) => {
+        const bytes = Buffer.alloc(length);
+        let offset = 0;
+        while (offset < length) {
+          const read = readSync(source, bytes, offset, length - offset, position + offset);
+          if (!read) throw new Error('invalid encrypted object');
+          offset += read;
+        }
+        return bytes;
+      };
+      const header = size >= OBJECT_HEADER_BYTES ? readRange(0, OBJECT_HEADER_BYTES) : Buffer.alloc(0);
+      const blockEncrypted = header.length === OBJECT_HEADER_BYTES
+        && header.subarray(0, STREAM_OBJECT_MAGIC.length).equals(STREAM_OBJECT_MAGIC);
+      if (blockEncrypted) {
+        const blockBytes = header.readUInt32BE(8);
+        const declaredBytes = Number(header.readBigUInt64BE(12));
+        const blockCount = Math.ceil(record.bytes / CHUNK_BYTES);
+        const expectedSize = OBJECT_HEADER_BYTES + record.bytes + blockCount * (OBJECT_NONCE_BYTES + OBJECT_TAG_BYTES);
+        if (blockBytes !== CHUNK_BYTES || declaredBytes !== record.bytes || size !== expectedSize) throw new Error('invalid encrypted object');
+        destination = openSync(outputPath, 'wx', 0o600);
+        const digest = createHash('sha256');
+        let sourceOffset = OBJECT_HEADER_BYTES;
+        let total = 0;
+        for (let index = 0; index < blockCount; index++) {
+          const blockLength = Math.min(blockBytes, record.bytes - total);
+          const nonce = readRange(sourceOffset, OBJECT_NONCE_BYTES);
+          sourceOffset += OBJECT_NONCE_BYTES;
+          const ciphertext = readRange(sourceOffset, blockLength);
+          sourceOffset += blockLength;
+          const tag = readRange(sourceOffset, OBJECT_TAG_BYTES);
+          sourceOffset += OBJECT_TAG_BYTES;
+          const decipher = createDecipheriv('aes-256-gcm', this.key, nonce);
+          decipher.setAAD(Buffer.from(`${record.sha256}:${record.bytes}:${index}:${blockLength}`));
+          decipher.setAuthTag(tag);
+          const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+          digest.update(plain);
+          total += plain.length;
+          writeAll(destination, plain);
+        }
+        if (total !== record.bytes || digest.digest('hex') !== record.sha256) throw new Error('object integrity check failed');
+        fsyncSync(destination);
+        closeSync(destination);
+        destination = undefined;
+        return { file: outputPath };
+      }
+      const v2Prefix = readRange(0, STREAM_OBJECT_V2_MAGIC.length + 12);
+      const v2Encrypted = v2Prefix.subarray(0, STREAM_OBJECT_V2_MAGIC.length).equals(STREAM_OBJECT_V2_MAGIC);
+      if (!v2Encrypted) {
+        const archive = readLegacyArchive();
+        if (!archive) return null;
+        writeFileSync(outputPath, archive, { flag: 'wx', mode: 0o600 });
+        return { file: outputPath };
+      }
+      if (size < v2Prefix.length + 16) throw new Error('invalid encrypted object');
+      const tag = Buffer.alloc(16);
+      if (readSync(source, tag, 0, tag.length, size - tag.length) !== tag.length) throw new Error('invalid encrypted object');
+      const decipher = createDecipheriv('aes-256-gcm', this.key, v2Prefix.subarray(STREAM_OBJECT_V2_MAGIC.length));
+      decipher.setAAD(Buffer.from(`${record.sha256}:${record.bytes}`));
+      decipher.setAuthTag(tag);
+      destination = openSync(outputPath, 'wx', 0o600);
+      const buffer = Buffer.alloc(1024 * 1024);
+      const ciphertextStart = v2Prefix.length;
+      const ciphertextBytes = size - v2Prefix.length - tag.length;
+      const digest = createHash('sha256');
+      let total = 0;
+      let offset = 0;
+      while (offset < ciphertextBytes) {
+        const length = readSync(source, buffer, 0, Math.min(buffer.length, ciphertextBytes - offset), ciphertextStart + offset);
+        if (!length) throw new Error('invalid encrypted object');
+        const plain = decipher.update(buffer.subarray(0, length));
+        digest.update(plain);
+        total += plain.length;
+        writeAll(destination, plain);
+        offset += length;
+      }
+      const final = decipher.final();
+      digest.update(final);
+      total += final.length;
+      writeAll(destination, final);
+      if (total !== record.bytes || digest.digest('hex') !== record.sha256) throw new Error('object integrity check failed');
+      fsyncSync(destination);
+      closeSync(destination);
+      destination = undefined;
+      return { file: outputPath };
+    } catch (error) {
+      if (destination !== undefined) closeSync(destination);
+      rmSync(outputPath, { force: true });
+      throw error;
+    } finally { closeSync(source); }
   }
 
   writeObject(objectKey, digest, archive) {
@@ -1203,18 +1394,128 @@ export class SyncStore {
     renameSync(temp, target);
   }
 
+  writeObjectFromFile(objectKey, digest, sourcePath, bytes) {
+    if (!sourcePath || !Number.isSafeInteger(bytes) || bytes < 0) throw new Error('invalid_object_source');
+    const target = join(this.objectDir, `${objectKey}.bin`);
+    if (existsSync(target)) {
+      this.verifyEncryptedObjectFile(target, digest, bytes);
+      return;
+    }
+    const temp = join(this.objectDir, `.pending-${randomUUID()}`);
+    const source = openSync(sourcePath, 'r');
+    const destination = openSync(temp, 'wx', 0o600);
+    try {
+      const sourceStat = statSync(sourcePath);
+      if (!sourceStat.isFile() || sourceStat.size !== bytes) throw new Error('object_source_changed');
+      const header = Buffer.alloc(OBJECT_HEADER_BYTES);
+      STREAM_OBJECT_MAGIC.copy(header);
+      header.writeUInt32BE(CHUNK_BYTES, 8);
+      header.writeBigUInt64BE(BigInt(bytes), 12);
+      writeAll(destination, header);
+      const hash = createHash('sha256');
+      const buffer = Buffer.alloc(CHUNK_BYTES);
+      let offset = 0;
+      let index = 0;
+      while (offset < bytes) {
+        const blockLength = Math.min(buffer.length, bytes - offset);
+        let readOffset = 0;
+        while (readOffset < blockLength) {
+          const length = readSync(source, buffer, readOffset, blockLength - readOffset, offset + readOffset);
+          if (!length) throw new Error('object_source_changed');
+          readOffset += length;
+        }
+        const plain = buffer.subarray(0, blockLength);
+        const nonce = randomBytes(OBJECT_NONCE_BYTES);
+        const cipher = createCipheriv('aes-256-gcm', this.key, nonce);
+        cipher.setAAD(Buffer.from(`${digest}:${bytes}:${index}:${blockLength}`));
+        hash.update(plain);
+        writeAll(destination, nonce);
+        writeAll(destination, cipher.update(plain));
+        writeAll(destination, cipher.final());
+        writeAll(destination, cipher.getAuthTag());
+        offset += blockLength;
+        index++;
+      }
+      if (hash.digest('hex') !== digest || statSync(sourcePath).size !== bytes) throw new Error('object_source_changed');
+      fsyncSync(destination);
+    } catch (error) {
+      closeSync(destination);
+      closeSync(source);
+      rmSync(temp, { force: true });
+      throw error;
+    }
+    closeSync(destination);
+    closeSync(source);
+    renameSync(temp, target);
+  }
+
   readExistingObject(file, digest, bytes) {
     const encrypted = readFileSync(file);
     try {
       if (encrypted.length < 28) throw new Error('invalid encrypted object');
-      const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(0, 12));
+      if (encrypted.subarray(0, STREAM_OBJECT_MAGIC.length).equals(STREAM_OBJECT_MAGIC)) {
+        this.decryptStreamObject(encrypted, digest, bytes);
+        return;
+      }
+      const streamed = encrypted.subarray(0, STREAM_OBJECT_V2_MAGIC.length).equals(STREAM_OBJECT_V2_MAGIC);
+      const nonceOffset = streamed ? STREAM_OBJECT_V2_MAGIC.length : 0;
+      const decipher = createDecipheriv('aes-256-gcm', this.key, encrypted.subarray(nonceOffset, nonceOffset + 12));
       decipher.setAAD(Buffer.from(`${digest}:${bytes}`));
-      decipher.setAuthTag(encrypted.subarray(12, 28));
-      const archive = Buffer.concat([decipher.update(encrypted.subarray(28)), decipher.final()]);
+      decipher.setAuthTag(streamed ? encrypted.subarray(-16) : encrypted.subarray(12, 28));
+      const ciphertext = streamed ? encrypted.subarray(nonceOffset + 12, -16) : encrypted.subarray(28);
+      const archive = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
       if (archive.length !== bytes || sha256Hex(archive) !== digest) throw new Error('object integrity check failed');
     } catch (cause) {
       throw Object.assign(new Error('encrypted_object_corrupt', { cause }), { code: 'encrypted_object_corrupt' });
     }
+  }
+
+  verifyEncryptedObjectFile(file, digest, bytes) {
+    const descriptor = openSync(file, 'r');
+    try {
+      const size = statSync(file).size;
+      const readRange = (position, length) => {
+        const value = Buffer.alloc(length);
+        let offset = 0;
+        while (offset < length) {
+          const count = readSync(descriptor, value, offset, length - offset, position + offset);
+          if (!count) throw new Error('invalid encrypted object');
+          offset += count;
+        }
+        return value;
+      };
+      const header = readRange(0, OBJECT_HEADER_BYTES);
+      if (!header.subarray(0, STREAM_OBJECT_MAGIC.length).equals(STREAM_OBJECT_MAGIC)) {
+        this.readExistingObject(file, digest, bytes);
+        return;
+      }
+      const blockBytes = header.readUInt32BE(8);
+      const declaredBytes = Number(header.readBigUInt64BE(12));
+      if (blockBytes !== CHUNK_BYTES || declaredBytes !== bytes) throw new Error('invalid encrypted object');
+      const blockCount = Math.ceil(bytes / blockBytes);
+      if (size !== OBJECT_HEADER_BYTES + bytes + blockCount * (OBJECT_NONCE_BYTES + OBJECT_TAG_BYTES)) {
+        throw new Error('invalid encrypted object');
+      }
+      const hash = createHash('sha256');
+      let position = OBJECT_HEADER_BYTES;
+      let total = 0;
+      for (let index = 0; index < blockCount; index++) {
+        const blockLength = Math.min(blockBytes, bytes - total);
+        const nonce = readRange(position, OBJECT_NONCE_BYTES);
+        position += OBJECT_NONCE_BYTES;
+        const ciphertext = readRange(position, blockLength);
+        position += blockLength;
+        const tag = readRange(position, OBJECT_TAG_BYTES);
+        position += OBJECT_TAG_BYTES;
+        const decipher = createDecipheriv('aes-256-gcm', this.key, nonce);
+        decipher.setAAD(Buffer.from(`${digest}:${bytes}:${index}:${blockLength}`));
+        decipher.setAuthTag(tag);
+        hash.update(decipher.update(ciphertext));
+        hash.update(decipher.final());
+        total += blockLength;
+      }
+      if (total !== bytes || hash.digest('hex') !== digest) throw new Error('object integrity check failed');
+    } finally { closeSync(descriptor); }
   }
 }
 
