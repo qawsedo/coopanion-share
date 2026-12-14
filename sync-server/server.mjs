@@ -1594,6 +1594,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           if (typeof body.archiveSha256 !== 'string') return respond(res, 400, { error: 'upload_invalid_finish' });
           const existingUpload = snapshotUploads.status(uploadId, device.id);
           if (body.archiveSha256 !== existingUpload.archiveSha256) return respond(res, 400, { error: 'upload_archive_hash_mismatch' });
+          if (existingUpload.status === 'completed' && existingUpload.publishedRevision) {
+            const revision = store.revision(existingUpload.publishedRevision);
+            if (revision) return respond(res, 200, { snapshot: revision, duplicate: true, upload: existingUpload });
+          }
           const assembled = snapshotUploads.assemble(uploadId, device.id);
           let manifest;
           try { manifest = decodeSnapshot(assembled.archive); }
@@ -1602,7 +1606,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
             baseRevision: assembled.value.baseRevision, archive: assembled.archive, formatVersion: manifest.version, manifest });
           if (result.kind === 'revision-conflict') {
             snapshotUploads.failUpload(uploadId, device.id, 'revision_conflict');
-            return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision });
+            return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision,
+              ...(result.conflict?.id ? { conflictId: result.conflict.id, branchId: result.branchId, duplicate: result.duplicate } : {}) });
           }
           if (result.kind === 'idempotency-conflict') return respond(res, 409, { error: 'idempotency_key_reused' });
           const upload = snapshotUploads.markCompleted(uploadId, device.id, result.revision.revision);

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -57,5 +57,35 @@ describe('snapshot upload session storage', () => {
     const session = uploads.create(input(bytes));
     await expect(uploads.writeChunk({ uploadId: session.uploadId, deviceId: session.deviceId,
       index: 0, bytes, sha256: createHash('sha256').update('other').digest('hex') })).rejects.toMatchObject({ code: 'upload_chunk_hash_mismatch' });
+  });
+
+  it('removes staged bytes after publication while retaining the completion record', async () => {
+    const uploads = setup();
+    const bytes = Buffer.from('data');
+    const session = uploads.create(input(bytes));
+    await uploads.writeChunk({ uploadId: session.uploadId, deviceId: session.deviceId,
+      index: 0, bytes, sha256: hashBytes(bytes) });
+
+    const completed = uploads.markCompleted(session.uploadId, session.deviceId, randomUUID());
+
+    expect(completed.status).toBe('completed');
+    expect(existsSync(join(uploads.root, session.uploadId))).toBe(false);
+    expect(uploads.status(session.uploadId, session.deviceId).publishedRevision).toBe(completed.publishedRevision);
+  });
+
+  it('cleans expired failed sessions and their staged bytes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'snapshot-upload-'));
+    roots.push(root);
+    const uploads = createSnapshotUploadStore({ dataDir: root, ttlMs: 60_000, safetyMarginBytes: 0 });
+    const bytes = Buffer.from('data');
+    const session = uploads.create(input(bytes));
+    await uploads.writeChunk({ uploadId: session.uploadId, deviceId: session.deviceId,
+      index: 0, bytes, sha256: hashBytes(bytes) });
+    uploads.failUpload(session.uploadId, session.deviceId, 'invalid_snapshot');
+
+    uploads.cleanup(Date.now() + 60_001);
+
+    expect(() => uploads.status(session.uploadId, session.deviceId)).toThrow('upload_not_found');
+    expect(existsSync(join(uploads.root, session.uploadId))).toBe(false);
   });
 });

@@ -47,7 +47,14 @@ function createSnapshotUploadStore({ dataDir, ttlMs = SESSION_TTL_MS, safetyMarg
     const stats = statfsSync(root);
     return Number(stats.bavail) * Number(stats.bsize);
   };
-  const ensureSpace = bytes => { if (freeBytes() - safetyMarginBytes < bytes) fail('sync_storage_quota_exceeded', 507); };
+  const reservedBytes = exceptUploadId => readdirSync(root).filter(name => name.endsWith('.json')).reduce((total, name) => {
+    const saved = read(name.slice(0, -5));
+    if (!saved || saved.uploadId === exceptUploadId || saved.status !== 'active') return total;
+    return total + Math.max(0, saved.archiveBytes - saved.receivedBytes);
+  }, 0);
+  const ensureSpace = (bytes, exceptUploadId) => {
+    if (freeBytes() - safetyMarginBytes - reservedBytes(exceptUploadId) < bytes) fail('sync_storage_quota_exceeded', 507);
+  };
 
   function create({ deviceId, accountId, baseRevision, idempotencyKey, manifest }) {
     validateUploadManifest(manifest);
@@ -87,7 +94,7 @@ function createSnapshotUploadStore({ dataDir, ttlMs = SESSION_TTL_MS, safetyMarg
       if (existing.length !== bytes.length || hashBytes(existing) !== sha256) fail('upload_chunk_conflict', 409);
       return status(uploadId, deviceId);
     }
-    ensureSpace(bytes.length);
+    ensureSpace(bytes.length, uploadId);
     if (hashBytes(bytes) !== descriptor.sha256) fail('upload_chunk_hash_mismatch', 400);
     const temporary = `${target}.${randomUUID()}.tmp`;
     writeFileSync(temporary, bytes, { mode: 0o600 });
@@ -115,6 +122,11 @@ function createSnapshotUploadStore({ dataDir, ttlMs = SESSION_TTL_MS, safetyMarg
     const value = owned(uploadId, deviceId);
     if (value.receivedChunks.length !== value.chunkCount || value.receivedBytes !== value.archiveBytes) fail('upload_chunks_incomplete', 409);
     const target = archivePath(uploadId);
+    if (existsSync(target)) {
+      const archive = readFileSync(target);
+      if (archive.length !== value.archiveBytes || hashBytes(archive) !== value.archiveSha256) fail('upload_archive_hash_mismatch', 400);
+      return { value, archive };
+    }
     const descriptor = openSync(target, 'wx', 0o600);
     try {
       const hash = createHash('sha256');
@@ -134,6 +146,7 @@ function createSnapshotUploadStore({ dataDir, ttlMs = SESSION_TTL_MS, safetyMarg
   function markCompleted(uploadId, deviceId, revision) {
     const value = owned(uploadId, deviceId);
     value.status = 'completed'; value.publishedRevision = revision; value.lastActivityAt = nowIso(); write(value);
+    rmSync(directory(uploadId), { recursive: true, force: true });
     return value;
   }
 
@@ -153,7 +166,7 @@ function createSnapshotUploadStore({ dataDir, ttlMs = SESSION_TTL_MS, safetyMarg
     for (const name of readdirSync(root)) {
       if (!name.endsWith('.json')) continue;
       const uploadId = name.slice(0, -5); const value = read(uploadId);
-      if (value && value.status === 'active' && Date.parse(value.expiresAt) <= now) {
+      if (value && ['active', 'failed'].includes(value.status) && Date.parse(value.expiresAt) <= now) {
         rmSync(directory(uploadId), { recursive: true, force: true }); rmSync(metadataPath(uploadId), { force: true });
       }
     }
