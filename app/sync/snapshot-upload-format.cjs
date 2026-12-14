@@ -44,9 +44,28 @@ function validateUploadSession(value) {
     || !(value.baseRevision === 'none' || UPLOAD_ID.test(value.baseRevision))
     || !Number.isSafeInteger(value.receivedBytes) || value.receivedBytes < 0
     || !Number.isSafeInteger(value.totalBytes) || value.totalBytes < 1
+    || value.archiveBytes !== value.totalBytes || value.chunkSize !== CHUNK_BYTES
+    || !Number.isSafeInteger(value.chunkCount) || value.chunkCount !== Math.ceil(value.totalBytes / CHUNK_BYTES)
     || !['active', 'failed', 'completed', 'cancelled', 'conflict'].includes(value.status)) {
     fail('upload_invalid_session');
   }
+  const ranges = value.receivedRanges ?? (Array.isArray(value.receivedChunks)
+    ? value.receivedChunks.map(index => [index, index]) : null);
+  if (!Array.isArray(ranges)) fail('upload_invalid_session');
+  let receivedChunkCount = 0;
+  let receivedBytes = 0;
+  let previousEnd = -2;
+  for (const range of ranges) {
+    if (!Array.isArray(range) || range.length !== 2 || !Number.isSafeInteger(range[0])
+      || !Number.isSafeInteger(range[1]) || range[0] < 0 || range[1] < range[0]
+      || range[1] >= value.chunkCount || range[0] <= previousEnd + 1) fail('upload_invalid_session');
+    receivedChunkCount += range[1] - range[0] + 1;
+    receivedBytes += (range[1] - range[0] + 1) * CHUNK_BYTES;
+    if (range[1] === value.chunkCount - 1) receivedBytes -= CHUNK_BYTES - (value.totalBytes - range[1] * CHUNK_BYTES);
+    previousEnd = range[1];
+  }
+  if (receivedChunkCount !== (value.receivedChunkCount ?? value.receivedChunks?.length ?? 0)
+    || receivedBytes !== value.receivedBytes) fail('upload_invalid_session');
   return value;
 }
 
