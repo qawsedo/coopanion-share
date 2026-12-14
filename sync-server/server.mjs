@@ -26,6 +26,8 @@ import { createExtensionReceipts } from './extension-receipts.mjs';
 import { createExtensionBridge, isExtensionDataMachinePath } from './extension-bridge.mjs';
 import { validResourceGroup } from './file-references.mjs';
 import { createCoreExtensionAdapters } from '../app/sync/extension-core.cjs';
+import { createSnapshotUploadStore } from './snapshot-upload-store.mjs';
+import { validateUploadManifest } from '../app/sync/snapshot-upload-format.cjs';
 import { SYNC_V2_LIMITS, validateBatchStart, validateBatchPage, validateBatchFinish } from '../app/sync/protocol.cjs';
 
 const JSON_LIMIT = 16 * 1024;
@@ -154,6 +156,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   const core = coreOrigin ? new URL(coreOrigin) : null;
   if (core && !['http:', 'https:'].includes(core.protocol)) throw new Error('invalid Core origin');
   const store = new SyncStore({ dataDir, encryptionKey, ownerEmail, ownerPasswordHash });
+  const snapshotUploads = createSnapshotUploadStore({ dataDir });
+  snapshotUploads.cleanup();
   const batches = createBatchRepository({ db: store.db });
   const backupKeyId = createHash('sha256').update(encryptionKey).digest('hex').slice(0, 16);
   const backupRoots = {
@@ -312,6 +316,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   };
   const notificationTimer = setInterval(() => { void sendDueNotifications(); void sendDueChangeConflictNotifications(); }, 15_000);
   notificationTimer.unref();
+  const snapshotUploadCleanupTimer = setInterval(() => snapshotUploads.cleanup(), 15 * 60_000);
+  snapshotUploadCleanupTimer.unref();
   const sessions = new Map();
   const loginAttempts = new Map();
   const pairingAttempts = new Map();
@@ -1550,6 +1556,61 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         return revision ? respond(res, 200, { snapshot: store.revision(revision) }) : respond(res, 404, { error: 'snapshot_not_found' });
       }
 
+      if (path === '/api/v1/snapshot-uploads' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        const body = await jsonBody(req);
+        const baseRevision = String(req.headers['if-match'] ?? '');
+        const idempotencyKey = String(req.headers['idempotency-key'] ?? '');
+        if (!(baseRevision === 'none' || DEVICE_ID.test(baseRevision)) || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+          return respond(res, 400, { error: 'invalid_revision_headers' });
+        }
+        let manifest;
+        try { manifest = validateUploadManifest(body.manifest); }
+        catch (error) { return respond(res, 400, { error: error.code ?? 'upload_invalid_manifest' }); }
+        const session = snapshotUploads.create({ deviceId: device.id, accountId: device.accountId, baseRevision, idempotencyKey, manifest });
+        return respond(res, 201, { upload: snapshotUploads.status(session.uploadId, device.id) });
+      }
+
+      const snapshotUploadPath = /^\/api\/v1\/snapshot-uploads\/([0-9a-f-]{36})(?:\/chunks\/([0-9]+)|\/finish)?$/iu.exec(path);
+      if (snapshotUploadPath) {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const uploadId = snapshotUploadPath[1];
+        const chunkIndex = snapshotUploadPath[2] === undefined ? null : Number(snapshotUploadPath[2]);
+        if (req.method === 'GET' && chunkIndex === null) return respond(res, 200, { upload: snapshotUploads.status(uploadId, device.id), ...snapshotUploads.missing(uploadId, device.id) });
+        if (req.method === 'PUT' && chunkIndex !== null) {
+          const contentType = String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+          const chunkHash = String(req.headers['x-chunk-sha256'] ?? '');
+          if (contentType !== 'application/octet-stream' || !/^[a-f0-9]{64}$/u.test(chunkHash)) return respond(res, 400, { error: 'invalid_upload_chunk_headers' });
+          const bytes = await readBody(req, 8 * 1024 * 1024);
+          const upload = await snapshotUploads.writeChunk({ uploadId, deviceId: device.id, index: chunkIndex, bytes, sha256: chunkHash });
+          return respond(res, 200, { upload });
+        }
+        if (req.method === 'POST' && chunkIndex === null && path.endsWith('/finish')) {
+          if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+          const body = await jsonBody(req);
+          if (typeof body.archiveSha256 !== 'string') return respond(res, 400, { error: 'upload_invalid_finish' });
+          const existingUpload = snapshotUploads.status(uploadId, device.id);
+          if (body.archiveSha256 !== existingUpload.archiveSha256) return respond(res, 400, { error: 'upload_archive_hash_mismatch' });
+          const assembled = snapshotUploads.assemble(uploadId, device.id);
+          let manifest;
+          try { manifest = decodeSnapshot(assembled.archive); }
+          catch (error) { snapshotUploads.failUpload(uploadId, device.id, error.code ?? 'invalid_snapshot'); return respond(res, 400, { error: error.code ?? 'invalid_snapshot' }); }
+          const result = store.publish({ deviceId: device.id, idempotencyKey: assembled.value.idempotencyKey,
+            baseRevision: assembled.value.baseRevision, archive: assembled.archive, formatVersion: manifest.version, manifest });
+          if (result.kind === 'revision-conflict') {
+            snapshotUploads.failUpload(uploadId, device.id, 'revision_conflict');
+            return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision });
+          }
+          if (result.kind === 'idempotency-conflict') return respond(res, 409, { error: 'idempotency_key_reused' });
+          const upload = snapshotUploads.markCompleted(uploadId, device.id, result.revision.revision);
+          return respond(res, result.duplicate ? 200 : 201, { snapshot: result.revision, duplicate: result.duplicate, upload });
+        }
+        if (req.method === 'DELETE' && chunkIndex === null) { snapshotUploads.cancel(uploadId, device.id); return respond(res, 204); }
+      }
+
       if (path === '/api/v1/snapshots' && req.method === 'POST') {
         const device = store.authenticateDevice(bearer(req) ?? '');
         if (!device) return respond(res, 401, { error: 'unauthorized' });
@@ -1641,7 +1702,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   });
-  server.on('close', () => { clearInterval(notificationTimer); clearInterval(fileUploadExpiryTimer); backupScheduler.stop(); store.close(); });
+  server.on('close', () => { clearInterval(notificationTimer); clearInterval(fileUploadExpiryTimer);
+    clearInterval(snapshotUploadCleanupTimer); backupScheduler.stop(); store.close(); });
   if (coreSources && coreSyncIntervalMs) {
     const coreSyncTimer = setInterval(syncCoreChanges, coreSyncIntervalMs);
     coreSyncTimer.unref();

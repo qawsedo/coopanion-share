@@ -20,6 +20,9 @@ const { createSyncClient, enrollSyncDevice } = require('../app/sync/client.cjs')
     publish(options: { archive: Buffer; baseRevision: string; idempotencyKey: string }): Promise<{
       snapshot: { revision: string; sha256: string }; duplicate: boolean;
     }>;
+    createSnapshotUpload(options: { baseRevision: string; idempotencyKey: string; manifest: Record<string, unknown> }): Promise<{ upload: { uploadId: string } }>;
+    putSnapshotUploadChunk(options: { uploadId: string; index: number; bytes: Buffer; sha256: string }): Promise<unknown>;
+    finishSnapshotUpload(options: { uploadId: string; archiveSha256: string }): Promise<{ snapshot: { revision: string }; duplicate: boolean }>;
     appendChange(change: { objectId: string; objectType: string; baseVersion: number | null; operationId: string; payload: unknown }): Promise<Record<string, unknown>>;
     listChanges(options?: { after?: number; limit?: number }): Promise<{ changes: Array<Record<string, unknown>>; cursor: number; hasMore: boolean }>;
     acknowledgeChanges(cursor: number): Promise<{ cursor: number }>;
@@ -105,6 +108,18 @@ describe('desktop sync client', () => {
     const downloaded = await client.download(first.snapshot.revision);
     expect(downloaded.snapshot.sha256).toBe(first.snapshot.sha256);
     expect(downloaded.archive).toEqual(archive);
+  });
+
+  it('publishes a snapshot from resumable chunks without changing the existing revision API', async () => {
+    const { client, archive } = await setup();
+    const archiveSha256 = createHash('sha256').update(archive).digest('hex');
+    const session = await client.createSnapshotUpload({ baseRevision: 'none', idempotencyKey: `fixture-${randomUUID()}`,
+      manifest: { version: 1, archiveSha256, archiveBytes: archive.length, chunkSize: 8 * 1024 * 1024,
+        chunkCount: 1, manifestSha256: 'a'.repeat(64) } });
+    await client.putSnapshotUploadChunk({ uploadId: session.upload.uploadId, index: 0, bytes: archive, sha256: archiveSha256 });
+    const result = await client.finishSnapshotUpload({ uploadId: session.upload.uploadId, archiveSha256 });
+    expect(result).toMatchObject({ duplicate: false, snapshot: { revision: expect.stringMatching(/^[0-9a-f-]{36}$/iu) } });
+    expect((await client.latest())?.snapshot.revision).toBe(result.snapshot.revision);
   });
 
   it('returns the server request id when a sync request fails internally', async () => {
