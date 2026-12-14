@@ -1,14 +1,37 @@
 const { createHash, randomUUID } = require('node:crypto');
-const { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } = require('node:fs');
+const { closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, openSync, readSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } = require('node:fs');
 const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { tmpdir } = require('node:os');
 const { enrollSyncDevice, createSyncClient, SyncApiError } = require('./client.cjs');
-const { readSnapshot, restoreOfflineSnapshot, writeOfflineSnapshot } = require('./offline-snapshot.cjs');
+const { readSnapshot, restoreOfflineSnapshot, writeStreamSnapshot } = require('./offline-snapshot.cjs');
 const { replaceRestoredEntries } = require('./restore-directory.cjs');
 const { createFileTransfer } = require('./file-transfer.cjs');
+const { CHUNK_BYTES } = require('./snapshot-upload-format.cjs');
 
 function failure(code, status = 409) {
   return new SyncApiError(status, code);
+}
+
+function hashFile(file) {
+  return new Promise((resolveHash, reject) => {
+    const hash = createHash('sha256');
+    const stream = createReadStream(file);
+    stream.on('data', chunk => hash.update(chunk));
+    stream.once('error', reject);
+    stream.once('end', () => resolveHash(hash.digest('hex')));
+  });
+}
+
+function chunkWasReceived(ranges, index) {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (index < ranges[middle][0]) high = middle - 1;
+    else if (index > ranges[middle][1]) low = middle + 1;
+    else return true;
+  }
+  return false;
 }
 
 function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStorage = null, withCoreStopped, fetcher = fetch, tempDir = tmpdir() }) {
@@ -32,6 +55,12 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
       changeCursor: current.changeCursor ?? 0,
       needsRestore: current.needsRestore,
       pendingUpload: !!current.pendingUpload,
+      uploadProgress: current.pendingUpload ? {
+        completedBytes: current.pendingUpload.completedBytes ?? 0,
+        totalBytes: current.pendingUpload.archiveBytes ?? null,
+        completedChunks: current.pendingUpload.completedChunks ?? 0,
+        totalChunks: current.pendingUpload.chunkCount ?? null,
+      } : null,
       lastSyncedAt: current.lastSyncedAt,
     };
   }
@@ -271,6 +300,8 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
       let pending = current.pendingUpload;
       if (!pending) {
         if (existsSync(pendingFile)) unlinkSync(pendingFile);
+        mkdirSync(localDir, { recursive: true, mode: 0o700 });
+        const pendingTemp = join(localDir, `.pending-${randomUUID()}`);
         const exported = await withCoreStopped(async () => {
           mkdirSync(tempDir, { recursive: true });
           const sourceRoot = resolve(dataDir);
@@ -284,16 +315,22 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
           const stagingDir = mkdtempSync(join(stagingRoot, 'coo-sync-snapshot-'));
           const archiveFile = join(stagingDir, 'snapshot.coo.gz');
           try {
-            const report = writeOfflineSnapshot({ sourceDir: dataDir, archiveFile, stopped: true });
-            return { archive: readFileSync(archiveFile), report };
+            const report = await writeStreamSnapshot({ sourceDir: dataDir, archiveFile, stopped: true });
+            const archiveBytes = statSync(archiveFile).size;
+            const sha256 = await hashFile(archiveFile);
+            const descriptor = openSync(pendingTemp, 'wx', 0o600);
+            closeSync(descriptor);
+            copyFileSync(archiveFile, pendingTemp);
+            return { archiveBytes, sha256, report };
           } finally {
             if (existsSync(archiveFile)) unlinkSync(archiveFile);
             rmdirSync(stagingDir);
           }
         });
         inventory = exported.report;
-        const sha256 = createHash('sha256').update(exported.archive).digest('hex');
+        const sha256 = exported.sha256;
         if (current.lastSnapshotSha256 === sha256 && current.baseRevision) {
+          unlinkSync(pendingTemp);
           return { published: false, unchanged: true, snapshot: { revision: current.baseRevision, sha256 }, inventory };
         }
         const baseRevision = current.baseRevision ?? 'none';
@@ -302,12 +339,6 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
           sha256,
           idempotencyKey: createHash('sha256').update(`${current.deviceId}:${baseRevision}:${sha256}`).digest('hex'),
         };
-        mkdirSync(localDir, { recursive: true, mode: 0o700 });
-        const pendingTemp = join(localDir, `.pending-${randomUUID()}`);
-        const descriptor = openSync(pendingTemp, 'wx', 0o600);
-        try { writeFileSync(descriptor, exported.archive); fsyncSync(descriptor); }
-        catch (error) { closeSync(descriptor); unlinkSync(pendingTemp); throw error; }
-        closeSync(descriptor);
         renameSync(pendingTemp, pendingFile);
         store.write({ ...current, pendingUpload: pending });
         current = state();
@@ -316,11 +347,65 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
         readSnapshot(pendingFile);
       }
 
-      const archive = readFileSync(pendingFile);
-      if (createHash('sha256').update(archive).digest('hex') !== pending.sha256) throw failure('sync_pending_snapshot_corrupt', 500);
+      const archiveDescriptor = openSync(pendingFile, 'r');
+      const archiveLength = require('node:fs').fstatSync(archiveDescriptor).size;
+      const archiveDigest = createHash('sha256');
+      const hashBuffer = Buffer.alloc(CHUNK_BYTES);
+      let hashOffset = 0;
+      try {
+        while (hashOffset < archiveLength) {
+          const bytesRead = readSync(archiveDescriptor, hashBuffer, 0, Math.min(hashBuffer.length, archiveLength - hashOffset), hashOffset);
+          if (!bytesRead) throw failure('sync_pending_snapshot_corrupt', 500);
+          archiveDigest.update(hashBuffer.subarray(0, bytesRead));
+          hashOffset += bytesRead;
+        }
+      } finally { closeSync(archiveDescriptor); }
+      if (archiveDigest.digest('hex') !== pending.sha256) throw failure('sync_pending_snapshot_corrupt', 500);
       const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
       let result;
-      try { result = await client.publish({ archive, baseRevision: pending.baseRevision, idempotencyKey: pending.idempotencyKey }); }
+      try {
+        const manifest = { version: 1, archiveSha256: pending.sha256, archiveBytes: archiveLength,
+          chunkSize: CHUNK_BYTES, chunkCount: Math.ceil(archiveLength / CHUNK_BYTES), manifestSha256: pending.sha256 };
+        const createUpload = async () => {
+          const created = await client.createSnapshotUpload({ baseRevision: pending.baseRevision,
+            idempotencyKey: pending.idempotencyKey, manifest });
+          pending = { ...pending, uploadId: created.upload.uploadId, archiveBytes: archiveLength, chunkBytes: CHUNK_BYTES,
+            chunkCount: manifest.chunkCount, completedBytes: 0, completedChunks: 0 };
+          store.write({ ...current, pendingUpload: pending });
+          current = state();
+        };
+        if (!pending.uploadId) await createUpload();
+        let status;
+        try { status = await client.snapshotUploadStatus(pending.uploadId); }
+        catch (error) {
+          if (!['upload_not_found', 'upload_expired'].includes(error.code)) throw error;
+          await createUpload();
+          status = await client.snapshotUploadStatus(pending.uploadId);
+        }
+        const receivedRanges = status.upload.receivedRanges;
+        pending = { ...pending, completedBytes: status.upload.receivedBytes,
+          completedChunks: status.upload.receivedChunkCount };
+        store.write({ ...current, pendingUpload: pending });
+        current = state();
+        const descriptor = openSync(pendingFile, 'r');
+        try {
+          for (let index = 0; index < manifest.chunkCount; index++) {
+            if (chunkWasReceived(receivedRanges, index)) continue;
+            const size = Math.min(CHUNK_BYTES, archiveLength - index * CHUNK_BYTES);
+            const bytes = Buffer.alloc(size);
+            const read = readSync(descriptor, bytes, 0, size, index * CHUNK_BYTES);
+            if (read !== size) throw failure('sync_pending_snapshot_corrupt', 500);
+            const chunkHash = createHash('sha256').update(bytes).digest('hex');
+            await client.putSnapshotUploadChunk({ uploadId: pending.uploadId, index, bytes, sha256: chunkHash });
+            pending = { ...pending,
+              completedBytes: pending.completedBytes + bytes.length,
+              completedChunks: pending.completedChunks + 1 };
+            store.write({ ...current, pendingUpload: pending });
+            current = state();
+          }
+        } finally { closeSync(descriptor); }
+        result = await client.finishSnapshotUpload({ uploadId: pending.uploadId, archiveSha256: pending.sha256 });
+      }
       catch (error) {
         if (error.code === 'revision_conflict' && error.details?.conflictId && error.details?.branchId) {
           store.write({ ...current, remoteRevision: error.details.latestRevision ?? null,
@@ -343,15 +428,14 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
       const client = createSyncClient({ baseUrl: current.serverUrl, deviceToken: current.token, fetcher });
       const latest = await client.latest();
       if (!latest || latest.snapshot.revision !== current.remoteRevision) throw failure('sync_remote_revision_changed');
-      const downloaded = await client.download(current.remoteRevision);
       const parent = dirname(resolve(dataDir));
       mkdirSync(parent, { recursive: true });
       const stagingRoot = mkdtempSync(join(parent, '.coo-sync-restore-'));
-      const archiveFile = join(stagingRoot, 'snapshot.coo.gz');
+      const archiveFile = join(stagingRoot, 'snapshot.coo');
       const restoredDir = join(stagingRoot, 'restored');
       const backupDir = join(parent, `${require('node:path').basename(resolve(dataDir))}.sync-backup-${randomUUID()}`);
       try {
-        writeFileSync(archiveFile, downloaded.archive, { flag: 'wx', mode: 0o600 });
+        const downloaded = await client.downloadToFile(current.remoteRevision, archiveFile);
         const inventory = restoreOfflineSnapshot({ archiveFile, targetDir: restoredDir });
         await withCoreStopped(async () => {
           replaceRestoredEntries({ dataDir, restoredDir, backupDir });

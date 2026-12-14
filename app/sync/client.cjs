@@ -1,4 +1,5 @@
 const { createHash, randomUUID } = require('node:crypto');
+const { closeSync, fsyncSync, openSync, rmSync, writeSync } = require('node:fs');
 const { validateBatchStart, validateBatchPage, validateBatchFinish, batchPageDigest, SYNC_V2_LIMITS } = require('./protocol.cjs');
 const { validInventoryEntries } = require('./extension-inventory.cjs');
 const { CHUNK_BYTES, hashBytes, validateUploadManifest } = require('./snapshot-upload-format.cjs');
@@ -242,6 +243,45 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
         throw new SyncApiError(502, 'snapshot_integrity_failed');
       }
       return { snapshot: { revision, sha256 }, archive };
+    },
+
+    async downloadToFile(revision, file) {
+      if (typeof revision !== 'string' || !DEVICE_ID.test(revision)) throw new TypeError('invalid revision');
+      if (typeof file !== 'string' || !file) throw new TypeError('invalid snapshot path');
+      const response = await fetcher(`${origin}/api/v1/snapshots/${revision}`, {
+        headers: { ...auth, 'x-request-id': requestId },
+      });
+      if (!response.ok) {
+        let body = {};
+        try { body = await response.json(); } catch { /* non-JSON error response */ }
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          requestId: response.headers.get('x-request-id') ?? requestId,
+        });
+      }
+      if (!response.body) throw new SyncApiError(502, 'snapshot_invalid_archive');
+      const descriptor = openSync(file, 'wx', 0o600);
+      const hash = createHash('sha256');
+      let bytes = 0;
+      let complete = false;
+      try {
+        for await (const chunk of response.body) {
+          const value = Buffer.from(chunk);
+          hash.update(value);
+          bytes += value.length;
+          let offset = 0;
+          while (offset < value.length) offset += writeSync(descriptor, value, offset, value.length - offset);
+        }
+        const sha256 = hash.digest('hex');
+        if (response.headers.get('etag') !== revision || response.headers.get('x-snapshot-sha256') !== sha256) {
+          throw new SyncApiError(502, 'snapshot_integrity_failed');
+        }
+        fsyncSync(descriptor);
+        complete = true;
+        return { snapshot: { revision, sha256, bytes } };
+      } finally {
+        closeSync(descriptor);
+        if (!complete) rmSync(file, { force: true });
+      }
     },
 
     async publish({ archive, baseRevision, idempotencyKey }) {
