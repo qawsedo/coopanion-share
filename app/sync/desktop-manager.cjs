@@ -34,7 +34,17 @@ function chunkWasReceived(ranges, index) {
   return false;
 }
 
+function assertExpectedSnapshot(archiveFile, expectedSnapshot) {
+  if (!expectedSnapshot) return;
+  const actual = readSnapshot(archiveFile);
+  const entries = manifest => manifest.entries.map(({ path, kind, bytes, sha256 }) => ({ path, kind, bytes: bytes ?? 0, sha256: sha256 ?? null }));
+  const actualEntries = entries(actual);
+  const expectedEntries = entries(expectedSnapshot);
+  if (JSON.stringify(actualEntries) !== JSON.stringify(expectedEntries)) throw failure('sync_plan_changed');
+}
+
 function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStorage = null, withCoreStopped, fetcher = fetch, tempDir = tmpdir() }) {
+  let desktopManager;
   function state() { return store.read(); }
   function status() {
     const current = state();
@@ -74,8 +84,9 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
     return createFileTransfer({ client, spoolDir: join(dataDir, 'sync-local', 'file-spool', namespace), safeStorage });
   }
 
-  return Object.freeze({
-    ...require('./snapshot-plan-support.cjs').createSnapshotPlanSupport({ dataDir, store, withCoreStopped, fetcher }),
+  desktopManager = Object.freeze({
+    ...require('./snapshot-plan-support.cjs').createSnapshotPlanSupport({ dataDir, store, withCoreStopped, fetcher,
+      desktopManager: { publish: options => desktopManager.publish(options) } }),
     status,
     captureFile(input) { return fileTransfer().capture(input); },
     pendingFiles() { return fileTransfer().pending(); },
@@ -290,7 +301,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
       return status();
     },
 
-    async publish() {
+    async publish({ expectedSnapshot } = {}) {
       let current = state();
       if (!current) throw failure('sync_device_not_connected', 401);
       if (current.needsRestore) throw failure('remote_snapshot_requires_restore');
@@ -316,6 +327,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
           const archiveFile = join(stagingDir, 'snapshot.coo.gz');
           try {
             const report = await writeStreamSnapshot({ sourceDir: dataDir, archiveFile, stopped: true });
+            assertExpectedSnapshot(archiveFile, expectedSnapshot);
             const archiveBytes = statSync(archiveFile).size;
             const sha256 = await hashFile(archiveFile);
             const descriptor = openSync(pendingTemp, 'wx', 0o600);
@@ -345,6 +357,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
       } else {
         if (!existsSync(pendingFile)) throw failure('sync_pending_snapshot_missing', 500);
         readSnapshot(pendingFile);
+        assertExpectedSnapshot(pendingFile, expectedSnapshot);
       }
 
       const archiveDescriptor = openSync(pendingFile, 'r');
@@ -450,6 +463,7 @@ function createDesktopSyncManager({ dataDir, store, changeQueue = null, safeStor
 
     disconnect() { store.clear(); },
   });
+  return desktopManager;
 }
 
 module.exports = { createDesktopSyncManager };

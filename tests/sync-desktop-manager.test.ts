@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
@@ -36,7 +37,9 @@ const { createDesktopSyncManager } = require('../app/sync/desktop-manager.cjs') 
     cancelPendingConnection(): void;
     checkRemote(): Promise<Record<string, any>>;
     status(): Record<string, any>;
-    publish(): Promise<Record<string, any>>;
+    publish(options?: { expectedSnapshot?: Record<string, any> }): Promise<Record<string, any>>;
+    prepareSnapshot(options?: Record<string, any>): Promise<Record<string, any>>;
+    publishPrepared(prepared: Record<string, any>, options?: Record<string, any>): Promise<Record<string, any>>;
     restore(): Promise<Record<string, any>>;
     prepareRestore(input: { revision: string }): Promise<Record<string, any>>;
     restorePrepared(prepared: Record<string, any>): Promise<Record<string, any>>;
@@ -55,6 +58,7 @@ const { createSyncSourceState, createSyncCoordinator } = require('../app/sync/so
 
 const roots: string[] = [];
 const servers: Server[] = [];
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
 const ownerEmail = 'owner@example.test';
 const ownerPassword = 'correct horse battery staple';
 const ownerPasswordHash = await hashPassword(ownerPassword);
@@ -239,6 +243,17 @@ describe('desktop sync manager', () => {
     expect(result.inventory.excluded.some((entry: { path: string }) => entry.path === 'sync-local')).toBe(true);
     expect(manager.status()).toMatchObject({ baseRevision: result.snapshot.revision, needsRestore: false });
     expect(stoppedRuns()).toBe(1);
+  });
+
+  it('publishes the reviewed snapshot through resumable upload', async () => {
+    const { manager, baseUrl } = await setup();
+    await manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' });
+    const prepared = await manager.prepareSnapshot();
+    const published = await manager.publishPrepared(prepared);
+
+    expect(published.published).toBe(true);
+    expect(published.snapshot.revision).toMatch(/^[0-9a-f-]{36}$/iu);
+    expect(manager.status()).toMatchObject({ baseRevision: published.snapshot.revision, pendingUpload: false });
   });
 
   it('publishes and restores through the sync server when both devices have stale Core locks', async () => {
