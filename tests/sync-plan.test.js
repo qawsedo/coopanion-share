@@ -12,6 +12,7 @@ const { createSyncCoordinator, createSyncSourceState } = require('../app/sync/so
 const { createChangeQueue } = require('../app/sync/change-queue.cjs');
 const { createDesktopSyncManager } = require('../app/sync/desktop-manager.cjs');
 const { createSyncOperationQueue } = require('../app/sync/operation-queue.cjs');
+const { readSnapshot } = require('../app/sync/offline-snapshot.cjs');
 const key = randomBytes(32);
 const safeStorage = { isEncryptionAvailable: () => true,
   encryptString(value) { const iv = randomBytes(12); const cipher = createCipheriv('aes-256-gcm', key, iv); return Buffer.concat([iv, cipher.update(value), cipher.final(), cipher.getAuthTag()]); },
@@ -92,7 +93,11 @@ it('uploads the reviewed snapshot and refuses a snapshot after local changes', a
     const saved = JSON.parse(safeStorage.decryptString(readFileSync(f.stateFile)));
     const result = await f.plans.execute({ planId: plan.planId });
     const downloaded = await f.client.download(result.snapshot.revision);
-    expect(downloaded.archive.equals(Buffer.from(saved.prepared.archive, 'base64'))).toBe(true);
+    const archiveFile = join(f.root, 'downloaded.snapshot');
+    writeFileSync(archiveFile, downloaded.archive);
+    const uploaded = readSnapshot(archiveFile);
+    expect(uploaded.entries.map(({ path, kind, bytes, sha256 }) => ({ path, kind, bytes: bytes ?? 0, sha256: sha256 ?? null })))
+      .toEqual(saved.prepared.manifest.entries.map(({ path, kind, bytes, sha256 }) => ({ path, kind, bytes: bytes ?? 0, sha256: sha256 ?? null })));
     const next = await f.plans.prepare({ kind: 'snapshot-publish' }); writeFileSync(f.notesFile, 'changed');
     await expect(f.plans.execute({ planId: next.planId })).rejects.toMatchObject({ code: 'sync_plan_changed' });
   } finally { await f.close(); }

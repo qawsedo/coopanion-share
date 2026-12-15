@@ -1,6 +1,8 @@
 const { createHash, randomUUID } = require('node:crypto');
+const { closeSync, fsyncSync, openSync, rmSync, writeSync } = require('node:fs');
 const { validateBatchStart, validateBatchPage, validateBatchFinish, batchPageDigest, SYNC_V2_LIMITS } = require('./protocol.cjs');
 const { validInventoryEntries } = require('./extension-inventory.cjs');
+const { CHUNK_BYTES, hashBytes, validateUploadManifest } = require('./snapshot-upload-format.cjs');
 
 const CONTENT_TYPE = 'application/vnd.coopanion.snapshot+gzip';
 const DEVICE_ID = /^[0-9a-f-]{36}$/iu;
@@ -96,6 +98,7 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
         stage: errorStage, requestId: response.headers.get('x-request-id') ?? requestId,
       });
     }
+    if (response.status === 204) return {};
     return response.json();
   }
 
@@ -187,6 +190,41 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
       }
     },
 
+    async createSnapshotUpload({ baseRevision, idempotencyKey, manifest }) {
+      if (!(baseRevision === 'none' || DEVICE_ID.test(baseRevision)) || !IDEMPOTENCY_KEY.test(idempotencyKey)) throw new TypeError('invalid upload headers');
+      validateUploadManifest(manifest);
+      return json('/api/v1/snapshot-uploads', { method: 'POST', headers: { 'if-match': baseRevision, 'idempotency-key': idempotencyKey }, body: JSON.stringify({ manifest }) });
+    },
+
+    async snapshotUploadStatus(uploadId) {
+      if (!DEVICE_ID.test(uploadId)) throw new TypeError('invalid upload id');
+      return json(`/api/v1/snapshot-uploads/${uploadId}`);
+    },
+
+    async putSnapshotUploadChunk({ uploadId, index, bytes, sha256 = hashBytes(bytes) }) {
+      if (!DEVICE_ID.test(uploadId) || !Number.isSafeInteger(index) || index < 0 || !Buffer.isBuffer(bytes) || bytes.length < 1 || bytes.length > CHUNK_BYTES) throw new TypeError('invalid upload chunk');
+      if (!/^[a-f0-9]{64}$/u.test(sha256) || hashBytes(bytes) !== sha256) throw new TypeError('invalid upload chunk hash');
+      let response;
+      try {
+        response = await fetcher(`${origin}/api/v1/snapshot-uploads/${uploadId}/chunks/${index}`, { method: 'PUT', headers: { ...auth, 'content-type': 'application/octet-stream', 'content-length': String(bytes.length), 'x-chunk-sha256': sha256, 'x-request-id': requestId }, body: bytes });
+      } catch (error) { throw attachRequestContext(error, errorStage, requestId); }
+      if (!response.ok) {
+        let body = {}; try { body = await response.json(); } catch { /* non-JSON error response */ }
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, { requestId: response.headers.get('x-request-id') ?? requestId });
+      }
+      return response.json();
+    },
+
+    async finishSnapshotUpload({ uploadId, archiveSha256 }) {
+      if (!DEVICE_ID.test(uploadId) || !/^[a-f0-9]{64}$/u.test(archiveSha256)) throw new TypeError('invalid upload finish');
+      return json(`/api/v1/snapshot-uploads/${uploadId}/finish`, { method: 'POST', body: JSON.stringify({ archiveSha256 }) });
+    },
+
+    async cancelSnapshotUpload(uploadId) {
+      if (!DEVICE_ID.test(uploadId)) throw new TypeError('invalid upload id');
+      return json(`/api/v1/snapshot-uploads/${uploadId}`, { method: 'DELETE' });
+    },
+
     async download(revision) {
       if (typeof revision !== 'string' || !DEVICE_ID.test(revision)) throw new TypeError('invalid revision');
       const response = await fetcher(`${origin}/api/v1/snapshots/${revision}`, {
@@ -205,6 +243,45 @@ function createSyncClient({ baseUrl, deviceToken, fetcher = fetch, requestId = r
         throw new SyncApiError(502, 'snapshot_integrity_failed');
       }
       return { snapshot: { revision, sha256 }, archive };
+    },
+
+    async downloadToFile(revision, file) {
+      if (typeof revision !== 'string' || !DEVICE_ID.test(revision)) throw new TypeError('invalid revision');
+      if (typeof file !== 'string' || !file) throw new TypeError('invalid snapshot path');
+      const response = await fetcher(`${origin}/api/v1/snapshots/${revision}`, {
+        headers: { ...auth, 'x-request-id': requestId },
+      });
+      if (!response.ok) {
+        let body = {};
+        try { body = await response.json(); } catch { /* non-JSON error response */ }
+        throw new SyncApiError(response.status, body.error ?? 'sync_request_failed', body, {
+          requestId: response.headers.get('x-request-id') ?? requestId,
+        });
+      }
+      if (!response.body) throw new SyncApiError(502, 'snapshot_invalid_archive');
+      const descriptor = openSync(file, 'wx', 0o600);
+      const hash = createHash('sha256');
+      let bytes = 0;
+      let complete = false;
+      try {
+        for await (const chunk of response.body) {
+          const value = Buffer.from(chunk);
+          hash.update(value);
+          bytes += value.length;
+          let offset = 0;
+          while (offset < value.length) offset += writeSync(descriptor, value, offset, value.length - offset);
+        }
+        const sha256 = hash.digest('hex');
+        if (response.headers.get('etag') !== revision || response.headers.get('x-snapshot-sha256') !== sha256) {
+          throw new SyncApiError(502, 'snapshot_integrity_failed');
+        }
+        fsyncSync(descriptor);
+        complete = true;
+        return { snapshot: { revision, sha256, bytes } };
+      } finally {
+        closeSync(descriptor);
+        if (!complete) rmSync(file, { force: true });
+      }
     },
 
     async publish({ archive, baseRevision, idempotencyKey }) {

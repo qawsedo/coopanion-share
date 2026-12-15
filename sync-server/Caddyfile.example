@@ -9,7 +9,7 @@ http://desk-share.axxdww.top {
 desk-share.axxdww.top {
   encode gzip
   request_body {
-    max_size 100MB
+    max_size 16MiB
   }
   header {
     Strict-Transport-Security "max-age=31536000; includeSubDomains"

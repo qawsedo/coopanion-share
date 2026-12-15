@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { createRequire } from 'node:module';
@@ -36,7 +37,9 @@ const { createDesktopSyncManager } = require('../app/sync/desktop-manager.cjs') 
     cancelPendingConnection(): void;
     checkRemote(): Promise<Record<string, any>>;
     status(): Record<string, any>;
-    publish(): Promise<Record<string, any>>;
+    publish(options?: { expectedSnapshot?: Record<string, any> }): Promise<Record<string, any>>;
+    prepareSnapshot(options?: Record<string, any>): Promise<Record<string, any>>;
+    publishPrepared(prepared: Record<string, any>, options?: Record<string, any>): Promise<Record<string, any>>;
     restore(): Promise<Record<string, any>>;
     prepareRestore(input: { revision: string }): Promise<Record<string, any>>;
     restorePrepared(prepared: Record<string, any>): Promise<Record<string, any>>;
@@ -55,6 +58,7 @@ const { createSyncSourceState, createSyncCoordinator } = require('../app/sync/so
 
 const roots: string[] = [];
 const servers: Server[] = [];
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
 const ownerEmail = 'owner@example.test';
 const ownerPassword = 'correct horse battery staple';
 const ownerPasswordHash = await hashPassword(ownerPassword);
@@ -241,6 +245,75 @@ describe('desktop sync manager', () => {
     expect(stoppedRuns()).toBe(1);
   });
 
+  it('publishes the reviewed snapshot through resumable upload', async () => {
+    const { manager, baseUrl } = await setup();
+    await manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' });
+    const prepared = await manager.prepareSnapshot();
+    const published = await manager.publishPrepared(prepared);
+
+    expect(published.published).toBe(true);
+    expect(published.snapshot.revision).toMatch(/^[0-9a-f-]{36}$/iu);
+    expect(manager.status()).toMatchObject({ baseRevision: published.snapshot.revision, pendingUpload: false });
+  });
+
+  it('publishes and restores through the sync server when both devices have stale Core locks', async () => {
+    const { manager, baseUrl, root, dataDir, safeStorage } = await setup();
+    await manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' });
+    const lockPath = 'home/companion/data/instance.lock';
+    const firstLock = join(dataDir, ...lockPath.split('/'));
+    mkdirSync(join(firstLock, '..'), { recursive: true });
+    writeFileSync(firstLock, JSON.stringify({ pid: deadPid() }));
+
+    const published = await manager.publish();
+    expect(published).toMatchObject({ published: true });
+    expect(published.inventory.excluded.some((entry: { path: string }) => entry.path === lockPath)).toBe(true);
+    expect(manager.status().baseRevision).toBe(published.snapshot.revision);
+    expect(readFileSync(firstLock, 'utf8')).toContain('"pid"');
+
+    const secondDataDir = join(root, 'second-device');
+    const secondLock = join(secondDataDir, ...lockPath.split('/'));
+    mkdirSync(join(secondLock, '..'), { recursive: true });
+    writeFileSync(secondLock, JSON.stringify({ pid: deadPid() }));
+    mkdirSync(join(secondDataDir, 'sync-local'), { recursive: true });
+    const second = createDesktopSyncManager({
+      dataDir: secondDataDir,
+      store: createDeviceStore({ filePath: join(secondDataDir, 'sync-local', 'connection.bin'), safeStorage }),
+      tempDir: join(root, 'temp'),
+      withCoreStopped: async run => run(),
+    });
+    await second.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture laptop' });
+    const restored = await second.restore();
+    expect(restored.snapshot.revision).toBe(published.snapshot.revision);
+    expect(second.status()).toMatchObject({ needsRestore: false, baseRevision: restored.snapshot.revision });
+    expect(existsSync(secondLock)).toBe(false);
+    expect(existsSync(join(restored.backupDir, lockPath))).toBe(true);
+  });
+
+  it('uploads and restores a file larger than the former per-file limit', async () => {
+    const { manager, baseUrl, root, dataDir, safeStorage } = await setup();
+    await manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' });
+    const largeFile = join(dataDir, 'home', 'providers', 'large.bin');
+    mkdirSync(join(largeFile, '..'), { recursive: true });
+    const descriptor = openSync(largeFile, 'wx', 0o600);
+    ftruncateSync(descriptor, 33 * 1024 * 1024);
+    closeSync(descriptor);
+
+    const published = await manager.publish();
+    const secondDataDir = join(root, 'large-file-device');
+    mkdirSync(join(secondDataDir, 'sync-local'), { recursive: true });
+    const second = createDesktopSyncManager({
+      dataDir: secondDataDir,
+      store: createDeviceStore({ filePath: join(secondDataDir, 'sync-local', 'connection.bin'), safeStorage }),
+      tempDir: join(root, 'temp-second'),
+      withCoreStopped: async run => run(),
+    });
+    await second.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture laptop' });
+    await second.restore();
+
+    expect(published.published).toBe(true);
+    expect(statSync(join(secondDataDir, 'home', 'providers', 'large.bin')).size).toBe(33 * 1024 * 1024);
+  });
+
   it('requires the remote snapshot to be restored before first publication on a new device', async () => {
     const { manager, baseUrl, root, safeStorage } = await setup();
     const first = await manager.connect({ serverUrl: baseUrl, pairingCode: await pairingCode(baseUrl), deviceName: 'fixture desktop' });
@@ -322,7 +395,7 @@ describe('desktop sync manager', () => {
     let loseResponse = false;
     const fetcher: typeof fetch = async (input, init) => {
       const response = await fetch(input, init);
-      if (loseResponse && String(input).endsWith('/api/v1/snapshots') && init?.method === 'POST') {
+      if (loseResponse && String(input).endsWith('/finish') && init?.method === 'POST') {
         loseResponse = false;
         throw new Error('connection closed after server commit');
       }

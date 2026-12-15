@@ -15,6 +15,13 @@ const { hashPassword } = require('../sync-server/auth.mjs') as {
 const { writeOfflineSnapshot } = require('../app/sync/offline-snapshot.cjs') as {
   writeOfflineSnapshot(options: { sourceDir: string; archiveFile: string; stopped: boolean }): unknown;
 };
+const { writeStreamSnapshot } = require('../app/sync/offline-snapshot.cjs') as {
+  writeStreamSnapshot(options: { sourceDir: string; archiveFile: string; stopped: boolean }): Promise<unknown>;
+};
+const { CHUNK_BYTES, hashBytes } = require('../app/sync/snapshot-upload-format.cjs') as {
+  CHUNK_BYTES: number;
+  hashBytes(bytes: Buffer): string;
+};
 const { SyncStore } = require('../sync-server/store.mjs') as {
   SyncStore: new (options: { dataDir: string; encryptionKey: Buffer; ownerEmail: string; ownerPasswordHash: string }) => any;
 };
@@ -83,6 +90,46 @@ async function publish(baseUrl: string, token: string, archive: Buffer, baseRevi
 }
 
 describe('sync history server snapshot entries', () => {
+  it('indexes and downloads file-backed snapshots without buffering the encrypted object', async () => {
+    const { root, baseUrl, cookie, csrfToken } = await setup();
+    const device = await enroll(baseUrl, cookie, csrfToken, 'stream snapshot device');
+    const sourceDir = join(root, 'stream-source');
+    const archiveFile = join(root, 'stream-snapshot.coo');
+    mkdirSync(join(sourceDir, 'home', 'companion', 'workspace'), { recursive: true });
+    writeFileSync(join(sourceDir, 'home', 'companion', 'deployment.json'), '{}');
+    writeFileSync(join(sourceDir, 'home', 'companion', 'config.json'), '{}');
+    writeFileSync(join(sourceDir, 'home', 'companion', 'workspace', 'saved.md'), 'streamed snapshot content');
+    await writeStreamSnapshot({ sourceDir, archiveFile, stopped: true });
+    const archive = readFileSync(archiveFile);
+    const archiveSha256 = hashBytes(archive);
+    const idempotencyKey = 'streamed-history-snapshot-0001';
+    const upload = await fetch(`${baseUrl}/api/v1/snapshot-uploads`, { method: 'POST',
+      headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json',
+        'if-match': 'none', 'idempotency-key': idempotencyKey },
+      body: JSON.stringify({ manifest: { version: 1, archiveSha256, archiveBytes: archive.length,
+        chunkSize: CHUNK_BYTES, chunkCount: Math.ceil(archive.length / CHUNK_BYTES), manifestSha256: archiveSha256 } }) });
+    expect(upload.status).toBe(201);
+    const { upload: session } = await upload.json() as { upload: { uploadId: string } };
+    const chunk = await fetch(`${baseUrl}/api/v1/snapshot-uploads/${session.uploadId}/chunks/0`, { method: 'PUT',
+      headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/octet-stream', 'x-chunk-sha256': archiveSha256 },
+      body: archive });
+    expect(chunk.status).toBe(200);
+    const finished = await fetch(`${baseUrl}/api/v1/snapshot-uploads/${session.uploadId}/finish`, { method: 'POST',
+      headers: { authorization: `Bearer ${device.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ archiveSha256 }) });
+    expect(finished.status).toBe(201);
+    const { snapshot: revision } = await finished.json() as { snapshot: { revision: string; sha256: string } };
+
+    const entries = await fetch(`${baseUrl}/api/v1/auth/data/snapshots/${revision.revision}/entries?limit=100`, { headers: { cookie } });
+    expect(entries.status).toBe(200);
+    const indexed = await entries.json() as { entries: Array<{ path: string; kind: string }> };
+    expect(indexed.entries).toContainEqual(expect.objectContaining({ path: 'home/companion/workspace/saved.md', kind: 'file' }));
+    const download = await fetch(`${baseUrl}/api/v1/admin/snapshots/${revision.revision}/archive`, { headers: { cookie } });
+    expect(download.status).toBe(200);
+    expect(download.headers.get('x-snapshot-sha256')).toBe(revision.sha256);
+    expect(Buffer.from(await download.arrayBuffer())).toEqual(archive);
+  });
+
   it('indexes snapshot entries by publisher and keeps other device metadata separate', async () => {
     const { root, baseUrl, cookie, csrfToken } = await setup();
     const firstDevice = await enroll(baseUrl, cookie, csrfToken, 'fixture desktop');

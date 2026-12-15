@@ -2,12 +2,14 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer, request as httpRequest } from 'node:http';
 import { connect as tcpConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
-import { createReadStream, readFileSync, statSync, statfsSync } from 'node:fs';
+import { createReadStream, readFileSync, rmSync, statSync, statfsSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { decodeSnapshot, SNAPSHOT_LIMITS } from '../app/sync/snapshot-format.cjs';
+import { isStreamSnapshotFile, readSnapshotFileMetadata, readSnapshotEntryBytes, snapshotEntryRange,
+  validateSnapshotFile } from '../app/sync/snapshot-stream.cjs';
 import { createSyncSourceAdapter } from '../app/sync/source-adapter.cjs';
 import { sameToken, SyncStore } from './store.mjs';
 import { verifyPassword } from './auth.mjs';
@@ -26,6 +28,8 @@ import { createExtensionReceipts } from './extension-receipts.mjs';
 import { createExtensionBridge, isExtensionDataMachinePath } from './extension-bridge.mjs';
 import { validResourceGroup } from './file-references.mjs';
 import { createCoreExtensionAdapters } from '../app/sync/extension-core.cjs';
+import { createSnapshotUploadStore } from './snapshot-upload-store.mjs';
+import { validateUploadManifest } from '../app/sync/snapshot-upload-format.cjs';
 import { SYNC_V2_LIMITS, validateBatchStart, validateBatchPage, validateBatchFinish } from '../app/sync/protocol.cjs';
 
 const JSON_LIMIT = 16 * 1024;
@@ -154,6 +158,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   const core = coreOrigin ? new URL(coreOrigin) : null;
   if (core && !['http:', 'https:'].includes(core.protocol)) throw new Error('invalid Core origin');
   const store = new SyncStore({ dataDir, encryptionKey, ownerEmail, ownerPasswordHash });
+  const snapshotUploads = createSnapshotUploadStore({ dataDir, db: store.db });
+  snapshotUploads.cleanup();
   const batches = createBatchRepository({ db: store.db });
   const backupKeyId = createHash('sha256').update(encryptionKey).digest('hex').slice(0, 16);
   const backupRoots = {
@@ -312,6 +318,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
   };
   const notificationTimer = setInterval(() => { void sendDueNotifications(); void sendDueChangeConflictNotifications(); }, 15_000);
   notificationTimer.unref();
+  const snapshotUploadCleanupTimer = setInterval(() => snapshotUploads.cleanup(), 15 * 60_000);
+  snapshotUploadCleanupTimer.unref();
   const sessions = new Map();
   const loginAttempts = new Map();
   const pairingAttempts = new Map();
@@ -345,9 +353,80 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     if (mutate && !validCsrf(req, session)) { respond(res, 403, { error: 'csrf_required' }); return null; }
     return session;
   };
+  const indexSnapshotEntries = revisionId => {
+    if (store.revisionEntriesIndexed(revisionId)) return;
+    const archiveFile = join(snapshotUploads.root, `${randomUUID()}.index`);
+    const releaseTemporary = snapshotUploads.trackTemporary(archiveFile);
+    try {
+      const saved = store.readRevisionToFile(revisionId, archiveFile);
+      if (!saved) return;
+      const manifest = isStreamSnapshotFile(archiveFile)
+        ? readSnapshotFileMetadata(archiveFile)
+        : decodeSnapshot(readFileSync(archiveFile));
+      store.indexRevisionEntries(revisionId, manifest);
+    } finally {
+      rmSync(archiveFile, { force: true });
+      releaseTemporary();
+    }
+  };
+  const streamTemporaryFile = (res, file, releaseTemporary, { digest, contentType }) => {
+    const size = statSync(file).size;
+    res.writeHead(200, { 'cache-control': 'no-store', 'content-type': contentType,
+      'content-length': String(size), ...(digest ? { 'x-snapshot-sha256': digest } : {}) });
+    const stream = createReadStream(file);
+    const removeTemporary = () => {
+      rmSync(file, { force: true });
+      releaseTemporary?.();
+    };
+    stream.once('close', removeTemporary);
+    stream.once('error', () => {
+      if (!res.headersSent) respond(res, 500, { error: 'snapshot_read_failed' });
+      else res.destroy();
+    });
+    res.once('close', () => stream.destroy());
+    return stream.pipe(res);
+  };
+  const streamRevision = (res, revisionId) => {
+    const archiveFile = join(snapshotUploads.root, `${randomUUID()}.download`);
+    const releaseTemporary = snapshotUploads.trackTemporary(archiveFile);
+    let saved;
+    try { saved = store.readRevisionToFile(revisionId, archiveFile); }
+    catch (error) { releaseTemporary(); throw error; }
+    if (!saved) { releaseTemporary(); return false; }
+    streamTemporaryFile(res, archiveFile, releaseTemporary,
+      { digest: saved.revision.sha256, contentType: CONTENT_TYPE });
+    return true;
+  };
   const snapshotEntryForAccount = (accountId, revisionId, path) => {
     const revision = store.accountRevision(accountId, revisionId);
     if (!revision) return null;
+    if (revision.formatVersion === 3) {
+      const archiveFile = join(snapshotUploads.root, `${randomUUID()}.entry`);
+      const releaseTemporary = snapshotUploads.trackTemporary(archiveFile);
+      let saved;
+      try { saved = store.readRevisionToFile(revisionId, archiveFile); }
+      catch (error) { releaseTemporary(); throw error; }
+      if (!saved) { releaseTemporary(); return null; }
+      try {
+        const manifest = readSnapshotFileMetadata(archiveFile);
+        const entry = manifest.entries.find(candidate => candidate.path === path && candidate.kind === 'file');
+        if (!entry) { rmSync(archiveFile, { force: true }); releaseTemporary(); return null; }
+        const range = snapshotEntryRange(archiveFile, entry);
+        const bytes = readSnapshotEntryBytes(archiveFile, entry);
+        if (!bytes) return { revision, entry, bytes: null, text: null, archiveFile, range, releaseTemporary };
+        rmSync(archiveFile, { force: true });
+        releaseTemporary();
+        const text = bytes.includes(0) ? null : (() => {
+          try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+          catch { return null; }
+        })();
+        return { revision, entry, bytes, text };
+      } catch (error) {
+        rmSync(archiveFile, { force: true });
+        releaseTemporary();
+        throw error;
+      }
+    }
     const saved = store.readRevision(revisionId);
     if (!saved) return null;
     const manifest = decodeSnapshot(saved.archive);
@@ -1007,11 +1086,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         const cursor = decodePageCursor(url.searchParams.get('cursor'));
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor === undefined
           || cursor && typeof cursor.path !== 'string') return respond(res, 400, { error: 'invalid_snapshot_cursor' });
-        if (!store.revisionEntriesIndexed(revisionId)) {
-          const saved = store.readRevision(revisionId);
-          if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
-          store.indexRevisionEntries(revisionId, decodeSnapshot(saved.archive));
-        }
+        if (!store.revisionEntriesIndexed(revisionId)) indexSnapshotEntries(revisionId);
+        if (!store.revisionEntriesIndexed(revisionId)) return respond(res, 404, { error: 'snapshot_not_found' });
         const page = store.listRevisionEntries({ revisionId, afterPath: cursor?.path ?? null, limit });
         const last = page.entries.at(-1);
         return respond(res, 200, { revision, entries: page.entries,
@@ -1067,12 +1143,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         const cursor = decodePageCursor(cursorValue);
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || cursor === undefined
           || cursor && typeof cursor.path !== 'string') return respond(res, 400, { error: 'invalid_snapshot_cursor' });
-        if (!store.revisionEntriesIndexed(revisionId)) {
-          const stored = store.readRevision(revisionId);
-          if (!stored) return respond(res, 404, { error: 'snapshot_not_found' });
-          const manifest = decodeSnapshot(stored.archive);
-          store.indexRevisionEntries(revisionId, manifest);
-        }
+        if (!store.revisionEntriesIndexed(revisionId)) indexSnapshotEntries(revisionId);
+        if (!store.revisionEntriesIndexed(revisionId)) return respond(res, 404, { error: 'snapshot_not_found' });
         const page = store.listRevisionEntries({ revisionId, afterPath: cursor?.path ?? null, limit });
         const last = page.entries.at(-1);
         return respond(res, 200, { revision, entries: page.entries,
@@ -1100,6 +1172,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
+          if (!selected.bytes) {
+            if (selected.archiveFile) { rmSync(selected.archiveFile, { force: true }); selected.releaseTemporary(); }
+            return respond(res, 413, { error: 'snapshot_entry_too_large' });
+          }
           if (selected.text === null) return respond(res, 415, { error: 'binary_entry_requires_download' });
           try { content = JSON.parse(selected.text); } catch { content = selected.text; }
           objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
@@ -1126,6 +1202,9 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(res, 400, { error: 'invalid_download_request' });
         let bytes;
         let digest;
+        let streamFile = null;
+        let streamRange = null;
+        let streamFileRelease = null;
         let objectKind;
         let objectId;
         if (body.kind === 'batch-item' && validBatchReference(body)) {
@@ -1137,7 +1216,13 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(device.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
-          bytes = selected.bytes; digest = selected.entry.sha256;
+          if (selected.archiveFile) {
+            streamFile = selected.archiveFile;
+            streamRange = selected.range;
+            streamFileRelease = selected.releaseTemporary;
+          }
+          else bytes = selected.bytes;
+          digest = selected.entry.sha256;
           objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
         } else if (body.kind === 'change' && HISTORY_EVENT_ID.test(body.eventId ?? '')
           && Number.isSafeInteger(body.itemIndex) && body.itemIndex >= 0 && body.itemIndex < 500) {
@@ -1149,6 +1234,16 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           objectKind = 'change'; objectId = `${body.eventId}:${body.itemIndex}`;
         } else return respond(res, 400, { error: 'invalid_download_request' });
         store.recordAccess({ accountId: device.accountId, deviceId: device.id, objectKind, objectId, action: 'download' });
+        if (streamFile) {
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/octet-stream',
+            'content-length': String(streamRange.end - streamRange.start + 1), 'x-content-sha256': digest });
+          const stream = createReadStream(streamFile, streamRange);
+          const removeTemporary = () => { rmSync(streamFile, { force: true }); streamFileRelease?.(); };
+          stream.once('close', removeTemporary);
+          stream.once('error', () => { removeTemporary(); if (!res.headersSent) respond(res, 500, { error: 'snapshot_read_failed' }); else res.destroy(); });
+          res.once('close', removeTemporary);
+          return stream.pipe(res);
+        }
         res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/octet-stream',
           'content-length': String(bytes.length), 'x-content-sha256': digest });
         return res.end(bytes);
@@ -1174,6 +1269,10 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
+          if (!selected.bytes) {
+            if (selected.archiveFile) { rmSync(selected.archiveFile, { force: true }); selected.releaseTemporary(); }
+            return respond(res, 413, { error: 'snapshot_entry_too_large' });
+          }
           if (selected.text === null) return respond(res, 415, { error: 'binary_entry_requires_download' });
           try { content = JSON.parse(selected.text); } catch { content = selected.text; }
           objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
@@ -1200,6 +1299,9 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(res, 400, { error: 'invalid_download_request' });
         let bytes;
         let digest;
+        let streamFile = null;
+        let streamRange = null;
+        let streamFileRelease = null;
         let objectKind;
         let objectId;
         if (body.kind === 'batch-item' && validBatchReference(body)) {
@@ -1211,7 +1313,13 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           && typeof body.path === 'string' && body.path.length <= 1024) {
           const selected = snapshotEntryForAccount(session.accountId, body.revision, body.path);
           if (!selected) return respond(res, 404, { error: 'snapshot_entry_not_found' });
-          bytes = selected.bytes; digest = selected.entry.sha256;
+          if (selected.archiveFile) {
+            streamFile = selected.archiveFile;
+            streamRange = selected.range;
+            streamFileRelease = selected.releaseTemporary;
+          }
+          else bytes = selected.bytes;
+          digest = selected.entry.sha256;
           objectKind = 'snapshot-entry'; objectId = `${body.revision}:${body.path}`;
         } else if (body.kind === 'change' && HISTORY_EVENT_ID.test(body.eventId ?? '')
           && Number.isSafeInteger(body.itemIndex) && body.itemIndex >= 0 && body.itemIndex < 500) {
@@ -1223,6 +1331,16 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
           objectKind = 'change'; objectId = `${body.eventId}:${body.itemIndex}`;
         } else return respond(res, 400, { error: 'invalid_download_request' });
         store.recordAccess({ accountId: session.accountId, objectKind, objectId, action: 'download' });
+        if (streamFile) {
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/octet-stream',
+            'content-length': String(streamRange.end - streamRange.start + 1), 'x-content-sha256': digest });
+          const stream = createReadStream(streamFile, streamRange);
+          const removeTemporary = () => { rmSync(streamFile, { force: true }); streamFileRelease?.(); };
+          stream.once('close', removeTemporary);
+          stream.once('error', () => { removeTemporary(); if (!res.headersSent) respond(res, 500, { error: 'snapshot_read_failed' }); else res.destroy(); });
+          res.once('close', removeTemporary);
+          return stream.pipe(res);
+        }
         res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/octet-stream',
           'content-length': String(bytes.length), 'x-content-sha256': digest });
         return res.end(bytes);
@@ -1416,30 +1534,28 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         if (path === '/api/v1/admin/snapshots' && req.method === 'GET') return respond(res, 200, { latestRevision: store.latestRevision(), snapshots: store.listRevisions() });
         const branchPath = /^\/api\/v1\/admin\/conflicts\/([0-9a-f-]{36})\/branches\/([0-9a-f-]{36})$/iu.exec(path);
         if (branchPath && req.method === 'GET') {
-          const saved = store.readConflictBranch(branchPath[1], branchPath[2]);
-          if (!saved) return respond(res, 404, { error: 'conflict_branch_not_found' });
-          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': CONTENT_TYPE,
-            'content-length': String(saved.archive.length), 'x-snapshot-sha256': saved.sha256 });
-          return res.end(saved.archive);
+          const archiveFile = join(snapshotUploads.root, `${randomUUID()}.download`);
+          const releaseTemporary = snapshotUploads.trackTemporary(archiveFile);
+          let saved;
+          try { saved = store.readConflictBranchToFile(branchPath[1], branchPath[2], archiveFile); }
+          catch (error) { releaseTemporary(); throw error; }
+          if (!saved) { releaseTemporary(); return respond(res, 404, { error: 'conflict_branch_not_found' }); }
+          streamTemporaryFile(res, archiveFile, releaseTemporary,
+            { digest: saved.sha256, contentType: CONTENT_TYPE });
+          return;
         }
         const basePath = /^\/api\/v1\/admin\/conflicts\/([0-9a-f-]{36})\/base$/iu.exec(path);
         if (basePath && req.method === 'GET') {
           const conflict = store.conflict(basePath[1]);
           if (!conflict) return respond(res, 404, { error: 'conflict_not_found' });
           if (!conflict.baseRevision) return respond(res, 404, { error: 'conflict_has_no_base' });
-          const saved = store.readRevision(conflict.baseRevision);
-          if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
-          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': CONTENT_TYPE,
-            'content-length': String(saved.archive.length), 'x-snapshot-sha256': saved.revision.sha256 });
-          return res.end(saved.archive);
+          if (!streamRevision(res, conflict.baseRevision)) return respond(res, 404, { error: 'snapshot_not_found' });
+          return;
         }
         const adminSnapshotPath = /^\/api\/v1\/admin\/snapshots\/([0-9a-f-]{36})\/archive$/iu.exec(path);
         if (adminSnapshotPath && req.method === 'GET') {
-          const saved = store.readRevision(adminSnapshotPath[1]);
-          if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
-          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': CONTENT_TYPE,
-            'content-length': String(saved.archive.length), 'x-snapshot-sha256': saved.revision.sha256 });
-          return res.end(saved.archive);
+          if (!streamRevision(res, adminSnapshotPath[1])) return respond(res, 404, { error: 'snapshot_not_found' });
+          return;
         }
         const resolvePath = /^\/api\/v1\/admin\/conflicts\/([0-9a-f-]{36})\/resolve$/iu.exec(path);
         if (resolvePath && req.method === 'POST') {
@@ -1550,6 +1666,74 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
         return revision ? respond(res, 200, { snapshot: store.revision(revision) }) : respond(res, 404, { error: 'snapshot_not_found' });
       }
 
+      if (path === '/api/v1/snapshot-uploads' && req.method === 'POST') {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+        const body = await jsonBody(req);
+        const baseRevision = String(req.headers['if-match'] ?? '');
+        const idempotencyKey = String(req.headers['idempotency-key'] ?? '');
+        if (!(baseRevision === 'none' || DEVICE_ID.test(baseRevision)) || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
+          return respond(res, 400, { error: 'invalid_revision_headers' });
+        }
+        let manifest;
+        try { manifest = validateUploadManifest(body.manifest); }
+        catch (error) { return respond(res, 400, { error: error.code ?? 'upload_invalid_manifest' }); }
+        const session = snapshotUploads.create({ deviceId: device.id, accountId: device.accountId, baseRevision, idempotencyKey, manifest });
+        return respond(res, 201, { upload: snapshotUploads.status(session.uploadId, device.id) });
+      }
+
+      const snapshotUploadPath = /^\/api\/v1\/snapshot-uploads\/([0-9a-f-]{36})(?:\/chunks\/([0-9]+)|\/finish)?$/iu.exec(path);
+      if (snapshotUploadPath) {
+        const device = store.authenticateDevice(bearer(req) ?? '');
+        if (!device?.accountId) return respond(res, 401, { error: 'unauthorized' });
+        const uploadId = snapshotUploadPath[1];
+        const chunkIndex = snapshotUploadPath[2] === undefined ? null : Number(snapshotUploadPath[2]);
+        if (req.method === 'GET' && chunkIndex === null) return respond(res, 200, { upload: snapshotUploads.status(uploadId, device.id), ...snapshotUploads.missing(uploadId, device.id) });
+        if (req.method === 'PUT' && chunkIndex !== null) {
+          const contentType = String(req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+          const chunkHash = String(req.headers['x-chunk-sha256'] ?? '');
+          if (contentType !== 'application/octet-stream' || !/^[a-f0-9]{64}$/u.test(chunkHash)) return respond(res, 400, { error: 'invalid_upload_chunk_headers' });
+          const bytes = await readBody(req, 8 * 1024 * 1024);
+          const upload = await snapshotUploads.writeChunk({ uploadId, deviceId: device.id, index: chunkIndex, bytes, sha256: chunkHash });
+          return respond(res, 200, { upload });
+        }
+        if (req.method === 'POST' && chunkIndex === null && path.endsWith('/finish')) {
+          if (!jsonContent(req)) return respond(res, 415, { error: 'unsupported_media_type' });
+          const body = await jsonBody(req);
+          if (typeof body.archiveSha256 !== 'string') return respond(res, 400, { error: 'upload_invalid_finish' });
+          const existingUpload = snapshotUploads.status(uploadId, device.id);
+          if (body.archiveSha256 !== existingUpload.archiveSha256) return respond(res, 400, { error: 'upload_archive_hash_mismatch' });
+          if (existingUpload.status === 'completed' && existingUpload.publishedRevision) {
+            const revision = store.revision(existingUpload.publishedRevision);
+            if (revision) return respond(res, 200, { snapshot: revision, duplicate: true, upload: existingUpload });
+          }
+          const assembled = snapshotUploads.assembleToFile(uploadId, device.id);
+          let manifest;
+          try {
+            manifest = isStreamSnapshotFile(assembled.file)
+              ? await validateSnapshotFile(assembled.file)
+              : decodeSnapshot(readFileSync(assembled.file));
+          }
+          catch (error) { snapshotUploads.failUpload(uploadId, device.id, error.code ?? 'invalid_snapshot'); return respond(res, 400, { error: error.code ?? 'invalid_snapshot' }); }
+          const result = isStreamSnapshotFile(assembled.file)
+            ? store.publishFile({ deviceId: device.id, idempotencyKey: assembled.value.idempotencyKey,
+              baseRevision: assembled.value.baseRevision, archivePath: assembled.file, archiveBytes: assembled.value.archiveBytes,
+              archiveSha256: assembled.value.archiveSha256, formatVersion: manifest.version, manifest })
+            : store.publish({ deviceId: device.id, idempotencyKey: assembled.value.idempotencyKey,
+              baseRevision: assembled.value.baseRevision, archive: readFileSync(assembled.file), formatVersion: manifest.version, manifest });
+          if (result.kind === 'revision-conflict') {
+            snapshotUploads.failUpload(uploadId, device.id, 'revision_conflict');
+            return respond(res, 409, { error: 'revision_conflict', latestRevision: result.latestRevision,
+              ...(result.conflict?.id ? { conflictId: result.conflict.id, branchId: result.branchId, duplicate: result.duplicate } : {}) });
+          }
+          if (result.kind === 'idempotency-conflict') return respond(res, 409, { error: 'idempotency_key_reused' });
+          const upload = snapshotUploads.markCompleted(uploadId, device.id, result.revision.revision);
+          return respond(res, result.duplicate ? 200 : 201, { snapshot: result.revision, duplicate: result.duplicate, upload });
+        }
+        if (req.method === 'DELETE' && chunkIndex === null) { snapshotUploads.cancel(uploadId, device.id); return respond(res, 204); }
+      }
+
       if (path === '/api/v1/snapshots' && req.method === 'POST') {
         const device = store.authenticateDevice(bearer(req) ?? '');
         if (!device) return respond(res, 401, { error: 'unauthorized' });
@@ -1577,16 +1761,26 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
       if (snapshotPath && req.method === 'GET') {
         const device = store.authenticateDevice(bearer(req) ?? '');
         if (!device) return respond(res, 401, { error: 'unauthorized' });
-        const saved = store.readRevision(snapshotPath[1]);
-        if (!saved) return respond(res, 404, { error: 'snapshot_not_found' });
+        const temporaryFile = join(snapshotUploads.root, `${randomUUID()}.download`);
+        const releaseTemporary = snapshotUploads.trackTemporary(temporaryFile);
+        let saved;
+        try { saved = store.readRevisionToFile(snapshotPath[1], temporaryFile); }
+        catch (error) { releaseTemporary(); throw error; }
+        if (!saved) { releaseTemporary(); return respond(res, 404, { error: 'snapshot_not_found' }); }
+        const size = statSync(saved.file).size;
         res.writeHead(200, {
           'cache-control': 'no-store',
-          'content-type': CONTENT_TYPE,
-          'content-length': String(saved.archive.length),
+          'content-type': saved.revision.formatVersion === 3 ? 'application/vnd.coopanion.snapshot' : CONTENT_TYPE,
+          'content-length': String(size),
           etag: saved.revision.revision,
           'x-snapshot-sha256': saved.revision.sha256,
         });
-        return res.end(saved.archive);
+        const stream = createReadStream(saved.file);
+        const removeTemporary = () => { rmSync(saved.file, { force: true }); releaseTemporary(); };
+        stream.once('close', removeTemporary);
+        stream.once('error', () => { removeTemporary(); if (!res.headersSent) respond(res, 500, { error: 'snapshot_read_failed' }); else res.destroy(); });
+        res.once('close', removeTemporary);
+        return stream.pipe(res);
       }
       return respond(res, 404, { error: 'not_found' });
     } catch (error) {
@@ -1641,7 +1835,8 @@ export function createSyncServer({ dataDir, bootstrapToken, encryptionKey, owner
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   });
-  server.on('close', () => { clearInterval(notificationTimer); clearInterval(fileUploadExpiryTimer); backupScheduler.stop(); store.close(); });
+  server.on('close', () => { clearInterval(notificationTimer); clearInterval(fileUploadExpiryTimer);
+    clearInterval(snapshotUploadCleanupTimer); backupScheduler.stop(); store.close(); });
   if (coreSources && coreSyncIntervalMs) {
     const coreSyncTimer = setInterval(syncCoreChanges, coreSyncIntervalMs);
     coreSyncTimer.unref();

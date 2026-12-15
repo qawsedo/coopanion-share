@@ -1,4 +1,4 @@
-<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/batches.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, app/sync/extension-discovery.cjs, app/sync/extension-path-evidence.cjs, app/sync/extension-scope-store.cjs, app/sync/extension-discovery-service.cjs, core/companion.ts, core/sync-inventory.ts, core/notice.ts, console/features/sync.ts, console/advanced/features/worlds/index.ts. -->
+<!-- Owner: sync-server/server.mjs, sync-server/store.mjs, sync-server/snapshot-upload-store.mjs, sync-server/batches.mjs, sync-server/index.mjs, sync-server/smtp.mjs, sync-server/Dockerfile.core, sync-server/docker-compose.yml, sync-server/public/app.js, scripts/publish-windows-release.sh, .github/workflows/release.yml, app/sync/client.cjs, app/sync/desktop-manager.cjs, app/sync/snapshot-stream.cjs, app/sync/snapshot-format.cjs, app/sync/change-queue.cjs, app/sync/source-coordinator.cjs, app/sync/extension-publisher.cjs, app/sync/extension-agent.cjs, app/sync/extension-sync.cjs, app/sync/extension-discovery.cjs, app/sync/extension-path-evidence.cjs, app/sync/extension-scope-store.cjs, app/sync/extension-discovery-service.cjs, core/companion.ts, core/sync-inventory.ts, core/notice.ts, console/features/sync.ts, console/advanced/features/worlds/index.ts. -->
 # Coopanion 个人同步服务
 
 已连接桌面端通过 `GET /api/v1/capabilities` 查询能力。批次协议 2 每次最多记录 50,000 项结果，每页最多 200 项且内容不可修改。`POST /api/v1/batches` 开始批次，`PUT /api/v1/batches/:id/pages/:page` 接收经 SHA-256 校验的结果页，`POST /api/v1/batches/:id/finish` 检查页号连续性并计算结果数量。相同请求可重复提交；同页内容不一致返回 `409 batch_page_reused`，结束时缺页返回 `409 batch_incomplete`。
@@ -81,7 +81,7 @@ SMTP URL 中的用户名和密码按 URL 规则编码。三项必须同时配置
 
 变更日志与手动快照并行存在。桌面端从 `home/companion/workspace` 读取 Memory，从 `home/companion/data/runs/*/transcript.jsonl` 读取对话记录；共享配置仅包含 `displayName`、`companion.language` 和 `companion.contextRing`。Provider/API Key、World 配置和扩展启用状态保留在设备本地。Memory、对话记录和白名单配置的改动通过加密本地队列追加到变更日志；冲突对象会单独暂停，其他对象继续同步。登录网页的「冲突」页面可查看分支并选择或编辑 JSON 结果提交，服务器保留原始分支；过期版本会要求重新读取后提交。冲突通知邮件只包含摘要，不包含对象正文。
 
-上传大小上限为 96 MiB，并会校验归档格式、路径、清单、长度和 SHA-256。服务使用 AES-256-GCM 加密对象，使用 SQLite 保存版本信息。加密密钥不会与归档一起保存；密钥丢失后无法读取已有快照。服务端可以解密快照，因此这不是端到端加密。
+旧版单请求快照上传上限为 768 MiB。桌面端可续传上传使用 8 MiB 分块，接口为 `POST /api/v1/snapshot-uploads`、`PUT /api/v1/snapshot-uploads/<id>/chunks/<index>` 和 `POST /api/v1/snapshot-uploads/<id>/finish`。新快照由有大小上限的清单和流式文件数据组成，文件与数据总量由服务器剩余磁盘空间和安全预留控制，最多支持 50,000 个条目。服务器为活动会话预留空间，未完成的分块不会替换当前版本；会话 24 小时无活动后清理。对象使用 AES-256-GCM 加密，版本信息保存在 SQLite。加密密钥不会与归档一起保存；密钥丢失后无法读取已有快照。服务端可以解密快照，因此这不是端到端加密。
 
 管理页面访问 `/`。管理 API 需要网页登录会话；浏览器会话不替代设备令牌。冲突合并会检查所依据的最新版本，期间版本变化时拒绝发布。
 

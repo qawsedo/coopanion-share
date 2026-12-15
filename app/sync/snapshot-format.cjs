@@ -5,15 +5,16 @@ const { gunzipSync } = require('node:zlib');
 
 const SNAPSHOT_VERSION = 2;
 const LEGACY_SNAPSHOT_VERSION = 1;
+const STREAM_SNAPSHOT_VERSION = 3;
 const INVENTORY_VERSION = 1;
 const INVENTORY_CATEGORIES = new Set(['memory', 'deployment-data', 'configuration', 'extensions',
   'extension-data', 'appearance', 'logs', 'runtime', 'unclassified']);
 const RECOVERY_LEVELS = new Set(['byte-copy', 'reinstall-required', 'unverified', 'rebuildable']);
 const SNAPSHOT_LIMITS = Object.freeze({
-  maxFileBytes: 16 * 1024 * 1024,
-  maxTotalBytes: 64 * 1024 * 1024,
-  maxArchiveBytes: 96 * 1024 * 1024,
-  maxManifestBytes: 128 * 1024 * 1024,
+  maxFileBytes: 32 * 1024 * 1024,
+  maxTotalBytes: 512 * 1024 * 1024,
+  maxArchiveBytes: 768 * 1024 * 1024,
+  maxManifestBytes: 768 * 1024 * 1024,
   maxEntries: 50000,
   maxPathBytes: 1024,
   maxDepth: 64,
@@ -80,10 +81,10 @@ function deploymentPaths(entries, excluded) {
   }
 }
 
-function validateManifest(manifest, limits = SNAPSHOT_LIMITS) {
+function validateManifest(manifest, limits = SNAPSHOT_LIMITS, { metadataOnly = false } = {}) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) fail('snapshot_invalid_manifest');
-  if (![LEGACY_SNAPSHOT_VERSION, SNAPSHOT_VERSION].includes(manifest.version)) fail('snapshot_unsupported_version');
-  if (manifest.version === SNAPSHOT_VERSION && manifest.inventoryVersion !== INVENTORY_VERSION) fail('snapshot_invalid_manifest');
+  if (![LEGACY_SNAPSHOT_VERSION, SNAPSHOT_VERSION, ...(metadataOnly ? [STREAM_SNAPSHOT_VERSION] : [])].includes(manifest.version)) fail('snapshot_unsupported_version');
+  if (manifest.version >= SNAPSHOT_VERSION && manifest.inventoryVersion !== INVENTORY_VERSION) fail('snapshot_invalid_manifest');
   if (manifest.version === LEGACY_SNAPSHOT_VERSION && manifest.inventoryVersion !== undefined) fail('snapshot_invalid_manifest');
   if (!Array.isArray(manifest.entries) || !Array.isArray(manifest.excluded)
     || !Array.isArray(manifest.limitations) || manifest.limitations.some(item => typeof item !== 'string')) {
@@ -98,7 +99,10 @@ function validateManifest(manifest, limits = SNAPSHOT_LIMITS) {
     if (paths.has(key)) fail('snapshot_path_conflict');
     paths.set(key, entry.kind);
     if (entry.kind === 'file') {
-      fileBytes(entry, limits);
+      if (metadataOnly) {
+        if (!Number.isSafeInteger(entry.bytes) || entry.bytes < 0
+          || typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(entry.sha256)) fail('snapshot_integrity_failed');
+      } else fileBytes(entry, limits);
       total += entry.bytes;
       if (total > limits.maxTotalBytes) fail('snapshot_limit_exceeded');
     }
@@ -111,15 +115,15 @@ function validateManifest(manifest, limits = SNAPSHOT_LIMITS) {
     }
   }
   for (const entry of manifest.entries) {
-    if (manifest.version === SNAPSHOT_VERSION) {
+    if (manifest.version >= SNAPSHOT_VERSION) {
       if (!INVENTORY_CATEGORIES.has(entry.category) || !RECOVERY_LEVELS.has(entry.recovery)) fail('snapshot_invalid_inventory');
     } else if (entry.category !== undefined || entry.recovery !== undefined) fail('snapshot_invalid_inventory');
   }
   for (const entry of manifest.excluded) {
     if (!entry || typeof entry.reason !== 'string') fail('snapshot_invalid_manifest');
     portablePath(entry.path, limits);
-    if (manifest.version === SNAPSHOT_VERSION && !['file', 'directory'].includes(entry.kind)) fail('snapshot_invalid_manifest');
-    if (manifest.version === SNAPSHOT_VERSION
+    if (manifest.version >= SNAPSHOT_VERSION && !['file', 'directory'].includes(entry.kind)) fail('snapshot_invalid_manifest');
+    if (manifest.version >= SNAPSHOT_VERSION
       && (!INVENTORY_CATEGORIES.has(entry.category) || !RECOVERY_LEVELS.has(entry.recovery))) fail('snapshot_invalid_inventory');
   }
   for (const entry of manifest.entries) {
@@ -128,7 +132,7 @@ function validateManifest(manifest, limits = SNAPSHOT_LIMITS) {
       || /(?:^|\/)\.git\/(?:commondir|objects\/info\/alternates)$/u.test(foldedPath))) fail('snapshot_external_path');
   }
   deploymentPaths(manifest.entries, manifest.excluded);
-  if (manifest.version === SNAPSHOT_VERSION) {
+  if (manifest.version >= SNAPSHOT_VERSION) {
     const { createInventory } = require('./data-inventory.cjs');
     const expected = createInventory(manifest.entries);
     const byPath = new Map(expected.map(item => [portablePath(item.path, limits), item]));
@@ -159,7 +163,7 @@ function decodeSnapshot(archive) {
 
 function snapshotReport(manifest) {
   const { inventoryReport } = require('./data-inventory.cjs');
-  const inventoryAvailable = manifest.version === SNAPSHOT_VERSION;
+  const inventoryAvailable = manifest.version >= SNAPSHOT_VERSION;
   const records = inventoryAvailable
     ? [...manifest.entries, ...manifest.excluded]
     : manifest.entries.map(entry => ({ ...entry, category: 'unclassified', recovery: 'unverified' }));
@@ -178,4 +182,5 @@ function snapshotReport(manifest) {
   };
 }
 
-module.exports = { SNAPSHOT_VERSION, SNAPSHOT_LIMITS, fail, portablePath, fileBytes, validateManifest, decodeSnapshot, snapshotReport };
+module.exports = { SNAPSHOT_VERSION, STREAM_SNAPSHOT_VERSION, SNAPSHOT_LIMITS, fail, portablePath,
+  fileBytes, validateManifest, decodeSnapshot, snapshotReport };

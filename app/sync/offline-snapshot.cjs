@@ -9,6 +9,8 @@ const {
   validateManifest, decodeSnapshot, snapshotReport,
 } = require('./snapshot-format.cjs');
 const { createInventory } = require('./data-inventory.cjs');
+const { writeSnapshot: writeStreamSnapshot, isStreamSnapshotFile, validateSnapshotFileSync,
+  restoreSnapshotFile } = require('./snapshot-stream.cjs');
 
 const REBUILDABLE = new Set(['Cache', 'Code Cache', 'GPUCache', 'ShaderCache', 'GrShaderCache',
   'DawnGraphiteCache', 'DawnWebGPUCache', 'tmp', 'pnpm', '.pnpm-store', 'sync-local',
@@ -196,6 +198,7 @@ function writeOfflineSnapshot({ sourceDir, archiveFile, stopped }) {
 }
 
 function readSnapshot(archiveFile) {
+  if (isStreamSnapshotFile(archiveFile)) return validateSnapshotFileSync(archiveFile);
   const descriptor = fs.openSync(archiveFile, 'r');
   try {
     const stat = fs.fstatSync(descriptor);
@@ -214,6 +217,7 @@ function readSnapshot(archiveFile) {
 }
 
 function restoreOfflineSnapshot({ archiveFile, targetDir }) {
+  if (isStreamSnapshotFile(archiveFile)) return restoreSnapshotFile({ archiveFile, targetDir });
   const target = path.resolve(targetDir);
   if (exists(target)) fail('snapshot_target_exists');
   portablePath(path.basename(target));
@@ -245,4 +249,4 @@ function restoreOfflineSnapshot({ archiveFile, targetDir }) {
 }
 
 module.exports = { SNAPSHOT_VERSION, SNAPSHOT_LIMITS, createOfflineSnapshot, createOfflineSnapshotIndex,
-  writeOfflineSnapshot, readSnapshot, restoreOfflineSnapshot, isLocalSnapshotRoot };
+  writeOfflineSnapshot, writeStreamSnapshot, readSnapshot, restoreOfflineSnapshot, isLocalSnapshotRoot };
