@@ -1,6 +1,6 @@
 import type { SyncBridge, SyncPlan } from './sync-bridge.ts';
 import { SYNC_COPY as N, syncReason } from './sync-strings.ts';
-export function mountSyncPlan({ root, signal, bridge, plan, onResult }: { root: HTMLElement; signal: AbortSignal; bridge: SyncBridge; plan: SyncPlan; onResult: (result: Record<string, any>) => Promise<void> }): HTMLElement {
+export function mountSyncPlan({ root, signal, bridge, plan, onResult, onExecuting }: { root: HTMLElement; signal: AbortSignal; bridge: SyncBridge; plan: SyncPlan; onResult: (result: Record<string, any>) => Promise<void>; onExecuting?: () => (() => void) }): HTMLElement {
   const doc = root.ownerDocument;
   const panel = doc.createElement('section'); panel.className = 'sync-plan';
   const heading = doc.createElement('h2'); heading.textContent = N.title;
@@ -34,9 +34,10 @@ export function mountSyncPlan({ root, signal, bridge, plan, onResult }: { root: 
   cancel.addEventListener('click', () => { void release().then(() => { clearTimeout(timer); panel.remove(); }).catch(error => { state.textContent = syncReason(error); }); }, { signal });
   execute.addEventListener('click', () => {
     execute.disabled = true; cancel.disabled = true;
+    const stopProgress = onExecuting?.();
     void bridge.execute!({ planId: plan.planId }).then(async result => { closed = true; clearTimeout(timer); await onResult(result); panel.remove(); }).catch(error => {
       state.textContent = syncReason(error); cancel.disabled = false; execute.disabled = /sync_plan_(?:changed|expired)/u.test(String(error)) || Date.now() >= Date.parse(plan.expiresAt);
-    });
+    }).finally(() => stopProgress?.());
   }, { signal });
   actions.append(execute, cancel); panel.append(actions, state);
   return panel;

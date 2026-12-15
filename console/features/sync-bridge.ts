@@ -10,6 +10,7 @@ export interface SyncStatus {
   remoteRevision?: string | null;
   needsRestore: boolean;
   pendingUpload?: boolean;
+  uploadProgress?: { completedBytes: number; totalBytes: number | null; completedChunks: number; totalChunks: number | null } | null;
   lastSyncedAt: string | null;
 }
 

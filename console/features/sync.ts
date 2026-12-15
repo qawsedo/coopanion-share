@@ -129,6 +129,22 @@ async function mount({ root, signal, capabilities }: PageContext): Promise<void>
   const serverMode = capabilities?.['sync-account'] === true;
   const bridge = createSyncBridge(root.ownerDocument.defaultView!, serverMode);
   if (!bridge) { status.textContent = S.unsupported; return; }
+  const startUploadProgress = () => {
+    let active = true;
+    const formatBytes = new Intl.NumberFormat(LANGUAGE);
+    const refresh = async () => {
+      if (!active || signal.aborted) return;
+      try {
+        const current = await bridge.status();
+        if (!active || signal.aborted) return;
+        const progress = current.uploadProgress;
+        if (progress?.totalBytes) status.textContent = `${formatBytes.format(progress.completedBytes)} / ${formatBytes.format(progress.totalBytes)} ${D.bytes}`;
+      } catch { /* the operation reports its own error */ }
+      if (active && !signal.aborted) root.ownerDocument.defaultView?.setTimeout(() => void refresh(), 500);
+    };
+    void refresh();
+    return () => { active = false; };
+  };
 
   const field = (labelText: string, type: string, autocomplete: string) => {
     const label = root.ownerDocument.createElement('label');
@@ -214,7 +230,18 @@ async function mount({ root, signal, capabilities }: PageContext): Promise<void>
       content.append(button(C.check, async () => perform(async () => render(await bridge.checkRemote()), C.latest)));
       if (value.pendingUpload) { const pending = root.ownerDocument.createElement('p'); pending.className = 'sync-notice'; pending.textContent = S.pending; content.append(pending); }
       const actions = root.ownerDocument.createElement('div'); actions.className = 'sync-actions';
-      actions.append(button(S.publish, async () => perform(async () => { if (bridge.prepare) { await preview('snapshot-publish'); return; } await bridge.publish(); render(await bridge.status()); }, S.okPublish)));
+      actions.append(button(S.publish, async () => {
+        if (bridge.prepare) { await perform(() => preview('snapshot-publish'), S.okPublish); return; }
+        const stopProgress = startUploadProgress();
+        try {
+          await perform(async () => {
+            try { await bridge.publish(); }
+            finally { stopProgress(); }
+            render(await bridge.status());
+            status.textContent = S.okPublish;
+          }, S.okPublish);
+        } finally { stopProgress(); }
+      }));
       content.append(actions);
     }
     content.append(button(S.disconnect, async () => perform(async () => { await bridge.disconnect(); render(await bridge.status()); }, S.okDisconnect), true));
@@ -226,7 +253,7 @@ async function mount({ root, signal, capabilities }: PageContext): Promise<void>
     const plan = await bridge.prepare!({ kind });
     if (signal.aborted) { await bridge.cancelPlan?.({ planId: plan.planId }); return; }
     status.textContent = SYNC_COPY.title;
-    content.prepend(mountSyncPlan({ root, signal, bridge, plan, onResult: async result => {
+    content.prepend(mountSyncPlan({ root, signal, bridge, plan, onExecuting: kind === 'snapshot-publish' ? startUploadProgress : undefined, onResult: async result => {
       render(await bridge.status());
       status.textContent = result.batch?.status === 'partial' ? H[17] : result.offline ? R.offline : result.pending ? H[23] : R.done;
       if (result.batch?.counts?.failed) status.textContent += ` · ${SYNC_COPY.applyFailed}`;

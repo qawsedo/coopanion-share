@@ -122,6 +122,58 @@ it('disables immediate sync while the server snapshot requires restoration', asy
   expect([...root.querySelectorAll('button')].find(button => button.textContent === '立即同步').disabled).toBe(true);
 });
 
+it('shows confirmed snapshot upload progress while publishing', async () => {
+  const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' }); windows.push(dom);
+  const root = dom.window.document.querySelector('main'); const controller = new dom.window.AbortController();
+  let resolvePublish;
+  let progressReads = 0;
+  const bridge = {
+    status: async () => ({ connected: true, needsRestore: false, deviceName: 'fixture desktop', uploadProgress:
+      ++progressReads === 1 ? null : { completedBytes: 2048, totalBytes: 4096, completedChunks: 1, totalChunks: 2 } }),
+    publish: () => new Promise(resolve => { resolvePublish = resolve; }),
+    extensionData: async () => [],
+    listHistory: async () => ({ events: [], cursor: null, hasMore: false }),
+    listSnapshots: async () => ({ snapshots: [], cursor: null, hasMore: false }),
+    listSnapshotEntries: async () => ({ entries: [], cursor: null, hasMore: false }),
+  };
+  dom.window.coopanionSync = bridge;
+  const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set() {} }, overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
+  syncPage.mount({ root, signal: controller.signal, ui });
+  await vi.waitFor(() => expect([...root.querySelectorAll('button')].find(button => button.textContent === '同步到服务器')).toBeTruthy());
+  [...root.querySelectorAll('button')].find(button => button.textContent === '同步到服务器').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('2,048 / 4,096 字节'));
+  resolvePublish({ published: true, unchanged: false, snapshot: { revision: 'fixture-revision' } });
+  await vi.waitFor(() => expect([...root.querySelectorAll('button')].find(button => button.textContent === '同步到服务器').disabled).toBe(false));
+});
+
+it('shows upload progress after confirming the snapshot plan', async () => {
+  const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' }); windows.push(dom);
+  const root = dom.window.document.querySelector('main'); const controller = new dom.window.AbortController();
+  let resolveExecution;
+  let progressReads = 0;
+  const bridge = {
+    status: async () => ({ connected: true, needsRestore: false, deviceName: 'fixture desktop', uploadProgress:
+      ++progressReads < 2 ? null : { completedBytes: 2048, totalBytes: 4096, completedChunks: 1, totalChunks: 2 } }),
+    prepare: async () => ({ planId: 'fixture-plan', kind: 'snapshot-publish', createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), totalBytes: 4096, items: [], excluded: [] }),
+    execute: () => new Promise(resolve => { resolveExecution = resolve; }),
+    cancelPlan: async () => {}, extensionData: async () => [],
+    listHistory: async () => ({ events: [], cursor: null, hasMore: false }),
+    listSnapshots: async () => ({ snapshots: [], cursor: null, hasMore: false }),
+    listSnapshotEntries: async () => ({ entries: [], cursor: null, hasMore: false }),
+  };
+  dom.window.coopanionSync = bridge;
+  const ui = createConsoleUi({ memo: { get: (_key, fallback) => fallback, set() {} }, overlayHost: dom.window.document.body, signal: controller.signal, doc: dom.window.document });
+  syncPage.mount({ root, signal: controller.signal, ui });
+  await vi.waitFor(() => expect([...root.querySelectorAll('button')].find(button => button.textContent === '同步到服务器')).toBeTruthy());
+  [...root.querySelectorAll('button')].find(button => button.textContent === '同步到服务器').click();
+  await vi.waitFor(() => expect(root.querySelector('.sync-plan')).toBeTruthy());
+  [...root.querySelectorAll('.sync-plan button')].find(button => button.textContent === '开始同步').click();
+  await vi.waitFor(() => expect(root.textContent).toContain('2,048 / 4,096 字节'));
+  resolveExecution({});
+  await vi.waitFor(() => expect(root.querySelector('.sync-plan')).toBeNull());
+});
+
 it('shows discovered extension data and lets the desktop approve a complete scope', async () => {
   const dom = new JSDOM('<!doctype html><main></main>', { url: 'https://console.example.test/' }); windows.push(dom);
   const root = dom.window.document.querySelector('main'); const controller = new dom.window.AbortController();
